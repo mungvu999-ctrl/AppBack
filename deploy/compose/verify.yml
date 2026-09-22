@@ -2,6 +2,7 @@
 # tiếp (project name, biến môi trường, mount đường Windows do run.sh dựng).
 services:
   verify:
+    image: appback-verify:${VERIFY_DOCKERFILE_SHA}
     build:
       context: ../..
       dockerfile: deploy/docker/verify.Dockerfile
@@ -20,6 +21,7 @@ services:
       - VERIFY_BRANCH
       - VERIFY_CHANGED
       - VERIFY_VALID_NAMES
+      - VERIFY_SCOPE
       - VERIFY_OUT_DIR=/src-out
       - APPFRONT_DIR=/appfront
       - CONTRACT_SAMPLES_DIR=/tmp/contract-samples
@@ -38,4 +40,8 @@ services:
       - PYTHONUNBUFFERED=1
 
 volumes:
+  # NO-108: tên cố định — một volume dùng chung giữa mọi worktree/project compose (không tiền tố
+  # appback-verify-<VERIFY_NAME>_), venv/mypy tách theo VERIFY_NAME (đường dẫn trong environment ở
+  # trên), uv-cache và contract-node dùng chung để hardlink phát huy tác dụng.
   appback-work:
+    name: appback-work

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Chạy TRONG container verify (ENTRYPOINT của verify.Dockerfile). Ba việc
 # đúng B0-01 [6]C:
-#   1. chép /src vào /tmp/w, chmod 644 (mount Windows để mode 777 giả);
+#   1. chép /src vào /tmp/w (bỏ .git, .cache, … — copy_work.sh), chmod 644
+#      (mount Windows để mode 777 giả);
 #   2. uv sync --locked --all-packages --group dev;
 #   3. exec Python của venv -m tools.verify.steps "$@".
 # Riêng việc `lock`: chạy `uv lock` (không --upgrade) trước bước 2 — chưa có
@@ -9,8 +10,7 @@
 set -euo pipefail
 
 # /tmp/w đã có sẵn (working_dir) → chép NỘI DUNG /src, không tạo /tmp/w/src
-mkdir -p /tmp/w
-cp -r /src/. /tmp/w/
+bash "$(dirname "${BASH_SOURCE[0]}")/copy_work.sh" /src /tmp/w
 find /tmp/w -type f -exec chmod 644 {} +
 cd /tmp/w
 

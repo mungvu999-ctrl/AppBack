@@ -2,7 +2,7 @@
 # Lệnh cổng thật trên máy Windows (Git Bash). "just verify" trong mọi tài
 # liệu nghĩa là `bash tools/verify/run.sh verify`. BE-01 [6]A.
 #
-# Việc: verify [--steps 1,2,4] | lock | openapi | merge-heads <tên> | shell | gc
+# Việc: verify [--steps 1,2,4] [--full] | lock | openapi | merge-heads <tên> | shell | gc
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
@@ -83,10 +83,19 @@ VERIFY_SRC_DIR="$(win_path "$REPO_ROOT")"
 VERIFY_CONTRACT_SAMPLES_DIR="$(win_path "$REPO_ROOT/contract-samples")"
 export VERIFY_SRC_DIR VERIFY_CONTRACT_SAMPLES_DIR
 
+# Băm nội dung Dockerfile: gắn với image, không phải với project theo VERIFY_NAME → một image
+# `appback-verify:<băm>` dùng chung mọi worktree (NO-108, cùng chủ đề với volume dùng chung dưới
+# đây); còn nguyên trên máy thì bỏ qua `build`, đổi Dockerfile thì băm đổi nên build lại đúng lúc.
+VERIFY_DOCKERFILE_SHA="$(sha256sum "$REPO_ROOT/deploy/docker/verify.Dockerfile" | cut -c1-16)"
+export VERIFY_DOCKERFILE_SHA
+
 COMPOSE=(docker compose -p "appback-verify-$VERIFY_NAME" -f "$VERIFY_SRC_DIR/deploy/compose/verify.yml")
 
 run_container() {
-  "${COMPOSE[@]}" run --rm --build "$@"
+  if ! docker image inspect "appback-verify:$VERIFY_DOCKERFILE_SHA" >/dev/null 2>&1; then
+    "${COMPOSE[@]}" build
+  fi
+  "${COMPOSE[@]}" run --rm "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -105,8 +114,22 @@ case "$VERIFY_TASK" in
       || echo "dọn log cổng cũ hỏng — bỏ qua, cổng vẫn chạy" >&2
     log_name="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short=12 HEAD).log"
     echo "log cổng: $(win_path "$log_dir")/$log_name"
+    # --full: chạy hết case (không chỉ vùng bị chạm) — dịch thành VERIFY_SCOPE=full cho container,
+    # không chuyển tiếp làm đối số dòng lệnh (tools.verify.steps không biết --full). Không có cờ và
+    # người gọi chưa tự đặt VERIFY_SCOPE thì để trống — FIX-071 tự suy mặc định theo vùng bị chạm.
+    args=()
+    for a in "$@"; do
+      if [[ "$a" == "--full" ]]; then
+        VERIFY_SCOPE=full
+      else
+        args+=("$a")
+      fi
+    done
+    if [[ -n "${VERIFY_SCOPE:-}" ]]; then
+      export VERIFY_SCOPE
+    fi
     run_container -v "$(win_path "$log_dir"):/src-out/verify" -e "VERIFY_LOG_FILE=/src-out/verify/$log_name" \
-      verify verify "$@"
+      verify verify "${args[@]}"
     ;;
 
   lock)
@@ -143,15 +166,17 @@ case "$VERIFY_TASK" in
     ;;
 
   gc)
+    # NO-101: `_-\n` bị hiểu là khoảng ký tự _→\n (ngược thứ tự, tr hỏng) — đưa `-` về cuối, cùng
+    # mẫu với chuẩn hoá VERIFY_NAME ở trên. `git -C "$REPO_ROOT"` (đường Unix) cũng hỏng dưới
+    # MSYS_NO_PATHCONV=1 (git.exe không tự đổi `/c/...` → `C:/...`): dùng cwd (đã `cd` ở trên).
     valid_names="$(
-      git -C "$REPO_ROOT" worktree list --porcelain 2>/dev/null \
+      git worktree list --porcelain 2>/dev/null \
         | awk '/^worktree /{print $2}' \
         | xargs -n1 -r basename \
-        | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-\n' '-' \
+        | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-' \
         | paste -sd, -
     )"
-    VERIFY_VALID_NAMES="$valid_names" "${COMPOSE[@]}" run --rm --build \
-      -e VERIFY_VALID_NAMES="$valid_names" verify gc
+    VERIFY_VALID_NAMES="$valid_names" run_container -e VERIFY_VALID_NAMES="$valid_names" verify gc
     ;;
 
   *)

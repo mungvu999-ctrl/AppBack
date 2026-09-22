@@ -45,8 +45,10 @@ fi
 export VERIFY_BRANCH
 
 merge_base="$(git merge-base HEAD main 2>/dev/null || git rev-parse HEAD)"
+# --no-renames (review #3): `git diff --name-only` mặc định dò đổi tên và chỉ in đường đích — đơn
+# vị nguồn (và mọi đơn vị import đường cũ) sẽ không vào `affected()`, thu hẹp sai tập test.
 VERIFY_CHANGED="$(
-  { git diff --name-only "$merge_base" 2>/dev/null; git ls-files --others --exclude-standard; } \
+  { git diff --name-only --no-renames "$merge_base" 2>/dev/null; git ls-files --others --exclude-standard; } \
     | sort -u
 )"
 export VERIFY_CHANGED
@@ -90,6 +92,11 @@ VERIFY_DOCKERFILE_SHA="$(sha256sum "$REPO_ROOT/deploy/docker/verify.Dockerfile" 
 export VERIFY_DOCKERFILE_SHA
 
 COMPOSE=(docker compose -p "appback-verify-$VERIFY_NAME" -f "$VERIFY_SRC_DIR/deploy/compose/verify.yml")
+
+# Review #4: volume `appback-work` khai `external: true` trong verify.yml — compose không tự tạo,
+# không tiền tố theo project, không bị cuốn theo `down -v` của một worktree khác. `docker volume
+# create` idempotent (không lỗi khi đã có) nên tạo trước mọi lượt, không cần kiểm tồn tại riêng.
+docker volume create appback-work >/dev/null
 
 run_container() {
   if ! docker image inspect "appback-verify:$VERIFY_DOCKERFILE_SHA" >/dev/null 2>&1; then

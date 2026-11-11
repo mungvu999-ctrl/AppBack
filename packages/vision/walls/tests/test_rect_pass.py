@@ -4,9 +4,11 @@ Mặt nạ vẽ tay nên đáp án biết trước: tim, bề dày và phần c�
 """
 
 import math
+from typing import Literal
 
 import cv2
 import numpy as np
+import pytest
 from numpy.typing import NDArray
 
 from packages.vision.walls.rect_pass import MIN_RUN_PX, _dominant_tilt, rect_walls
@@ -322,3 +324,66 @@ def test_vectorize_with_stats__fill_does_not_bridge_a_door_gap() -> None:
     _box(mask, 220, 88, 260, 124)
     result = vectorize_with_stats(mask, rect="fill")
     assert all(max(w.start[0], w.end[0]) <= 185 or min(w.start[0], w.end[0]) >= 215 for w in result.walls), result.walls
+
+
+# R4 (ML-ACC): ba rủi ro hình học của bước chữ nhật, đo cho cả ba biến thể. Mỗi ca dựng mặt nạ + ảnh xám mà xương (prod)
+# đọc đúng; `known` = biến thể hôm nay **có** lỗi (rect1), test khẳng định đúng trạng thái đó nên sửa xong phải lật cờ.
+_VARIANTS = (
+    pytest.param(False, False, id="prod"),
+    pytest.param(True, True, id="rect1-known"),
+    pytest.param("fill", False, id="fill"),
+)
+
+
+def _ink(mask: NDArray[np.bool_]) -> NDArray[np.uint8]:
+    """Ảnh xám: mực đen đúng chỗ mặt nạ."""
+    return np.where(mask, 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize(("rect", "known"), _VARIANTS)
+def test_risk_r1__empty_door_gap_in_a_thick_wall_is_not_bridged(rect: bool | Literal["fill"], known: bool) -> None:
+    """R1: tường 24 px, khe cửa trống 20 px (≤ 1 x bề dày, `_EMPTY_GAP_RATIO`); không tim nào chạy qua khe 182-198."""
+    mask = _blank()
+    _box(mask, 50, 100, 180, 124)
+    _box(mask, 200, 100, 350, 124)
+    walls = vectorize_with_stats(mask, _ink(mask), rect=rect).walls
+    bridged = any(min(w.start[0], w.end[0]) < 182 and max(w.start[0], w.end[0]) > 198 for w in walls)
+    assert bridged == known, walls
+
+
+@pytest.mark.parametrize("gray", [True, False], ids=["ink", "no-ink"])
+@pytest.mark.parametrize(("rect", "known"), _VARIANTS)
+def test_risk_r2__two_walls_face_to_face_stay_two_walls(rect: bool | Literal["fill"], known: bool, gray: bool) -> None:
+    """R2: hai tường 12 px song song, mặt nạ hở 1 px, mực hở 3 px; phải còn hai tim (y 105,5 và 119), không gộp một
+    tường dày (rect1: `_stack` gộp dải áp mặt khe ≤ `_STACK_GAP_PX` thành một dải 25 px,
+    có mực thì 14 px nằm giữa khe)."""
+    mask = _blank()
+    _box(mask, 50, 100, 350, 112)
+    _box(mask, 60, 113, 340, 125)
+    ink = np.full(SHAPE, 255, np.uint8)
+    ink[100:111, 50:350] = 0
+    ink[114:125, 60:340] = 0
+    walls = list(vectorize_with_stats(mask, ink if gray else None, rect=rect).walls)
+    try:
+        two = [_wall_at(walls, (200.0, y), tol=2.5) for y in (105.5, 119.0)]
+        merged = two[0] is two[1] or any(w.thickness_px > 1.6 * THICK for w in two)
+    except AssertionError:
+        merged = True
+    assert merged == known, walls
+
+
+@pytest.mark.parametrize(("rect", "known"), _VARIANTS)
+def test_risk_r3__thin_partition_beside_a_solid_block_is_kept(rect: bool | Literal["fill"], known: bool) -> None:
+    """R3: vách 4 px cách khối đặc 60 x 200 một khe mặt nạ 1 px, dài hơn khối, nối hai tường ngang; vách phải còn (tim
+    x ≈ 163, mảnh). rect1: `_stack` coi là dải mép (≤ `_SLIVER_RATIO` x 60) áp mặt khối, nuốt mất."""
+    mask = _blank()
+    _box(mask, 100, 60, 160, 260)
+    _box(mask, 161, 40, 165, 280)
+    _box(mask, 161, 40, 350, 52)
+    _box(mask, 161, 268, 350, 280)
+    walls = list(vectorize_with_stats(mask, _ink(mask), rect=rect).walls)
+    try:
+        lost = _wall_at(walls, (163.0, 160.0), tol=2.5).thickness_px > 8
+    except AssertionError:
+        lost = True
+    assert lost == known, walls

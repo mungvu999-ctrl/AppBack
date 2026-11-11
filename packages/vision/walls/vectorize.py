@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 from skimage.morphology import skeletonize
 
 from packages.vision.walls.ink_refine import AxisWall, Frame, refine_line
-from packages.vision.walls.rect_pass import rect_walls, slanted_walls
+from packages.vision.walls.rect_pass import fill_walls, rect_walls, slanted_walls
 from packages.vision.walls.types import PointPx, VectorizeResult, WallSegment
 
 _OFFSETS: Final = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
@@ -1544,7 +1544,7 @@ def _refine_from_ink(segs: list[_Seg], gray: NDArray[np.uint8], frame: Frame) ->
 
 
 def vectorize_with_stats(
-    mask: NDArray[np.bool_], page_gray: NDArray[np.uint8] | None = None, *, rect: bool = False
+    mask: NDArray[np.bool_], page_gray: NDArray[np.uint8] | None = None, *, rect: bool | Literal["fill"] = False
 ) -> VectorizeResult:
     """Vector hoá mặt nạ tường thành đoạn tim kèm số phần tử đã bỏ.
 
@@ -1555,12 +1555,19 @@ def vectorize_with_stats(
     `rect=True` (WALLS-RECT): tường xiên/cong lấy từ xương trên cả mặt nạ (`slanted_walls`, đúng bề dày và nút),
     tường thẳng trục từ dải chữ nhật của phần mặt nạ còn lại (`rect_pass`), xương chạy thêm trên phần chữ nhật
     không phủ; `dropped["rect"]` = số đoạn chữ nhật, `spur`/`short` của lượt xương sau cùng.
+    `rect="fill"` (chế độ bổ sung): tường, nút, bề dày như xương (`rect=False`), cộng đoạn chữ nhật cho khối mặt nạ
+    xương làm rơi, đã nối vào tường xương (`fill_walls`); `dropped["rect"]` = số đoạn thêm.
     """
     _validate(mask)
     if page_gray is not None and (page_gray.shape != mask.shape or page_gray.dtype != np.uint8):
         raise ValueError("page_gray phải là ảnh xám uint8 cùng khổ mặt nạ")
     if not mask.any():
         return VectorizeResult(walls=(), dropped={"spur": 0, "short": 0, **({"rect": 0} if rect else {})})
+    if rect == "fill":
+        base = vectorize_with_stats(mask, page_gray)
+        extra = fill_walls(mask, page_gray, base.walls, lambda part: vectorize_with_stats(part, page_gray).walls)
+        walls = tuple(sorted((*base.walls, *extra), key=lambda w: (w.start, w.end)))
+        return VectorizeResult(walls=walls, dropped={**base.dropped, "rect": len(extra)})
     if rect:
         slanted, taken = slanted_walls(vectorize_with_stats(mask, page_gray).walls, mask)
         boxed, residual = rect_walls(mask & ~taken, page_gray)

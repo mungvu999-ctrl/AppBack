@@ -12,7 +12,7 @@ Gói không nhập `ml_contracts`/`apps.*`, không đọc biến môi trường;
 
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -503,3 +503,128 @@ def rect_walls(
     if gray is not None:
         walls = _to_walls(_inked(strips, plain, page_gray, frame), back)
     return walls, residual
+
+
+_FILL_OPEN_PX: Final = 3
+"""Phần mặt nạ tường xương chưa phủ phải dày ≥ ngần này (mở hình thái vuông) mới là khối bị rơi; mỏng hơn là dải mép
+do bề dày mực mỏng hơn mặt nạ."""
+_FILL_DUP: Final = 0.85
+"""Đoạn thêm nằm ≥ ngần này diện tích trong thân tường xương (nới `_RESIDUAL_PAD_PX`) là trùng, bỏ."""
+_FILL_BRIDGE: Final = 0.85
+"""Đường kéo đầu đoạn thêm tới tim tường xương phải nằm trên mặt nạ ≥ ngần này (không bắc qua khe cửa)."""
+_PERP_SIN: Final = 0.5
+"""|sin| góc giữa hai đoạn ≥ ngần này (≥ 30°): đầu đoạn thêm kéo tới giao điểm với tim tường kia."""
+_PARALLEL_SIN: Final = 0.17
+"""|sin| góc ≤ ngần này (≤ 10°): đoạn thêm nối tiếp tường kia, đầu đoạn bắt vào đầu mút gần nhất của nó."""
+
+
+def _on_mask(mask: NDArray[np.bool_], p: NDArray[np.float64], q: NDArray[np.float64]) -> bool:
+    """Đoạn thẳng `p`→`q` nằm trên mặt nạ ≥ `_FILL_BRIDGE` số điểm mẫu (1 px/mẫu)."""
+    count = max(2, math.ceil(float(np.hypot(*(q - p)))) + 1)
+    xs = np.clip(np.rint(np.linspace(p[0], q[0], count)).astype(int), 0, mask.shape[1] - 1)
+    ys = np.clip(np.rint(np.linspace(p[1], q[1], count)).astype(int), 0, mask.shape[0] - 1)
+    return float(mask[ys, xs].mean()) >= _FILL_BRIDGE
+
+
+def _attach(seg: WallSegment, walls: Sequence[WallSegment], mask: NDArray[np.bool_]) -> tuple[WallSegment, int]:
+    """Kéo từng đầu đoạn thêm tới tường xương nó chạm; trả đoạn mới và số đầu đã nối.
+
+    Tường cắt ngang (≥ 30°): đầu dời dọc trục đoạn tới giao điểm với tim tường kia, nếu giao điểm cách đầu ≤ bề dày
+    đoạn + nửa bề dày tường kia + dung sai và nằm trong nhịp tường kia. Tường gần song song (≤ 10°), thẳng hàng: đầu bắt
+    vào đầu mút gần nhất của tường kia trong ngần ấy (đầu đã nằm trong nhịp tường kia thì giữ nguyên, coi là nối).
+    Đường dời dài hơn `_EDGE_TOL_PX` phải nằm trên mặt nạ; chọn nối dời ít nhất.
+    """
+    pts = [np.array(seg.start, float), np.array(seg.end, float)]
+    length = float(np.hypot(*(pts[1] - pts[0])))
+    if length < 1e-6:
+        return seg, 0
+    u = (pts[1] - pts[0]) / length
+    linked = 0
+    for k in (0, 1):
+        p, best = pts[k], None
+        for w in walls:
+            a, b = np.array(w.start, float), np.array(w.end, float)
+            span = float(np.hypot(*(b - a)))
+            if span < 1e-6:
+                continue
+            v = (b - a) / span
+            reach = seg.thickness_px + w.thickness_px / 2.0 + _EDGE_TOL_PX
+            cross = u[0] * v[1] - u[1] * v[0]
+            if abs(cross) >= _PERP_SIN:
+                t = ((a - p)[0] * v[1] - (a - p)[1] * v[0]) / cross
+                q = p + t * u
+                along = float((q - a) @ v)
+                if abs(t) > reach or not -w.thickness_px / 2.0 <= along <= span + w.thickness_px / 2.0:
+                    continue
+            elif abs(cross) <= _PARALLEL_SIN:
+                side = abs((p - a)[0] * v[1] - (p - a)[1] * v[0])
+                if side > max(seg.thickness_px, w.thickness_px) / 2.0:
+                    continue
+                along = float((p - a) @ v)
+                q = p if 0.0 <= along <= span else min((a, b), key=lambda e: float(np.hypot(*(e - p))))
+                if float(np.hypot(*(q - p))) > reach:
+                    continue
+            else:
+                continue
+            move = float(np.hypot(*(q - p)))
+            if (best is None or move < best[0]) and (move <= _EDGE_TOL_PX or _on_mask(mask, p, q)):
+                best = (move, q)
+        if best is not None:
+            pts[k] = best[1]
+            linked += 1
+    if float(np.hypot(*(pts[1] - pts[0]))) < MIN_RUN_PX / 2.0:
+        return seg, 0
+    start: PointPx = (round(float(pts[0][0]), 2), round(float(pts[0][1]), 2))
+    end: PointPx = (round(float(pts[1][0]), 2), round(float(pts[1][1]), 2))
+    if end < start:
+        start, end = end, start
+    return WallSegment(start, end, seg.thickness_px, seg.confidence), linked
+
+
+def fill_walls(
+    mask: NDArray[np.bool_],
+    gray: NDArray[np.uint8] | None,
+    walls: Sequence[WallSegment],
+    skeleton: Callable[[NDArray[np.bool_]], Sequence[WallSegment]],
+) -> list[WallSegment]:
+    """Chế độ bổ sung: đoạn chữ nhật cho phần mặt nạ tường xương (`walls`) làm rơi, đã nối vào đồ thị tường xương.
+
+    Phần chưa phủ = mặt nạ trừ thân `walls` nới `_RESIDUAL_PAD_PX`, mở hình thái `_FILL_OPEN_PX` (bỏ dải mép), giữ
+    thành phần có cạnh bao ≥ `MIN_RUN_PX` (khối dày ngắn, đầu tường, trụ, góc). Quét dải trên mặt nạ đầy đủ trong
+    hộp bao các thành phần đó nới `MIN_RUN_PX` (khối đọc đủ bề dày cả phần tường xương đã phủ), chỉnh theo mực như
+    `rect_walls`. Phần khối không thành dải (hình thang ô cửa sổ, góc vát) đưa cho `skeleton` (vector hoá xương của
+    gọi bên ngoài, tránh vòng import). Bỏ đoạn trùng thân tường xương ≥ `_FILL_DUP`; kéo đầu đoạn vào tim tường xương
+    (`_attach`) và bỏ đoạn không nối được đầu nào (không thêm đầu treo mới). Dải chỉ đọc ở trục ảnh.
+    """
+    covered = _padded(walls, mask.shape)
+    left = (mask & ~covered).astype(np.uint8)
+    kernel = np.ones((_FILL_OPEN_PX, _FILL_OPEN_PX), np.uint8)
+    left = np.asarray(cv2.morphologyEx(left, cv2.MORPH_OPEN, kernel), np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(left, connectivity=8)
+    region = np.zeros(mask.shape, bool)
+    height, width = mask.shape
+    for i in range(1, count):
+        x, y, w, h = stats[i, :4].tolist()
+        if max(w, h) < MIN_RUN_PX:
+            continue
+        x0, y0 = max(0, x - MIN_RUN_PX), max(0, y - MIN_RUN_PX)
+        x1, y1 = min(width, x + w + MIN_RUN_PX), min(height, y + h + MIN_RUN_PX)
+        region[y0:y1, x0:x1] = mask[y0:y1, x0:x1]
+    if not region.any():
+        return []
+    centre = ((width - 1) / 2.0, (height - 1) / 2.0)
+    strips = _pass(region)
+    boxed = _to_walls(strips, None)
+    rest = (left.astype(bool) & ~_padded(boxed, mask.shape)).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(rest, connectivity=8)
+    keep = [i for i in range(1, count) if max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]) >= MIN_RUN_PX]
+    loose = list(skeleton(np.isin(labels, keep))) if keep else []
+    added: list[WallSegment] = []
+    for seg in [*_to_walls(_inked(strips, region, gray, Frame(0.0, centre)), None), *loose]:
+        body = _raster([seg], mask.shape)
+        if body.sum() == 0 or (body & covered).sum() >= _FILL_DUP * body.sum():
+            continue
+        joined, linked = _attach(seg, walls, mask)
+        if linked:
+            added.append(joined)
+    return added

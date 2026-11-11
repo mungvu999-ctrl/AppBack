@@ -24,3 +24,6 @@
   thành dải 1-3 px); phần còn lại tính theo thân mặt nạ trước khi chỉnh theo mực (trước đó hai dải mép thành tường trùng);
   gộp dải song song áp mặt (`_stack`), bỏ mảnh mép thân lệch trục (`_is_face`), gộp thẳng hàng qua khe mặt nạ liền, khe
   trống chỉ ≤ 1 bề dày. 8 ảnh thật: đoạn TB 102 → 42 (prod 40), IoU 0,733 → 0,758 (prod 0,753), `cis-268` 0,563 → 0,744.
+- Chế độ bổ sung `vectorize_with_stats(mask, gray, rect="fill")` (V1 §8): tường, nút, bề dày của xương giữ nguyên, chỉ thêm
+  đoạn chữ nhật (hoặc xương cục bộ) cho khối mặt nạ xương làm rơi, kéo đầu vào tim tường xương, bỏ đoạn trùng/không nối được.
+  `rect=True` giữ như fbb014ae. 12 ảnh thật: đoạn phải thêm 5,0 → 3,8/ảnh, đầu treo 4,0 → 4,25, precision nút 0,73 → 0,71.

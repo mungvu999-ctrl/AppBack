@@ -285,3 +285,40 @@ def test_rect_walls__door_gap_is_not_bridged() -> None:
     walls, _ = rect_walls(mask)
     assert len(walls) == 2
     assert {round(w.end[0]) for w in walls} == {180, 350}
+
+
+def test_vectorize_with_stats__fill_adds_the_pier_the_skeleton_drops_and_joins_it() -> None:
+    """`rect="fill"`: xương đọc tường 12 px chạy qua trụ 24 x 60 mà bỏ khối dày; chế độ bổ sung giữ mọi tường xương và
+    thêm một đoạn dày ≈ 24 ở trụ, đầu mút trùng đầu tường xương (không thêm đầu treo)."""
+    mask = _blank()
+    _box(mask, 50, 100, 290, 100 + THICK)
+    _box(mask, 290, 94, 350, 118)
+    base = vectorize_with_stats(mask)
+    result = vectorize_with_stats(mask, rect="fill")
+    assert set(base.walls) <= set(result.walls)
+    extra = [w for w in result.walls if w not in base.walls]
+    assert len(extra) == result.dropped["rect"] == 1
+    assert abs(extra[0].thickness_px - 24) <= 2
+    ends = [p for w in base.walls for p in (w.start, w.end)]
+    assert min(math.dist(extra[0].end, p) for p in ends) <= 1.0
+
+
+def test_vectorize_with_stats__fill_adds_nothing_to_a_plain_frame() -> None:
+    """Khung vuông xương đã đọc đủ: chế độ bổ sung không thêm đoạn trùng nào."""
+    canvas = np.zeros(SHAPE, np.uint8)
+    canvas[60:72, 80:320] = 1
+    canvas[228:240, 80:320] = 1
+    canvas[60:240, 80:92] = 1
+    canvas[60:240, 308:320] = 1
+    mask = canvas.astype(bool)
+    assert vectorize_with_stats(mask, rect="fill").walls == vectorize_with_stats(mask).walls
+
+
+def test_vectorize_with_stats__fill_does_not_bridge_a_door_gap() -> None:
+    """Khe cửa 40 px trống giữa hai tường, khối dày 40 x 36 ở mép khe: không có đoạn nào bắc qua khe."""
+    mask = _blank()
+    _box(mask, 50, 100, 180, 100 + THICK)
+    _box(mask, 220, 100, 350, 100 + THICK)
+    _box(mask, 220, 88, 260, 124)
+    result = vectorize_with_stats(mask, rect="fill")
+    assert all(max(w.start[0], w.end[0]) <= 185 or min(w.start[0], w.end[0]) >= 215 for w in result.walls), result.walls

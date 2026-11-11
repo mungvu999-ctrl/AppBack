@@ -19,3 +19,8 @@
   tới mặt ngoài tường vuông góc nên dải dài thêm nửa bề dày ở góc/nút T → nhịp ghép chữ kích thước sai, mẩu vách cạnh
   cửa bị coi là lát cắt. `_trim_ends` kéo đầu dải về tim dải vuông góc (như nút xương) trước khi lọc lát cắt; đo lại
   trang tổng hợp seed 7/5: tỉ lệ 10,0 / 12,502 (đáp án 10 / 12,5), bằng xương cũ.
+- Sửa sau đo bộ thật (R04, V1): tường xiên lấy từ xương trên **cả** mặt nạ (`slanted_walls`, lệch ≥ 5° khỏi trục ảnh và
+  trục góc trội, hay cong) trước khi quét chữ nhật; góc trội lấy trung bình quanh đỉnh (trước lệch tới 1,5° → tường 45°
+  thành dải 1-3 px); phần còn lại tính theo thân mặt nạ trước khi chỉnh theo mực (trước đó hai dải mép thành tường trùng);
+  gộp dải song song áp mặt (`_stack`), bỏ mảnh mép thân lệch trục (`_is_face`), gộp thẳng hàng qua khe mặt nạ liền, khe
+  trống chỉ ≤ 1 bề dày. 8 ảnh thật: đoạn TB 102 → 42 (prod 40), IoU 0,733 → 0,758 (prod 0,753), `cis-268` 0,563 → 0,744.

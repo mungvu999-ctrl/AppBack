@@ -235,3 +235,53 @@ def test_rect_walls__corner_ends_stop_at_the_other_wall_centreline() -> None:
     assert len(walls) == 4
     ends = {tuple(round(v, 1) for v in p) for w in walls for p in (w.start, w.end)}
     assert ends == {(86.0, 66.0), (314.0, 66.0), (86.0, 234.0), (314.0, 234.0)}
+
+
+def test_vectorize_with_stats__rect_true_keeps_a_45_degree_wall_at_full_thickness() -> None:
+    """Khung vuông kèm tường 45° nối hai cạnh (trang lẫn trục và xiên): tường xiên ra từ xương trên cả mặt nạ, một
+    đoạn đủ dài và bề dày ≈ 12, không thành nét 1-3 px hay bậc thang dải ngang."""
+    canvas = np.zeros(SHAPE, np.uint8)
+    canvas[60:72, 80:320] = 1
+    canvas[228:240, 80:320] = 1
+    canvas[60:240, 80:92] = 1
+    canvas[60:240, 308:320] = 1
+    cv2.line(canvas, (86, 234), (226, 94), 1, THICK)
+    result = vectorize_with_stats(canvas.astype(bool), rect=True)
+    slanted = [w for w in result.walls if abs(w.end[0] - w.start[0]) > 5 and abs(w.end[1] - w.start[1]) > 5]
+    assert sum(math.dist(w.start, w.end) for w in slanted) >= 150
+    assert all(abs(w.thickness_px - THICK) <= 3 for w in slanted), slanted
+    assert result.dropped["rect"] <= 6
+
+
+def test_rect_walls__scan_ragged_long_wall_is_one_wall() -> None:
+    """Tường 300 x 12 mép trên/dưới răng cưa ±2 px mỗi 4-9 px (scan): một đoạn (lõi liền 8-12 px), không vụn."""
+    rng = np.random.default_rng(3)
+    mask = _blank()
+    x = 50
+    while x < 350:
+        step = int(rng.integers(4, 10))
+        top, bottom = 100 + int(rng.integers(-2, 3)), 100 + THICK + int(rng.integers(-2, 3))
+        _box(mask, x, top, min(350, x + step), bottom)
+        x += step
+    walls, _ = rect_walls(mask)
+    assert len(walls) == 1, walls
+    assert 8 <= walls[0].thickness_px <= 14
+
+
+def test_vectorize_with_stats__rect_true_keeps_a_short_thick_pier() -> None:
+    """Trụ/đầu tường dày 24 x 60 ở cuối tường 12 px: vẫn là một đoạn dày ≈ 24 (lợi ích chính của bước chữ nhật)."""
+    mask = _blank()
+    _box(mask, 50, 100, 290, 100 + THICK)
+    _box(mask, 290, 94, 350, 118)
+    result = vectorize_with_stats(mask, rect=True)
+    assert any(abs(w.thickness_px - 24) <= 2 and min(w.start[0], w.end[0]) <= 300 for w in result.walls), result.walls
+
+
+def test_rect_walls__door_gap_is_not_bridged() -> None:
+    """Hai tường 12 px thẳng hàng hở 40 px trống (khe cửa ≈ 3 x bề dày): vẫn hai đoạn, đầu mút giữ ở mép khe."""
+    mask = _blank()
+    _box(mask, 50, 100, 180, 100 + THICK)
+    _box(mask, 220, 100, 350, 100 + THICK)
+    walls, _ = rect_walls(mask)
+    assert len(walls) == 2
+    assert {round(w.end[0]) for w in walls} == {180, 350}

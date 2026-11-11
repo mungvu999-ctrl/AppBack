@@ -39,19 +39,35 @@ _SLICE_RATIO: Final = 0.7
 Bề dày thật = 2 x phân vị 80 của distance transform dọc tim chữ nhật: phân vị thay vì max để nút giao với tường
 dày hơn (distance lớn ở một đoạn ngắn) không làm vách mảnh bị coi là lát cắt."""
 _SLICE_MAX_LEN: Final = 4 * MIN_RUN_PX
-"""Chữ nhật dài từ ngần này trở lên không bị coi là lát cắt (cung bán kính tới ~10 bề dày cho dây ≤ 4,5 bề dày)."""
+"""Chữ nhật dài từ ngần này trở lên không bị coi là lát cắt (cung bán kính tới ~10 bề dày cho dây ≤ 4,5 bề dày).
+Dải dài mảnh dọc thân tường lệch trục do `_is_face` bắt (đo run vuông góc, không lẫn với tường dày thẳng hàng)."""
 _COVER_DROP: Final = 0.9
 """Chữ nhật đã bị chữ nhật lớn hơn phủ ≥ ngần này diện tích thì bỏ (cùng tường, hai lượt quét)."""
 _FUSE_OFFSET_RATIO: Final = 0.2
 """Hai đoạn cùng đường khi tim lệch ≤ max(2 px, ngần này x bề dày)."""
 _FUSE_THICK_TOL: Final = 0.4
 """Bề dày lệch tương đối ≤ ngần này mới gộp thẳng hàng."""
-_FUSE_GAP_RATIO: Final = 2.0
-"""Khe dọc trục ≤ ngần này lần bề dày thì gộp (mép scan răng cưa cắt dải); khe cửa ≥ 600 mm rộng hơn nhiều."""
+_EMPTY_GAP_RATIO: Final = 1.0
+"""Khe trống (mặt nạ không tô) dọc trục ≤ ngần này lần bề dày thì gộp (mặt nạ đứt vụn); khe cửa ≥ 600 mm = 2-9 lần
+bề dày tường nên không bị bắc cầu. Khe mặt nạ tô kín (tường liền bị tách ở nút, răng cưa) gộp bất kể dài."""
 _SLIVER_RATIO: Final = 0.5
 """Dải mỏng hơn ngần này lần dải song song kề mặt nó (mép răng cưa, nhất là sau khi xoay) bị dải kia nuốt."""
+_STACK_OVERLAP: Final = 0.8
+"""Hai dải song song áp mặt nhau chồng dọc trục ≥ ngần này x dải ngắn: dải mỏng (≤ `_SLIVER_RATIO`) bị nuốt; hai dải
+dài gần bằng nhau (≥ ngần này x dải dài) là một tường bị run-length tách đôi theo bề dày, gộp thành một dải."""
+_FACE_RATIO: Final = 2.5
+"""Dải mà mặt nạ vuông góc qua tim nó dày ≥ ngần này x bề dày dải (trung vị dọc dải), sau khi đã gộp dải áp mặt, là
+mảnh mép của một thân không thẳng trục (tường lệch trục vài độ): bỏ, thân đó để xương đọc."""
+_FACE_SAMPLES: Final = 16
+"""Số cột/hàng lấy mẫu dọc dải khi đo bề dày mặt nạ vuông góc."""
+_STACK_GAP_PX: Final = 1.0
+"""Hai dải song song coi là áp mặt khi khe giữa hai mặt ≤ ngần này (hàng kề nhau của cùng mặt nạ)."""
 _TILT_MIN_DEG: Final = 1.5
 """Góc trội nhỏ hơn ngần này coi như thẳng ảnh, không xoay."""
+_TILT_PEAK_DEG: Final = 1.5
+"""Nét lệch đỉnh histogram góc ≤ ngần này góp vào trung bình góc trội."""
+_SLANT_MIN_DEG: Final = 5.0
+"""Đoạn xương lệch ≥ ngần này khỏi cả trục ảnh lẫn trục góc trội là tường xiên: giữ từ xương trên cả mặt nạ."""
 _RESIDUAL_PAD_PX: Final = 2
 """Phần mặt nạ cách mép chữ nhật ≤ ngần này không tính là còn lại (răng cưa mép)."""
 _RESIDUAL_MIN_SIDE: Final = 2 * MIN_RUN_PX
@@ -177,14 +193,27 @@ def _strips(mask: NDArray[np.bool_]) -> list[_Strip]:
     return [s for s in out if not _is_slice(s, dist)]
 
 
-def _mergeable(kept: _Strip, new: _Strip) -> bool:
-    """Cùng trục, tim gần, bề dày gần, chạm/chồng hay hở ≤ `_FUSE_GAP_RATIO` bề dày."""
+def _gap_filled(mask: NDArray[np.bool_], one: _Strip, two: _Strip) -> bool:
+    """Khe dọc trục giữa hai dải cùng đường được mặt nạ tô ≥ `_FILL_MIN` trên dải bề dày (tường liền, chỉ bị tách)."""
+    lo, hi = math.floor(min(one.hi, two.hi)), math.ceil(max(one.lo, two.lo))
+    if hi <= lo:
+        return True
+    half = max(1.0, min(one.thick, two.thick) / 2.0)
+    value = (one.value + two.value) / 2.0
+    a, b = max(0, math.floor(value - half)), max(1, math.ceil(value + half))
+    band = mask[a:b, lo:hi] if one.axis == "h" else mask[lo:hi, a:b]
+    return band.size > 0 and float(band.mean()) >= _FILL_MIN
+
+
+def _mergeable(kept: _Strip, new: _Strip, mask: NDArray[np.bool_]) -> bool:
+    """Cùng trục, tim gần, bề dày gần; khe dọc trục ≤ `_EMPTY_GAP_RATIO` bề dày, hay dài hơn nhưng mặt nạ tô kín."""
     thick = max(kept.thick, new.thick)
     if kept.axis != new.axis or abs(kept.value - new.value) > max(_EDGE_TOL_PX, _FUSE_OFFSET_RATIO * thick):
         return False
     if abs(kept.thick - new.thick) / thick > _FUSE_THICK_TOL:
         return False
-    return new.lo - kept.hi <= _FUSE_GAP_RATIO * thick and kept.lo - new.hi <= _FUSE_GAP_RATIO * thick
+    gap = max(new.lo - kept.hi, kept.lo - new.hi)
+    return gap <= _EMPTY_GAP_RATIO * thick or _gap_filled(mask, kept, new)
 
 
 _BIN_PX: Final = 16
@@ -196,7 +225,45 @@ def _bins(low: float, high: float) -> range:
     return range(math.floor(low / _BIN_PX), math.floor(high / _BIN_PX) + 1)
 
 
-def _fuse(strips: list[_Strip]) -> list[_Strip]:
+def _stack(strips: list[_Strip]) -> list[_Strip]:
+    """Dải song song áp mặt nhau (khe ≤ `_STACK_GAP_PX`) và chồng dọc trục ≥ `_STACK_OVERLAP` dải ngắn: dải mỏng
+    ≤ `_SLIVER_RATIO` dải kia (răng cưa dọc mặt tường) bị nuốt; hai dải dài gần bằng nhau gộp thành một dải phủ cả hai
+    bề dày (một tường bị run-length tách theo bề dày do mép lệch). Lặp tới khi không còn cặp; tra theo ô lưới của tim.
+    """
+    changed = True
+    while changed:
+        changed = False
+        out: list[_Strip] = []
+        index: defaultdict[tuple[str, int], list[_Strip]] = defaultdict(list)
+        widest = max((s.thick for s in strips), default=0.0)
+        for s in sorted(strips, key=lambda s: (-s.length(), -s.thick)):
+            reach = (s.thick + widest) / 2.0 + _STACK_GAP_PX
+            hit = None
+            for o in (o for k in _bins(s.value - reach, s.value + reach) for o in index[(s.axis, k)]):
+                if abs(o.value - s.value) > (o.thick + s.thick) / 2.0 + _STACK_GAP_PX:
+                    continue
+                if min(o.hi, s.hi) - max(o.lo, s.lo) < _STACK_OVERLAP * s.length():  # s is the shorter one
+                    continue
+                if s.thick <= _SLIVER_RATIO * o.thick:
+                    hit = o
+                    break
+                if s.length() >= _STACK_OVERLAP * o.length():
+                    low = min(o.value - o.thick / 2.0, s.value - s.thick / 2.0)
+                    high = max(o.value + o.thick / 2.0, s.value + s.thick / 2.0)
+                    o.value, o.thick = (low + high) / 2.0, high - low
+                    o.lo, o.hi = min(o.lo, s.lo), max(o.hi, s.hi)
+                    hit = o
+                    break
+            if hit is None:
+                out.append(s)
+                index[(s.axis, math.floor(s.value / _BIN_PX))].append(s)
+            else:
+                changed = True
+        strips = out
+    return strips
+
+
+def _fuse(strips: list[_Strip], mask: NDArray[np.bool_]) -> list[_Strip]:
     """Gộp lặp các đoạn thẳng hàng (tim, bề dày trung bình trọng số độ dài) tới khi không còn cặp nào.
 
     Ứng viên gộp tra theo ô lưới của tim (`_BIN_PX` ≥ dung sai tim) nên mỗi dải chỉ so với vài dải lân cận.
@@ -209,7 +276,7 @@ def _fuse(strips: list[_Strip]) -> list[_Strip]:
         for s in sorted(strips, key=lambda s: (s.axis, s.value, s.lo)):
             cell = math.floor(s.value / _BIN_PX)
             near = (o for k in (cell - 1, cell, cell + 1) for o in index[(s.axis, k)])
-            kept = next((o for o in near if _mergeable(o, s)), None)
+            kept = next((o for o in near if _mergeable(o, s, mask)), None)
             if kept is None:
                 out.append(s)
                 index[(s.axis, cell)].append(s)
@@ -260,7 +327,10 @@ def _absorb_slivers(strips: list[_Strip]) -> list[_Strip]:
 
 
 def _dominant_tilt(mask: NDArray[np.bool_]) -> float:
-    """Góc trội (độ, -45..45) của nét mặt nạ theo HoughLinesP, trọng số độ dài; không đủ nét → 0."""
+    """Góc trội (độ, -45..45) của nét mặt nạ theo HoughLinesP, trọng số độ dài; không đủ nét → 0.
+
+    Ô histogram 1° chỉ cho đỉnh thô (lệch tới 1,5° với tường 45°: xoay sai ngần ấy thì tường thành dải 1-3 px);
+    góc trả về là trung bình trọng số các nét trong ±`_TILT_PEAK_DEG` quanh đỉnh (vòng 90°)."""
     edges = cv2.Canny(mask.astype(np.uint8) * 255, 50, 150)
     lines = cv2.HoughLinesP(edges, 1, np.pi / 360, 60, minLineLength=40, maxLineGap=4)
     if lines is None:
@@ -271,7 +341,11 @@ def _dominant_tilt(mask: NDArray[np.bool_]) -> float:
         angles.append(angle - 90.0 if angle > 45.0 else angle)
         weights.append(math.hypot(x2 - x1, y2 - y1))
     hist, _ = np.histogram(angles, bins=90, range=(-45.0, 45.0), weights=weights)
-    return float(-45.0 + hist.argmax() + 0.5)
+    peak = -45.0 + hist.argmax() + 0.5
+    off = (np.asarray(angles) - peak + 45.0) % 90.0 - 45.0
+    near = np.abs(off) <= _TILT_PEAK_DEG
+    tilt = peak + float(np.average(off[near], weights=np.asarray(weights)[near]))
+    return (tilt + 45.0) % 90.0 - 45.0
 
 
 def _refine(strips: list[_Strip], gray: NDArray[np.uint8], frame: Frame) -> None:
@@ -322,12 +396,65 @@ def _iou(a: NDArray[np.bool_], b: NDArray[np.bool_]) -> float:
     return float((a & b).sum() / max(1, int((a | b).sum())))
 
 
-def _pass(mask: NDArray[np.bool_], gray: NDArray[np.uint8] | None, frame: Frame) -> list[_Strip]:
-    """Một lượt trên mặt nạ đã thẳng trục: chữ nhật → gộp → (tuỳ) chỉnh theo mực."""
-    strips = _fuse(_absorb_slivers(_fuse(_strips(mask))))
-    if gray is not None and strips:
-        _refine(strips, gray, frame)
-    return strips
+def _is_face(strip: _Strip, mask: NDArray[np.bool_]) -> bool:
+    """Trung vị độ dài run mặt nạ vuông góc qua tim dải ≥ `_FACE_RATIO` x bề dày dải (xem `_FACE_RATIO`)."""
+    grid = mask if strip.axis == "h" else mask.T  # hàng = toạ độ vuông góc, cột = dọc dải
+    centre = min(grid.shape[0] - 1, max(0, math.floor(strip.value)))
+    runs = []
+    for col in np.linspace(strip.lo, strip.hi - 1, _FACE_SAMPLES).astype(int).tolist():
+        line = grid[:, min(grid.shape[1] - 1, max(0, col))]
+        if not line[centre]:
+            continue
+        above, below = np.flatnonzero(~line[:centre]), np.flatnonzero(~line[centre:])
+        top = above[-1] + 1 if above.size else 0
+        bottom = centre + below[0] if below.size else line.size
+        runs.append(bottom - top)
+    return bool(runs) and float(np.median(runs)) >= _FACE_RATIO * strip.thick
+
+
+def _pass(mask: NDArray[np.bool_]) -> list[_Strip]:
+    """Một lượt trên mặt nạ đã thẳng trục: chữ nhật → gộp thẳng hàng → nuốt/gộp dải áp mặt → bỏ mảnh mép thân lệch
+    trục → gộp thẳng hàng lại."""
+    strips = _absorb_slivers(_stack(_fuse(_strips(mask), mask)))
+    return _fuse([s for s in strips if not _is_face(s, mask)], mask)
+
+
+def _inked(strips: list[_Strip], mask: NDArray[np.bool_], gray: NDArray[np.uint8] | None, frame: Frame) -> list[_Strip]:
+    """(Tuỳ) tim/bề dày theo mực rồi gộp thẳng hàng lần nữa (tim theo mực có thể đưa hai mảnh về cùng đường)."""
+    if gray is None or not strips:
+        return strips
+    _refine(strips, gray, frame)
+    return _fuse(strips, mask)
+
+
+def _padded(walls: Sequence[WallSegment], shape: tuple[int, int]) -> NDArray[np.bool_]:
+    """Thân tường nới `_RESIDUAL_PAD_PX` (răng cưa mép không tính là phần còn lại)."""
+    kernel = np.ones((2 * _RESIDUAL_PAD_PX + 1, 2 * _RESIDUAL_PAD_PX + 1), np.uint8)
+    return cv2.dilate(_raster(walls, shape).astype(np.uint8), kernel).astype(bool)
+
+
+def slanted_walls(walls: Sequence[WallSegment], mask: NDArray[np.bool_]) -> tuple[list[WallSegment], NDArray[np.bool_]]:
+    """Đoạn xương (vector hoá cả mặt nạ) là tường xiên/cong, kèm thân của chúng nới `_RESIDUAL_PAD_PX`.
+
+    Xiên = lệch ≥ `_SLANT_MIN_DEG` khỏi trục ảnh và khỏi trục góc trội (nếu trang xoay ≥ `_TILT_MIN_DEG`); cong =
+    `sagitta_px` ≠ 0. Chỉ nhận đoạn dài ≥ 2 x bề dày và ≥ `MIN_RUN_PX` (mẩu chéo ngắn ở nút là nhiễu của xương).
+    Dải chữ nhật không đọc được các tường này (bậc thang, dải 1-3 px dọc thân); xương trên cả mặt nạ đo đúng bề dày,
+    còn xương trên phần còn lại thì thiếu ngữ cảnh nút (góc vát thành chữ L).
+    """
+    tilt = _dominant_tilt(mask)
+    frames = (0.0, tilt % 90.0) if abs(tilt) >= _TILT_MIN_DEG else (0.0,)
+
+    def slanted(w: WallSegment) -> bool:
+        length = math.dist(w.start, w.end)
+        if length < max(MIN_RUN_PX, 2.0 * w.thickness_px):
+            return False
+        if w.sagitta_px:
+            return True
+        angle = math.degrees(math.atan2(w.end[1] - w.start[1], w.end[0] - w.start[0])) % 90.0
+        return all(min(abs(angle - f), 90.0 - abs(angle - f)) >= _SLANT_MIN_DEG for f in frames)
+
+    picked = [w for w in walls if slanted(w)]
+    return picked, _padded(picked, mask.shape) if picked else np.zeros(mask.shape, bool)
 
 
 def rect_walls(
@@ -337,12 +464,15 @@ def rect_walls(
 
     Thử ở trục ảnh; nếu góc trội ≥ `_TILT_MIN_DEG` thì thử thêm ở hệ đã xoay và giữ kết quả phủ
     mặt nạ tốt hơn (IoU thân tường với mặt nạ). `gray` (ảnh xám `uint8` cùng khổ) → tim/bề dày
-    theo nét mực như bước 8c. Phần còn lại = mặt nạ trừ thân tường nới `_RESIDUAL_PAD_PX`, chỉ giữ
+    theo nét mực như bước 8c. Phần còn lại = mặt nạ trừ thân tường **theo mặt nạ** (trước khi chỉnh theo mực: bề dày
+    mực mỏng hơn mặt nạ sẽ để lại hai dải mép thành tường xương trùng) nới `_RESIDUAL_PAD_PX`, chỉ giữ
     thành phần có cạnh bao ≥ `_RESIDUAL_MIN_SIDE`.
     """
     height, width = mask.shape
     centre = ((width - 1) / 2.0, (height - 1) / 2.0)
-    walls = _to_walls(_pass(mask, gray, Frame(0.0, centre)), None)
+    strips, plain = _pass(mask), mask
+    walls = _to_walls(strips, None)
+    frame, back, page_gray = Frame(0.0, centre), None, gray
     tilt = _dominant_tilt(mask)
     if abs(tilt) >= _TILT_MIN_DEG:
         size = math.ceil(math.hypot(height, width))
@@ -352,19 +482,17 @@ def rect_walls(
         pivot = (size / 2.0, size / 2.0)
         turn = cv2.getRotationMatrix2D(pivot, tilt, 1.0)
         rotated = cv2.warpAffine(big, turn, (size, size), flags=cv2.INTER_NEAREST).astype(bool)
-        rotated_gray = None
-        if gray is not None:
-            big_gray = np.full((size, size), 255, np.uint8)
-            big_gray[pad_y : pad_y + height, pad_x : pad_x + width] = gray
-            rotated_gray = np.asarray(cv2.warpAffine(big_gray, turn, (size, size), borderValue=255), np.uint8)
-        back = np.asarray(cv2.getRotationMatrix2D(pivot, -tilt, 1.0), np.float64)
-        back[:, 2] -= (pad_x, pad_y)
-        candidate = _to_walls(_pass(rotated, rotated_gray, Frame(0.0, pivot)), back)
+        turned_back = np.asarray(cv2.getRotationMatrix2D(pivot, -tilt, 1.0), np.float64)
+        turned_back[:, 2] -= (pad_x, pad_y)
+        turned = _pass(rotated)
+        candidate = _to_walls(turned, turned_back)
         if _iou(_raster(candidate, mask.shape), mask) > _iou(_raster(walls, mask.shape), mask):
-            walls = candidate
-    body = _raster(walls, mask.shape).astype(np.uint8)
-    kernel = np.ones((2 * _RESIDUAL_PAD_PX + 1, 2 * _RESIDUAL_PAD_PX + 1), np.uint8)
-    rest = (mask & ~cv2.dilate(body, kernel).astype(bool)).astype(np.uint8)
+            strips, plain, walls, frame, back = turned, rotated, candidate, Frame(0.0, pivot), turned_back
+            if gray is not None:
+                big_gray = np.full((size, size), 255, np.uint8)
+                big_gray[pad_y : pad_y + height, pad_x : pad_x + width] = gray
+                page_gray = np.asarray(cv2.warpAffine(big_gray, turn, (size, size), borderValue=255), np.uint8)
+    rest = (mask & ~_padded(walls, mask.shape)).astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(rest, connectivity=8)
     keep = [
         i
@@ -372,4 +500,6 @@ def rect_walls(
         if max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]) >= _RESIDUAL_MIN_SIDE
     ]
     residual = np.isin(labels, keep) if keep else np.zeros(mask.shape, bool)
+    if gray is not None:
+        walls = _to_walls(_inked(strips, plain, page_gray, frame), back)
     return walls, residual

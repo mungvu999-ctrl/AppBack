@@ -7,8 +7,11 @@ Nét quạt dựng như mặt nạ thật vẽ ra: cánh vuông góc vách + dâ
 from collections import Counter
 from typing import Any
 
+import numpy as np
+
 from apps.worker.pipeline_build.geometry import Scaling, WallSet, build_walls
 from apps.worker.pipeline_build.ids import new_spatial_id
+from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.rooms import build_rooms
 from apps.worker.pipeline_build.tests.test_geometry_openings import det
 from apps.worker.pipeline_build.tests.test_geometry_walls import wall_px
@@ -155,3 +158,15 @@ def test_door_symbols__closet_wall_at_jamb_kept(fake_clock: FakeClock) -> None:
     wall_set, _ = _layer([*_shell([(1500, 2400)]), *closet, *fan], [det("door", *_THIN_BOX)], fake_clock)
     assert _spans(wall_set.walls, 2400, 3000, 3800)
     assert not _spans(wall_set.walls, 1500, 3100, 3700)
+
+
+def test_door_symbols__thin_box_without_ink_swing_keeps_stub(fake_clock: FakeClock) -> None:
+    """Sửa sau phản biện X2-C1 (cvcfp-Ic_JN0702: hộp door mảnh trên vách placard, vách 89 px đầu tự do): trang không
+    có cánh + cung → không nới vùng quạt, mẩu vách thật mọc từ má cửa được giữ.
+    """
+    blank = PageRaster(gray=np.full((4100, 6100), 255, np.uint8), walls=np.zeros((4100, 6100), bool))
+    stub = wall_px(3000, 2400, 3890, 2400)
+    shared: dict[str, Any] = {"level_id": new_spatial_id("level", fake_clock), "scaling": Scaling(1.0, 1.0)}
+    walls = [*_shell([(1500, 2400)]), stub]
+    wall_set = build_walls(walls, [det("door", *_THIN_BOX)], clock=fake_clock, dropped=Counter(), page=blank, **shared)
+    assert _spans(wall_set.walls, 2400, 3000, 3890)

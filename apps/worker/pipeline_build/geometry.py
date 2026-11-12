@@ -1210,7 +1210,7 @@ def build_walls(
     segs = _drop_inside_body(_drop_far_clusters(_drop_isolated(segs, dropped), dropped), dropped)
     boxes = _opening_boxes(detections, scaling)
     bridges = _join_gaps(segs, boxes, dropped) if segs else ()
-    live, symbol_doors = _drop_door_symbols([seg for seg in segs if seg.alive], detections, scaling)
+    live, symbol_doors = _drop_door_symbols([seg for seg in segs if seg.alive], detections, scaling, page)
     live += _gap_walls(live, detections, scaling)
     geoms = _linestrings(live) if live else np.asarray([], dtype=object)
     chains = _arc_chains(live, arc_of)
@@ -1611,19 +1611,34 @@ def _symbol_of(seg: _Seg, rect: tuple[float, float, float, float], anchors: Sequ
     return True
 
 
-def _swing_zone(rect: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+def _swing_zone(
+    rect: tuple[float, float, float, float], page: PageRaster | None = None, build: float = 1.0
+) -> tuple[float, float, float, float]:
     """R6-W v2: vùng quạt của hộp cửa.
 
     Hộp mảnh (cạnh dài ≥ 2 lần cạnh ngắn) chỉ ôm khe cửa trên tường, quạt vẽ ra ngoài: nới cạnh ngắn mỗi phía một bán
     kính cánh (= cạnh dài). Hộp gần vuông đã ôm quạt: giữ nguyên.
+    Sửa sau phản biện X2-C1: có trang thì chỉ nới khi đọc được cánh + cung trên mực (`swing.read_leaf`) và chỉ nới về
+    phía cánh; không đọc được (hộp gọi sai trên vách tủ, cửa lùa) → giữ hộp như v1. `build` = mm/px của `rect`.
     """
     x0, y0, x1, y1 = rect
     width, height = x1 - x0, y1 - y0
     if max(width, height) < 2 * min(width, height):
         return rect
-    if width >= height:
-        return (x0, y0 - width, x1, y1 + width)
-    return (x0 - height, y0, x1 + height, y1)
+    horizontal = width >= height
+    long_side = width if horizontal else height
+    below = above = True
+    if page is not None:
+        cx, cy = (x0 + x1) / 2 / build, (y0 + y1) / 2 / build
+        a, b = ((x0 / build, cy), (x1 / build, cy)) if horizontal else ((cx, y0 / build), (cx, y1 / build))
+        leaf = read_leaf(page, a, b, min(width, height) / 2 / build)
+        if leaf is None:
+            return rect
+        # Pháp tuyến của a→b (`read_leaf`): ngang → +y khi side > 0; dọc → -x khi side > 0.
+        below, above = leaf.side > 0, leaf.side < 0
+    if horizontal:
+        return (x0, y0 - long_side * above, x1, y1 + long_side * below)
+    return (x0 - long_side * below, y0, x1 + long_side * above, y1)
 
 
 def _touches(seg: _Seg, rect: tuple[float, float, float, float]) -> bool:
@@ -1651,7 +1666,7 @@ def _tied_outside(seg: _Seg, rect: tuple[float, float, float, float], geoms: Geo
 
 
 def _drop_door_symbols(
-    segs: list[_Seg], detections: Sequence[DetectionPx], scaling: Scaling
+    segs: list[_Seg], detections: Sequence[DetectionPx], scaling: Scaling, page: PageRaster | None = None
 ) -> tuple[list[_Seg], set[int]]:
     """R6-W: bỏ khỏi hình học tường các nét ký hiệu cửa đã thành tường, **trước** khi gắn ô mở (bước 3b → 3c).
 
@@ -1673,7 +1688,7 @@ def _drop_door_symbols(
     # ponytail: nét trọn trong hộp lệch tim neo coi là ký hiệu; vách thật ngắn < 1 hộp nằm trọn trong hộp gọi sai sẽ
     # mất — cần đọc mực (cung tròn) nếu đo thấy ca đó.
     for (order, _), rect, near in zip(chosen, rects, _attach_walls(segs, geoms, rects), strict=True):
-        zone = _swing_zone(rect)
+        zone = _swing_zone(rect, page, scaling.build)
         # ponytail: quét mọi tường cho mỗi hộp (O(tường x hộp)); dùng STRtree nếu đo thấy chậm.
         within = {k for k, seg in enumerate(segs) if _symbol_of(seg, zone, ())}
         inside = {k for k in within if _touches(segs[k], rect)}

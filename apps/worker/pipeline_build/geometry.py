@@ -1611,6 +1611,28 @@ def _symbol_of(seg: _Seg, rect: tuple[float, float, float, float], anchors: Sequ
     return True
 
 
+def _swing_zone(rect: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """R6-W v2: vùng quạt của hộp cửa.
+
+    Hộp mảnh (cạnh dài ≥ 2 lần cạnh ngắn) chỉ ôm khe cửa trên tường, quạt vẽ ra ngoài: nới cạnh ngắn mỗi phía một bán
+    kính cánh (= cạnh dài). Hộp gần vuông đã ôm quạt: giữ nguyên.
+    """
+    x0, y0, x1, y1 = rect
+    width, height = x1 - x0, y1 - y0
+    if max(width, height) < 2 * min(width, height):
+        return rect
+    if width >= height:
+        return (x0, y0 - width, x1, y1 + width)
+    return (x0 - height, y0, x1 + height, y1)
+
+
+def _touches(seg: _Seg, rect: tuple[float, float, float, float]) -> bool:
+    """Một đầu `seg` nằm trong hộp nới `_SYMBOL_SLACK_MM`: cánh/cung quạt luôn xuất phát từ khe cửa."""
+    x0, y0, x1, y1 = rect
+    s = _SYMBOL_SLACK_MM
+    return any(x0 - s <= p.x <= x1 + s and y0 - s <= p.y <= y1 + s for p in (seg.start, seg.end))
+
+
 def _drop_door_symbols(
     segs: list[_Seg], detections: Sequence[DetectionPx], scaling: Scaling
 ) -> tuple[list[_Seg], set[int]]:
@@ -1618,9 +1640,10 @@ def _drop_door_symbols(
 
     Baseline: dây cung quạt đi qua tâm hộp nên `_attach_walls`/`_runs_along` chọn nó làm tường chủ, ô mở nằm trên
     quạt và vách thật để hở. Ở mỗi hộp `door`/`double_door`: tường neo = tường với tới hộp (`_attach_walls`) có đầu
-    ra ngoài hộp; không có neo (chỉ thấy nét trong hộp) → không đủ căn cứ, giữ nguyên. Nét nằm trọn trong hộp và
-    không nằm trên tim neo (`_symbol_of`) bị bỏ. Không hộp (detector bỏ sót) → quạt còn như cũ; hộp gọi sai trên
-    tường thật chỉ bỏ nét nằm trọn trong hộp, tường neo không bao giờ bị bỏ. Trả thứ tự (trong `detections`) của
+    ra ngoài vùng quạt; không có neo → không đủ căn cứ, giữ nguyên. Nét nằm trọn trong vùng quạt (`_swing_zone`, v2:
+    hộp mảnh nới theo bán kính cánh), có một đầu chạm hộp và không nằm trên tim neo (`_symbol_of`) bị bỏ. Không hộp
+    (detector bỏ sót) → quạt còn như cũ; hộp gọi sai trên tường thật chỉ bỏ nét nằm trọn trong vùng quạt, tường neo
+    không bao giờ bị bỏ. Trả thứ tự (trong `detections`) của
     hộp đã bỏ nét để `_symbol_closers` khép phòng qua ô mở.
     """
     chosen = [(order, det) for order, det in enumerate(detections) if det.label in _DOOR_SYMBOL_LABELS]
@@ -1632,9 +1655,12 @@ def _drop_door_symbols(
     # ponytail: nét trọn trong hộp lệch tim neo coi là ký hiệu; vách thật ngắn < 1 hộp nằm trọn trong hộp gọi sai sẽ
     # mất — cần đọc mực (cung tròn) nếu đo thấy ca đó.
     for (order, _), rect, near in zip(chosen, rects, _attach_walls(segs, _linestrings(segs), rects), strict=True):
-        inside = {k for k in near if _symbol_of(segs[k], rect, ())}
-        anchors = [segs[k] for k in near if k not in inside]
-        found = {k for k in inside if _symbol_of(segs[k], rect, anchors)} if anchors else set()
+        zone = _swing_zone(rect)
+        # ponytail: quét mọi tường cho mỗi hộp (O(tường x hộp)); dùng STRtree nếu đo thấy chậm.
+        within = {k for k, seg in enumerate(segs) if _symbol_of(seg, zone, ())}
+        inside = {k for k in within if _touches(segs[k], rect)}
+        anchors = [segs[k] for k in near if k not in within]
+        found = {k for k in inside if _symbol_of(segs[k], zone, anchors)} if anchors else set()
         if found:
             drop |= found
             doors.add(order)

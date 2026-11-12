@@ -125,3 +125,22 @@ def test_door_symbols__false_box_does_not_cut_real_wall(fake_clock: FakeClock) -
     assert _spans(wall_set.walls, 1800, 3000, 6000)
     assert len(wall_set.walls) == len(baseline.walls)
     assert len(rooms) == 3
+
+
+_THIN_BOX = (2950.0, 1500.0, 3050.0, 2400.0)
+
+
+def test_door_symbols__thin_box_fan_outside_box_dropped(fake_clock: FakeClock) -> None:
+    """v2: hộp mảnh chỉ ôm khe, quạt vẽ ra ngoài hộp → vùng quạt nới một bán kính cánh, quạt vẫn bị bỏ, 2 phòng."""
+    wall_set, rooms = _layer([*_shell([(1500, 2400)]), *_SWING], [det("door", *_THIN_BOX)], fake_clock)
+    zone = (2050.0, 1500.0, 3950.0, 2400.0)
+    (opening,) = wall_set.openings
+    assert not [w for w in wall_set.walls if w.id != opening.wall_id and _inside_box(w, zone)]
+    assert len(rooms) == 2
+
+
+def test_door_symbols__thin_box_keeps_real_wall_from_jamb(fake_clock: FakeClock) -> None:
+    """v2: vách thật 1,5 m mọc từ má cửa (dài hơn bán kính cánh) không nằm trọn vùng quạt → giữ."""
+    real = wall_px(3000, 2400, 4500, 2400)
+    wall_set, _ = _layer([*_shell([(1500, 2400)]), real], [det("door", *_THIN_BOX)], fake_clock)
+    assert _spans(wall_set.walls, 2400, 3000, 4500)

@@ -144,3 +144,14 @@ def test_door_symbols__thin_box_keeps_real_wall_from_jamb(fake_clock: FakeClock)
     real = wall_px(3000, 2400, 4500, 2400)
     wall_set, _ = _layer([*_shell([(1500, 2400)]), real], [det("door", *_THIN_BOX)], fake_clock)
     assert _spans(wall_set.walls, 2400, 3000, 4500)
+
+
+def test_door_symbols__closet_wall_at_jamb_kept(fake_clock: FakeClock) -> None:
+    """Sửa sau phản biện X2-C1 (cắt từ cvcfp-Ic_JN0702): vách tủ 800 mm (< bán kính cánh) mọc từ má cửa, đầu xa nối
+    vách khác ra ngoài vùng quạt → vách thật, giữ; quạt cùng cửa vẫn bị bỏ.
+    """
+    closet = [wall_px(3000, 2400, 3800, 2400), wall_px(3800, 2400, 3800, 4000)]
+    fan = [wall_px(3000, 1500, 3800, 1500, _FAN)]
+    wall_set, _ = _layer([*_shell([(1500, 2400)]), *closet, *fan], [det("door", *_THIN_BOX)], fake_clock)
+    assert _spans(wall_set.walls, 2400, 3000, 3800)
+    assert not _spans(wall_set.walls, 1500, 3100, 3700)

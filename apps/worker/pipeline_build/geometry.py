@@ -1633,6 +1633,23 @@ def _touches(seg: _Seg, rect: tuple[float, float, float, float]) -> bool:
     return any(x0 - s <= p.x <= x1 + s and y0 - s <= p.y <= y1 + s for p in (seg.start, seg.end))
 
 
+def _tied_outside(seg: _Seg, rect: tuple[float, float, float, float], geoms: Geoms, within: Collection[int]) -> bool:
+    """Sửa sau phản biện X2-C1: đầu xa (không chạm hộp) của `seg` nối vào tường nằm ngoài vùng quạt → vách thật (vách tủ
+    âm tường cạnh khe cửa, cvcfp-Ic_JN0702), giữ. Cánh cửa có đầu xa tự do hoặc nối dây cung (cũng trong vùng quạt).
+    """
+    x0, y0, x1, y1 = rect
+    s = _SYMBOL_SLACK_MM
+    far = [p for p in (seg.start, seg.end) if not (x0 - s <= p.x <= x1 + s and y0 - s <= p.y <= y1 + s)]
+    if not far:
+        return False
+    for p in far:
+        point = shapely.points(p.x, p.y)
+        near = shapely.dwithin(geoms, point, s)
+        if any(near[k] for k in range(len(geoms)) if k not in within):
+            return True
+    return False
+
+
 def _drop_door_symbols(
     segs: list[_Seg], detections: Sequence[DetectionPx], scaling: Scaling
 ) -> tuple[list[_Seg], set[int]]:
@@ -1650,17 +1667,19 @@ def _drop_door_symbols(
     if not segs or not chosen:
         return segs, set()
     rects = [_rect(det.box, scaling) for _, det in chosen]
+    geoms = _linestrings(segs)
     drop: set[int] = set()
     doors: set[int] = set()
     # ponytail: nét trọn trong hộp lệch tim neo coi là ký hiệu; vách thật ngắn < 1 hộp nằm trọn trong hộp gọi sai sẽ
     # mất — cần đọc mực (cung tròn) nếu đo thấy ca đó.
-    for (order, _), rect, near in zip(chosen, rects, _attach_walls(segs, _linestrings(segs), rects), strict=True):
+    for (order, _), rect, near in zip(chosen, rects, _attach_walls(segs, geoms, rects), strict=True):
         zone = _swing_zone(rect)
         # ponytail: quét mọi tường cho mỗi hộp (O(tường x hộp)); dùng STRtree nếu đo thấy chậm.
         within = {k for k, seg in enumerate(segs) if _symbol_of(seg, zone, ())}
         inside = {k for k in within if _touches(segs[k], rect)}
         anchors = [segs[k] for k in near if k not in within]
         found = {k for k in inside if _symbol_of(segs[k], zone, anchors)} if anchors else set()
+        found = {k for k in found if not _tied_outside(segs[k], rect, geoms, within)}
         if found:
             drop |= found
             doors.add(order)

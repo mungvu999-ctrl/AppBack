@@ -480,17 +480,25 @@ def _r6_case(name: str, fake_clock: FakeClock) -> tuple[BuiltLayer, float, list[
     return built, build_module._build_scale(walls, 1.0), [max(c - a, d - b) for a, b, c, d in boxes]
 
 
-@pytest.mark.parametrize(("name", "single_px"), [("cis-000", 51), ("cis-014", 79)])
-def test_build_layer__majority_sliding_doors_use_single_leaf_cluster(
-    name: str, single_px: float, fake_clock: FakeClock
-) -> None:
-    """R6-S: cửa lùa/hộp gộp chiếm đa số → trung vị mọi hộp cho tỉ lệ ~ một nửa (lệch tường > 1,7 lần); cụm cửa một
-    cánh (cis-000: 3 hộp 51 px; cis-014: 74/84 px) khớp ước tường → `745 / cụm`, không phải `745 / trung vị`."""
-    built, wall, sides = _r6_case(name, fake_clock)
+def test_build_layer__majority_sliding_doors_use_single_leaf_cluster(fake_clock: FakeClock) -> None:
+    """R6-S cis-000: 5 hộp cửa lùa ~107 px là đa số → trung vị cho tỉ lệ một nửa (lệch tường > 1,7 lần); cụm 3 hộp cửa
+    một cánh 51 px (cụm lùa rộng gấp ~2,1 lần, không hộp nào là mảnh của hộp khác) → `745 / 51`."""
+    built, wall, sides = _r6_case("cis-000", fake_clock)
     assert 745 / statistics.median(sides) * build_module._DOOR_WALL_LIMIT < wall  # tái hiện điều kiện sập của prod
     assert built.scale_basis == "door"
-    assert abs(float(built.scale_mm_per_px) / (745 / single_px) - 1) <= 0.03
+    assert abs(float(built.scale_mm_per_px) / (745 / 51) - 1) <= 0.03
     assert set(built.scale_checks) == {"estimateSpread"}
+
+
+def test_build_layer__two_leaf_cluster_inside_merged_box_keeps_median(fake_clock: FakeClock) -> None:
+    """R6-S cis-014 (sửa sau phản biện): cụm hẹp chỉ 2 hộp (74 px nằm trong hộp gộp 150 px) < 3 → không đủ căn cứ
+    chọn cụm: giữ trung vị như prod, `estimateSpread` ghi tỉ số > `_DOOR_WALL_LIMIT`."""
+    built, _, sides = _r6_case("cis-014", fake_clock)
+    spread = built.scale_checks["estimateSpread"]
+    assert built.scale_basis == "door"
+    assert spread["wallThickness"] / spread["door"] > build_module._DOOR_WALL_LIMIT
+    expected = 745 / statistics.median([side for side in sides if side <= 1.6 * statistics.median(sides)])
+    assert abs(float(built.scale_mm_per_px) - expected) <= 1e-6
 
 
 def test_build_layer__door_cluster_without_wall_support_is_flagged(fake_clock: FakeClock) -> None:
@@ -502,6 +510,34 @@ def test_build_layer__door_cluster_without_wall_support_is_flagged(fake_clock: F
     assert spread["wallThickness"] == pytest.approx(wall, rel=0.01)
     assert spread["wallThickness"] / spread["door"] > build_module._DOOR_WALL_LIMIT
     assert abs(float(built.scale_mm_per_px) - 745 / statistics.median(sides)) <= 1e-6
+
+
+_HALF_LEAF_BOXES: Final = {
+    "two-loose": [(600, 1688, 644, 1696), (650, 1688, 694, 1696)],
+    "three-inside-doors": [(1040, 1689, 1084, 1695), (713, 1689, 757, 1695), (1247, 1690, 1291, 1695)],
+}
+
+
+@pytest.mark.parametrize("extra", sorted(_HALF_LEAF_BOXES))
+def test_build_layer__thin_walls_with_half_leaf_boxes_keep_door_scale(extra: str, fake_clock: FakeClock) -> None:
+    """R6-S ca biên phản biện X1: cvcfp tường mỏng (ước tường lệch cửa 2,2 lần) + hộp vụn nửa cánh ~44 px (khớp tường
+    hơn) — 2 hộp rời (< 3) hay 3 mảnh nằm trong hộp cửa thật — không được kéo tỉ lệ lên gấp đôi: giữ trung vị prod."""
+    rows, boxes = _R6_CASES["PL0720"]["walls"], [*_R6_CASES["PL0720"]["doors"], *_HALF_LEAF_BOXES[extra]]
+    doors = [
+        DetectionPx(label="door", box=BoxPx(x_min=a, y_min=b, x_max=c, y_max=d), confidence=0.8) for a, b, c, d in boxes
+    ]
+    built = build_wrapped(
+        walls=[_wall(*row) for row in rows],
+        detections=doors,
+        fallback_mm_per_px=Decimal(1),
+        clock=fake_clock,
+        width_px=2500,
+        height_px=2500,
+    )
+    sides = [max(c - a, d - b) for a, b, c, d in boxes]
+    prod = 745 / statistics.median([side for side in sides if side <= 1.6 * statistics.median(sides)])
+    assert abs(prod / (745 / 88) - 1) <= 0.03
+    assert (built.scale_mm_per_px, built.scale_basis) == (Decimal(repr(prod)).quantize(_Q), "door")
 
 
 def test_build_layer__single_leaf_majority_keeps_prod_door_scale(fake_clock: FakeClock) -> None:

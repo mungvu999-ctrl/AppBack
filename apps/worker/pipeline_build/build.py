@@ -116,6 +116,9 @@ số, cis-000/cis-014 lệch 2,4-2,9 lần), thử lại theo cụm bề rộng 
 _DOOR_CLUSTER_GAP: Final = 1.3
 """Hai cạnh dài liền nhau (đã xếp) hơn kém > 1,3 lần thì khác cụm: cửa một cánh 700-900 mm liền dải, cửa đôi/cửa lùa
 ~1,6-2 lần (cis-000: 51 | 106 px; PL0720: 99 | 134 px)."""
+_DOUBLE_LEAF_SPAN: Final = (1.8, 2.3)
+"""Sửa sau phản biện X1 (R6): cụm hẹp chỉ thay trung vị khi cụm chứa trung vị rộng gấp 1,8-2,3 lần nó (cửa đôi/cửa lùa
+hai cánh ≈ 2 cánh đơn) — căn cứ ngoài ước tường, vì ước tường lệch ~2 lần ở mặt bằng tường mỏng (cvcfp)."""
 _AXIS_AGREEMENT: Final = 0.15
 """Cụm chuỗi chung hoà nhưng cụm chữ ngang và chữ dọc đều suy được, lệch <= 15 % → ảnh giãn không đều (scan/in
 lệch trục vài %, f-23 7 %, ch-13 13 %), lấy trung bình nhân hai trục; lệch hơn (1:100 vs 1:50 là 2 lần) → không đoán.
@@ -391,7 +394,7 @@ def _trusted_note(
     """
     if noted is None or vector_page:
         return noted
-    door = _door_scale(detections, walls, _build_scale(walls, 1.0)) if walls else None
+    door = _door_scale(detections, walls) if walls else None
     if door is not None and abs(float(noted) / door - 1) <= _RASTER_NOTE_AGREEMENT:
         return noted
     _log.info("pipeline_build_scale_note_rejected", extra={"reason": "rasterPdf", "note": float(noted), "door": door})
@@ -482,12 +485,14 @@ def _build_scale(walls: Sequence[WallPx], final: float) -> float:
     return min(max(_BUILD_SCALE_TARGET_MM / median, _BUILD_SCALE_MIN), _BUILD_SCALE_MAX)
 
 
-def _door_scale(detections: Sequence[DetectionPx], walls: Sequence[WallPx], wall_scale: float) -> float | None:
+def _door_scale(
+    detections: Sequence[DetectionPx], walls: Sequence[WallPx], wall_scale: float | None = None
+) -> float | None:
     """Tỉ lệ tạm từ cửa đi: cạnh dài trung vị của hộp `door` = `_DOOR_WIDTH_MM`; < `_DOOR_MIN_COUNT` cửa → `None`.
 
-    `walls` không rỗng (chỉ gọi ở nhánh ước lượng, nhánh đó đòi có tường); `wall_scale` là ước bề dày tường
-    (`_build_scale`), chỉ dùng để kiểm bất thường: trung vị lệch nó > `_DOOR_WALL_LIMIT` → chia cạnh thành cụm
-    (`_DOOR_CLUSTER_GAP`), lấy cụm ≥ 2 hộp khớp tường nhất trong `_DOOR_WALL_LIMIT`; không cụm nào → giữ trung vị.
+    `walls` không rỗng (chỉ gọi ở nhánh ước lượng, nhánh đó đòi có tường). `wall_scale` (ước bề dày tường,
+    `_build_scale`) chỉ để kiểm bất thường: trung vị lệch nó > `_DOOR_WALL_LIMIT` → thử cụm cửa một cánh
+    (`_single_leaf_scale`); `None` (kiểm ghi chú `_trusted_note`) → trung vị như cũ.
 
     Chỉ tính hộp cách tim tường nào đó ≤ bề dày tường dày nhất: cửa trên sơ đồ tầng thu nhỏ hay chú giải (không
     tường) làm trung vị nhỏ đi và tỉ lệ phình (bench ch-08: 7/12 hộp ở sơ đồ thu nhỏ). Hộp dài hơn
@@ -500,19 +505,47 @@ def _door_scale(detections: Sequence[DetectionPx], walls: Sequence[WallPx], wall
     lines = shapely.linestrings([[(w.start.x, w.start.y), (w.end.x, w.end.y)] for w in walls])
     reach = max(wall.thickness_px for wall in walls)
     near = np.unique(STRtree(lines).query(shapely.box(*rects.T), predicate="dwithin", distance=reach)[0])
-    sides = np.maximum(rects[:, 2] - rects[:, 0], rects[:, 3] - rects[:, 1])[near]
+    rects = rects[near]
+    sides = np.maximum(rects[:, 2] - rects[:, 0], rects[:, 3] - rects[:, 1])
     if len(sides) < _DOOR_MIN_COUNT:
         return None
-    single = sides[sides <= _DOUBLE_DOOR_RATIO * float(np.median(sides))]
-    door = _door_mm_per_px(single)
-    if _spread(door, wall_scale) <= _DOOR_WALL_LIMIT:
+    door = _door_mm_per_px(sides[sides <= _DOUBLE_DOOR_RATIO * float(np.median(sides))])
+    if wall_scale is None or _spread(door, wall_scale) <= _DOOR_WALL_LIMIT:
         return door
-    order = np.sort(sides)
-    groups = np.split(order, np.flatnonzero(order[1:] > _DOOR_CLUSTER_GAP * order[:-1]) + 1)
-    # ponytail: hai hộp vụn cùng cỡ nửa cửa cũng thành cụm; cần thêm căn cứ (hình quạt, độ tin) nếu gặp thật.
-    scales = (_door_mm_per_px(group) for group in groups if len(group) >= 2)
-    fits = [scale for scale in scales if _spread(scale, wall_scale) <= _DOOR_WALL_LIMIT]
-    return min(fits, key=lambda scale: _spread(scale, wall_scale), default=door)
+    return _single_leaf_scale(rects, sides, wall_scale) or door
+
+
+def _single_leaf_scale(rects: np.ndarray, sides: np.ndarray, wall_scale: float) -> float | None:
+    """R6 (sửa sau phản biện): hộp `door` đa số là cửa lùa/cửa đôi → tỉ lệ từ cụm cửa một cánh, hay `None`.
+
+    Chia cạnh dài (đã xếp) thành cụm ở chỗ hơn kém > `_DOOR_CLUSTER_GAP`. Cụm hẹp được chọn khi đủ cả: cụm chứa trung
+    vị có ≥ 2 hộp và rộng gấp `_DOUBLE_LEAF_SPAN` lần cụm hẹp; cụm hẹp còn ≥ `_DOOR_MIN_COUNT` hộp sau khi bỏ hộp vụn
+    (≥ nửa diện tích nằm trong một hộp cửa dài hơn — mảnh của cửa đó); tỉ lệ của nó khớp ước tường trong
+    `_DOOR_WALL_LIMIT`. Ước tường chỉ là phép kiểm cuối, không phải căn cứ chọn (cvcfp tường mỏng lệch ~2 lần).
+    """
+    order = np.argsort(sides, kind="stable")
+    groups = np.split(order, np.flatnonzero(sides[order][1:] > _DOOR_CLUSTER_GAP * sides[order][:-1]) + 1)
+    pivot = int(np.argmin(np.abs(sides - float(np.median(sides)))))
+    big = next(group for group in groups if pivot in group)
+    boxes = shapely.box(*rects.T)
+    areas = shapely.area(boxes)
+    fragment = [
+        any(
+            sides[j] > _DOOR_CLUSTER_GAP * sides[k] and shapely.area(boxes[k].intersection(boxes[j])) >= areas[k] / 2
+            for j in range(len(sides))
+        )
+        for k in range(len(sides))
+    ]
+    fits = []
+    for group in groups:
+        span = float(np.median(sides[big])) / float(np.median(sides[group]))
+        whole = [k for k in group if not fragment[k]]
+        if len(big) < 2 or not _DOUBLE_LEAF_SPAN[0] <= span <= _DOUBLE_LEAF_SPAN[1] or len(whole) < _DOOR_MIN_COUNT:
+            continue
+        scale = _door_mm_per_px(sides[whole])
+        if _spread(scale, wall_scale) <= _DOOR_WALL_LIMIT:
+            fits.append(scale)
+    return min(fits, key=lambda scale: _spread(scale, wall_scale), default=None)
 
 
 def _door_mm_per_px(sides: np.ndarray) -> float:

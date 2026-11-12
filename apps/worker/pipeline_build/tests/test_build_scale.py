@@ -547,3 +547,83 @@ def test_build_layer__single_leaf_majority_keeps_prod_door_scale(fake_clock: Fak
     prod = 745 / statistics.median([side for side in sides if side <= 1.6 * statistics.median(sides)])
     assert wall / prod > 2
     assert (built.scale_mm_per_px, built.scale_basis) == (Decimal(repr(prod)).quantize(_Q), "door")
+
+
+_R8_CASES: Final = json.loads((Path(__file__).parent / "data" / "r8_scale_cases.json").read_text(encoding="utf-8"))
+"""R8-S: cvcfp-2 thật (bản vẽ Pháp không ghi đơn vị: `2.25` là mét, `80` là cm) — prod đọc số cm thành mm, bỏ số mét."""
+
+
+def test_build_layer__unitless_metre_centimetre_chain_reads_metric(fake_clock: FakeClock) -> None:
+    """R8-S cvcfp-2: prod ra 1,79 mm/px (sai 10 lần, cụm "70/60/80/90" đọc là mm); đọc "mét-cm" cho cụm đông hơn hẳn →
+    ~18,2 (tham chiếu hai AI 18,19). Ước cửa khớp, chỉ ước tường (25) lệch → `conflictInfo`, không chặn."""
+    case = _R8_CASES["cvcfp-2"]
+    texts = [
+        TextPx(text=t, box=BoxPx(x_min=a, y_min=b, x_max=c, y_max=d), confidence=0.9, span_px=span)
+        for t, a, b, c, d, span in case["texts"]
+    ]
+    doors = [
+        DetectionPx(label="door", box=BoxPx(x_min=a, y_min=b, x_max=c, y_max=d), confidence=0.8)
+        for a, b, c, d in case["doors"]
+    ]
+    built = build_wrapped(
+        walls=[_wall(*row) for row in case["walls"]],
+        detections=doors,
+        texts=texts,
+        fallback_mm_per_px=Decimal(1),
+        clock=fake_clock,
+        width_px=1318,
+        height_px=1229,
+    )
+    assert built.scale_basis == "chain"
+    assert abs(float(built.scale_mm_per_px) / 18.19 - 1) <= 0.01
+    assert built.scale_checks == {}
+    decision = built.scale_decision
+    assert (decision["status"], decision["reason"]) == ("conflictInfo", "measuredOverEstimates")
+    assert set(decision["sources"]) == {"chain", "door", "wallThickness"}
+
+
+def test_chain_samples__metric_reading_needs_a_larger_cluster() -> None:
+    """Số mm trần (VN) giữ cách đọc prod: hoà cụm giữa mm và "mét-cm" → mm; chữ có đơn vị đọc như nhau."""
+
+    def text(value: str, span: float) -> TextPx:
+        return TextPx(text=value, box=BoxPx(x_min=0, y_min=0, x_max=30, y_max=10), confidence=0.9, span_px=span)
+
+    plain = [text("3300", 330), text("1200", 120), text("4500", 450)]
+    assert [s.real_length_mm for s in build_module._chain_samples(plain)] == [3300, 1200, 4500]
+    mixed = [text("3.30", 330), text("1.20", 120), text("45", 45)]
+    assert [s.real_length_mm for s in build_module._chain_samples(mixed)] == [3300, 1200, 450]
+    assert build_module._metric_mm("3,5 m") == 3500
+
+
+@pytest.mark.parametrize(
+    ("basis", "chosen", "door", "wall", "expected"),
+    [
+        ("chain", 10.0, 10.5, 13.0, ("conflictInfo", "measuredOverEstimates")),
+        ("chain", 10.0, None, 20.0, ("conflictInfo", "measuredOverEstimates")),
+        ("chain", 1.8, 18.8, 19.5, ("conflictBlocking", "estimatesAgainstMeasured")),
+        ("chain", 10.0, 10.5, 11.0, None),
+        ("door", 7.0, 7.0, 17.0, ("insufficientEvidence", "doorOverWall")),
+        ("door", 10.0, 10.0, 11.0, None),
+        ("wallThickness", 15.0, None, 15.0, None),
+        ("default", 5.0, 1.0, 50.0, None),
+    ],
+)
+def test_decision__flags_every_source_spread_over_15_percent(
+    basis: Any, chosen: float, door: float | None, wall: float, expected: tuple[str, str] | None
+) -> None:
+    """R8 1b: nguồn lệch > 15 % luôn có trạng thái; chặn chỉ khi hai ước khớp nhau mà cùng chống tỉ lệ đo."""
+    decision = build_module._decision(basis, chosen, door, wall, (), ())
+    assert (None if not decision else (decision["status"], decision["reason"])) == expected
+
+
+def test_build_layer__estimate_conflicts_say_insufficient_evidence(fake_clock: FakeClock) -> None:
+    """R8 1b: ba ca B sập — ước cửa lệch ước tường > 15 % → `insufficientEvidence` (cis-000: cụm một cánh; cis-014,
+    cis-351: giữ ước cửa) và vẫn chặn qua `estimateSpread`."""
+    reasons = {name: _r6_case(name, fake_clock)[0] for name in ("cis-000", "cis-014", "cis-351")}
+    assert {name: built.scale_decision["reason"] for name, built in reasons.items()} == {
+        "cis-000": "singleLeafCluster",
+        "cis-014": "doorOverWall",
+        "cis-351": "doorOverWall",
+    }
+    assert all(built.scale_decision["status"] == "insufficientEvidence" for built in reasons.values())
+    assert all("estimateSpread" in built.scale_checks for built in reasons.values())

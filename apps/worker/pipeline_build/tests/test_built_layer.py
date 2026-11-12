@@ -119,6 +119,32 @@ def test_built_layer__scale_checks_round_trip_and_reject_unknown_shapes() -> Non
             BuiltLayer.from_json(json.dumps(payload).encode())
 
 
+def test_built_layer__scale_decision_round_trips_and_rejects_unknown_shapes() -> None:
+    """R8: `scaleDecision` khứ hồi, vắng khi rỗng; `sourceConflict` là khoá `scaleChecks` hợp lệ; mã lạ → lỗi."""
+    sources = {"chain": 18.2, "wallThickness": 25.0}
+    decision = {"status": "conflictInfo", "reason": "measuredOverEstimates", "sources": sources}
+    built = dataclasses.replace(
+        _built(),
+        scale_decision=decision,
+        scale_checks={"sourceConflict": {"chosen": 1.8, "door": 18.8, "wallThickness": 19.5}},
+    )
+    assert BuiltLayer.from_json(built.to_json()) == built
+    assert "scaleDecision" not in json.loads(_built().to_json())
+    shapes: list[object] = [
+        {**decision, "status": "banana"},
+        {**decision, "reason": "banana"},
+        {**decision, "sources": {"banana": 1.0}},
+        {**decision, "sources": {"chain": -1.0}},
+        {"status": "conflictInfo"},
+        [],
+    ]
+    for bad in shapes:
+        payload = json.loads(built.to_json())
+        payload["scaleDecision"] = bad
+        with pytest.raises(ValueError, match="scaleDecision"):
+            BuiltLayer.from_json(json.dumps(payload).encode())
+
+
 def test_built_layer__label_orientation_round_trips_and_rejects_unknown_shapes() -> None:
     """BENCH3D-14: `labelOrientation` khứ hồi, vắng khi rỗng; khoá lạ hay không phải object → lỗi."""
     built = dataclasses.replace(_built(), label_orientation={"vertical": 5, "horizontal": 1})

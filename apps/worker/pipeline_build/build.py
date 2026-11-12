@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Final, Literal, Self, get_args
 
 import numpy as np
@@ -64,7 +65,7 @@ from packages.ml_contracts.artifacts import (
     WallsResult,
 )
 from packages.vision.dimensions import pair_dimension_lines, parse_length_mm, parse_scale_note, wall_spans
-from packages.vision.dimensions.chains import densest_cluster
+from packages.vision.dimensions.chains import CLUSTER_TOLERANCE, densest_cluster
 
 _log = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ ScaleBasis = Literal["chain", "paired", "note", "door", "wallThickness", "defaul
 ước từ bề dày tường, hay tỉ lệ dự án. Chỉ nằm trong `layer.json`; API chưa trả."""
 
 _SCALE_BASES: Final = frozenset(get_args(ScaleBasis))
-_OPTIONAL_KEYS: Final = frozenset({"scaleBasis", "scaleChecks", "labelOrientation", "areaNotes"})
+_OPTIONAL_KEYS: Final = frozenset({"scaleBasis", "scaleChecks", "labelOrientation", "areaNotes", "scaleDecision"})
 """Khoá gốc tuỳ chọn: `layer.json` dựng trước QT-SCALE không có `scaleBasis` vẫn đọc được."""
 
 ScaleChecks = Mapping[str, Mapping[str, float]]
@@ -162,7 +163,27 @@ tỉ lệ."""
 _SCALE_CHECK_KEYS: Final = {
     "anisotropic": frozenset({"x", "y"}),
     "estimateSpread": frozenset({"door", "wallThickness"}),
+    "sourceConflict": frozenset({"chosen", "door", "wallThickness"}),
 }
+"""`sourceConflict` (R8): tỉ lệ đo từ bản vẽ (`chosen`) lệch > `_SOURCE_AGREEMENT` với **cả** ước cửa lẫn ước tường
+trong khi hai ước này khớp nhau — nghi vấn chặn (`scaleUnresolved`)."""
+
+_SOURCE_AGREEMENT: Final = 0.15
+"""R8: hai nguồn tỉ lệ lệch > 15 % là xung đột, ghi `scaleDecision` (không im lặng chọn một nguồn)."""
+_DECISION_STATUSES: Final = frozenset({"conflictInfo", "conflictBlocking", "insufficientEvidence"})
+_DECISION_REASONS: Final = frozenset(
+    {"measuredOverEstimates", "estimatesAgainstMeasured", "doorOverWall", "singleLeafCluster"}
+)
+_DECISION_SOURCES: Final = frozenset({"chain", "paired", "note", "door", "wallThickness"})
+ScaleDecision = Mapping[str, Any]
+"""R8 `scaleDecision` (khoá gốc tuỳ chọn, KHÔNG vào `quality_summary` nên không chặn): có khi các nguồn tỉ lệ lệch nhau
+> `_SOURCE_AGREEMENT`. `status`: `conflictInfo` (tỉ lệ đo từ bản vẽ giữ, chỉ ước lượng yếu lệch), `conflictBlocking`
+(kèm `scaleChecks.sourceConflict`), `insufficientEvidence` (tỉ lệ chỉ là ước lượng và các ước lệch nhau; chặn qua
+`estimateSpread`). `reason`: vì sao giữ nguồn `scaleBasis`. `sources`: mm/px từng nguồn đã tính."""
+
+_METRIC_DECIMAL: Final = re.compile(r"\d{1,2}[.,]\d{1,3}")
+_METRIC_INTEGER: Final = re.compile(r"\d{1,4}")
+"""R8 (cvcfp-2): bản vẽ không ghi đơn vị kiểu "mét-cm" — số thập phân là mét (`2.25`), số nguyên là cm (`80`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +205,8 @@ class BuiltLayer:
     """BENCH3D-14: số nhãn chữ đọc dọc/ngang (`label_orientation`) cho kiểm `ROTATED_PLAN`; rỗng khi không nhãn nào."""
     area_notes: tuple[float, ...] = ()
     """BENCH3D-24: các số "N m²" (≥ `AREA_NOTE_MIN_M2`) OCR đọc trên bản vẽ (`area_notes`) cho `AREA_TEXT_MISMATCH`."""
+    scale_decision: ScaleDecision = field(default_factory=dict)
+    """R8: xung đột nguồn tỉ lệ (`ScaleDecision`); rỗng khi các nguồn khớp hay chỉ có một nguồn."""
 
     def to_json(self) -> bytes:
         """`layer.json` UTF-8 gọn, khoá theo thứ tự cố định; `scaleMmPerPx` là chuỗi Decimal."""
@@ -203,6 +226,12 @@ class BuiltLayer:
             payload["labelOrientation"] = dict(self.label_orientation)
         if self.area_notes:
             payload["areaNotes"] = list(self.area_notes)
+        if self.scale_decision:
+            payload["scaleDecision"] = {
+                "status": self.scale_decision["status"],
+                "reason": self.scale_decision["reason"],
+                "sources": dict(self.scale_decision["sources"]),
+            }
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
 
     @classmethod
@@ -238,6 +267,9 @@ class BuiltLayer:
             isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x) and x > 0 for x in notes
         ):
             raise ValueError(f"layer.json areaNotes lạ: {notes!r}")
+        decision = payload.get("scaleDecision", {})
+        if "scaleDecision" in payload and not _valid_decision(decision):
+            raise ValueError(f"layer.json scaleDecision lạ: {decision!r}")
         return cls(
             layer=SpatialLayer.model_validate(payload["layer"]),
             dimensions=tuple(Dimension.model_validate(item) for item in payload["dimensions"]),
@@ -248,7 +280,27 @@ class BuiltLayer:
             scale_checks={key: {k: float(v) for k, v in value.items()} for key, value in checks.items()},
             label_orientation={key: int(value) for key, value in orientation.items()},
             area_notes=tuple(float(x) for x in notes),
+            scale_decision={**decision, "sources": {key: float(value) for key, value in decision["sources"].items()}}
+            if decision
+            else {},
         )
+
+
+def _valid_decision(decision: object) -> bool:
+    """`scaleDecision` đúng khung: đủ ba khoá, mã trạng thái/lý do đã khai, nguồn đã khai với số dương hữu hạn."""
+    if not isinstance(decision, dict) or set(decision) != {"status", "reason", "sources"}:
+        return False
+    sources = decision["sources"]
+    return (
+        decision["status"] in _DECISION_STATUSES
+        and decision["reason"] in _DECISION_REASONS
+        and isinstance(sources, dict)
+        and set(sources) <= _DECISION_SOURCES
+        and all(
+            isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+            for v in sources.values()
+        )
+    )
 
 
 def _checked(raw: np.ndarray, what: str) -> None:
@@ -402,15 +454,46 @@ def _trusted_note(
 
 
 def _chain_samples(texts: Sequence[TextPx]) -> tuple[ScaleSample, ...]:
-    """Một mẫu mỗi chữ có `span_px` và đọc ra độ dài mm, tỉ số trong dải 1-200 mm/px; id `t<i>-chain`."""
+    """Một mẫu mỗi chữ có `span_px` và đọc ra độ dài mm, tỉ số trong dải 1-200 mm/px; id `t<i>-chain`.
+
+    R8 kiểm đơn vị: số trần (không hậu tố đơn vị) đọc hai cách — mm (`parse_length_mm`, như prod) và "mét-cm"
+    (`_metric_mm`); giữ cách có cụm tỉ số đông nhất (`densest_cluster`) lớn hơn hẳn, hoà → mm như prod. Cả trang một
+    cách đọc (không trộn từng chữ). Chữ có đơn vị (`3,5 m`, `350cm`) đọc như nhau ở hai cách."""
+    readings = [_read_chain(texts, parse_length_mm), _read_chain(texts, _metric_mm)]
+    sizes = [_largest_cluster(samples) for samples in readings]
+    if sizes[1] > sizes[0]:
+        _log.info("pipeline_build_chain_unit", extra={"reading": "metric", "cluster": sizes})
+        return readings[1]
+    return readings[0]
+
+
+def _largest_cluster(samples: Sequence[ScaleSample]) -> int:
+    """Số mẫu của cụm tỉ số lớn nhất (cùng dung sai `densest_cluster`, không áp luật hoà: hoà vẫn là cụm cỡ đó)."""
+    ratios = [sample.real_length_mm / sample.pixel_length for sample in samples]
+    return max((sum(abs(r - c) <= CLUSTER_TOLERANCE * c for r in ratios) for c in ratios), default=0)
+
+
+def _read_chain(texts: Sequence[TextPx], read: Any) -> tuple[ScaleSample, ...]:
+    """Mẫu chuỗi với hàm đọc `read(chữ) -> mm | None`."""
     samples = []
     for index, text in enumerate(texts):
         if text.span_px is None:
             continue
-        value = parse_length_mm(text.text)
+        value = read(text.text)
         if value is not None and classify_scale_range(value / text.span_px) == "inRange":
             samples.append(ScaleSample(f"t{index}-chain", text.span_px, float(value)))
     return tuple(samples)
+
+
+def _metric_mm(text: str) -> int | None:
+    """Cách đọc "mét-cm" cho số trần: `2.25`/`2,25` → 2250 mm, `80` → 800 mm; chữ có đơn vị → `parse_length_mm`."""
+    bare = text.strip()
+    if _METRIC_DECIMAL.fullmatch(bare):
+        value = Fraction(bare.replace(",", ".")) * 1000
+        return int(value) if value.denominator == 1 and value > 0 else None
+    if _METRIC_INTEGER.fullmatch(bare):
+        return int(bare) * 10 if int(bare) > 0 else None
+    return parse_length_mm(text)
 
 
 def _axis_clusters(texts: Sequence[TextPx]) -> tuple[tuple[ScaleSample, ...], tuple[ScaleSample, ...]]:
@@ -475,6 +558,44 @@ def _estimate(door: float | None, wall: float) -> tuple[float, ScaleBasis, dict[
     if _spread(door, wall) <= 1 + _ESTIMATE_AGREEMENT:
         return math.sqrt(door * wall), "door", {}
     return door, "door", {"door": round(door, 6), "wallThickness": round(wall, 6)}
+
+
+def _decision(
+    basis: ScaleBasis,
+    chosen: float,
+    door: float | None,
+    wall: float | None,
+    detections: Sequence[DetectionPx],
+    walls: Sequence[WallPx],
+) -> dict[str, Any]:
+    """R8: trạng thái xung đột giữa tỉ lệ đã chọn và các nguồn khác (lệch > `_SOURCE_AGREEMENT`), `{}` khi khớp.
+
+    Tỉ lệ đo từ bản vẽ (`chain`/`paired`/`note`) giữ nguyên: lệch **cả** ước cửa lẫn ước tường trong khi hai ước khớp
+    nhau → `conflictBlocking` (`scaleChecks.sourceConflict`, báo `scaleUnresolved`); chỉ một ước lệch (ước tường sai
+    tới 42 %, cửa 17 %) → `conflictInfo`, không chặn. Tỉ lệ ước lượng (`door`/`wallThickness`) mà hai ước lệch nhau →
+    `insufficientEvidence`: giữ ước cửa (`doorOverWall`, sai số đo được nhỏ hơn) hay cụm cửa một cánh
+    (`singleLeafCluster`); đã chặn qua `estimateSpread`. Tỉ lệ dự án (`default`) không xét."""
+    if basis == "default" or wall is None:
+        return {}
+    estimates = {"door": door, "wallThickness": wall}
+    sources = {key: round(value, 6) for key, value in estimates.items() if value is not None}
+    limit = 1 + _SOURCE_AGREEMENT
+    if basis in ("door", "wallThickness"):
+        if door is None or _spread(door, wall) <= limit:
+            return {}
+        cluster = _door_scale(detections, walls) not in (None, door)
+        return {
+            "status": "insufficientEvidence",
+            "reason": "singleLeafCluster" if cluster else "doorOverWall",
+            "sources": sources,
+        }
+    off = [key for key, value in estimates.items() if value is not None and _spread(chosen, value) > limit]
+    if not off:
+        return {}
+    sources = {basis: round(chosen, 6), **sources}
+    if door is not None and len(off) == 2 and _spread(door, wall) <= limit:
+        return {"status": "conflictBlocking", "reason": "estimatesAgainstMeasured", "sources": sources}
+    return {"status": "conflictInfo", "reason": "measuredOverEstimates", "sources": sources}
 
 
 def _build_scale(walls: Sequence[WallPx], final: float) -> float:
@@ -918,12 +1039,20 @@ def build_layer(
     if noted is not None:
         scale, basis = noted, "note"
     estimated = basis == "default" and fallback_mm_per_px == _UNSET_PROJECT_SCALE and bool(walls_px)
-    if estimated:  # U01: dự án chưa đặt tỉ lệ → tạm ước từ cửa đi và bề dày tường; không phải 1 mm/px
-        wall = _build_scale(walls_px, float(scale))
-        guess, basis, spread = _estimate(_door_scale(detections, walls_px, wall), wall)
+    wall = _build_scale(walls_px, float(scale)) if walls_px else None
+    door = _door_scale(detections, walls_px, wall) if wall is not None else None
+    if estimated and wall is not None:  # U01: dự án chưa đặt tỉ lệ → tạm ước từ cửa đi và bề dày tường
+        guess, basis, spread = _estimate(door, wall)
         scale = Decimal(repr(guess)).quantize(_QUANTUM)
         if spread:
             checks["estimateSpread"] = spread
+    decision = _decision(basis, float(scale), door, wall, detections, walls_px)
+    if decision.get("status") == "conflictBlocking":
+        checks["sourceConflict"] = {
+            "chosen": round(float(scale), 6),
+            "door": round(door or 0.0, 6),
+            "wallThickness": round(wall or 0.0, 6),
+        }
     source: Literal["pipeline", "project_default"] = "project_default" if basis == "default" else "pipeline"
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
@@ -966,6 +1095,7 @@ def build_layer(
         scale_checks=checks,
         label_orientation=label_orientation(texts),
         area_notes=area_notes(texts),
+        scale_decision=decision,
     )
 
 

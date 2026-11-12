@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Final, Literal
 
+import cv2
 import numpy as np
 import shapely
 from numpy.typing import NDArray
@@ -43,7 +44,7 @@ from apps.worker.pipeline_build.constants import (
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
-from apps.worker.pipeline_build.swing import read_leaf
+from apps.worker.pipeline_build.swing import _hit, read_leaf
 from packages.core.clock import Clock
 from packages.domain.rules_ai import outline_contains
 from packages.domain.rules_ai.geometry import wall_side_by
@@ -1611,34 +1612,127 @@ def _symbol_of(seg: _Seg, rect: tuple[float, float, float, float], anchors: Sequ
     return True
 
 
-def _swing_zone(
-    rect: tuple[float, float, float, float], page: PageRaster | None = None, build: float = 1.0
-) -> tuple[float, float, float, float]:
-    """R6-W v2: vùng quạt của hộp cửa.
+_Wedge = tuple[float, float, float, float, float, float, float]
+"""Quạt một cánh (mm): bản lề `(hx, hy)`, hướng dây khe `(tx, ty)`, pháp tuyến phía cánh `(sx, sy)`, bán kính `r`."""
 
-    Hộp mảnh (cạnh dài ≥ 2 lần cạnh ngắn) chỉ ôm khe cửa trên tường, quạt vẽ ra ngoài: nới cạnh ngắn mỗi phía một bán
-    kính cánh (= cạnh dài). Hộp gần vuông đã ôm quạt: giữ nguyên.
-    Sửa sau phản biện X2-C1: có trang thì chỉ nới khi đọc được cánh + cung trên mực (`swing.read_leaf`) và chỉ nới về
-    phía cánh; không đọc được (hộp gọi sai trên vách tủ, cửa lùa) → giữ hộp như v1. `build` = mm/px của `rect`.
+_WEDGE_ARC_HIT: Final = 0.6
+_WEDGE_LEAF_HIT: Final = 0.6
+_WEDGE_MARGIN: Final = 0.15
+"""R8-W v5: mực mảnh phủ ≥ 60 % mẫu cung và cánh, hơn quạt khác vùng ≥ 0,15 (vách tủ/placard không có cung → giữ)."""
+
+_SOLID_MM: Final = 80.0
+"""Mực đặc dày ≥ 80 mm là tường tô đen, không phải nét ký hiệu: bỏ khi đọc quạt (cánh dọc mặt tường không ăn điểm)."""
+
+_LEAF_ANGLES: Final = tuple(range(30, 91, 5))
+"""Cánh vẽ mở 30-90° so với dây khe (cvcfp hay vẽ cánh xiên 30°)."""
+
+
+def _wedge_hypotheses(rect: tuple[float, float, float, float]) -> list[_Wedge]:
+    """Giả thuyết quạt của hộp (mm).
+
+    Họ khe: khe trên trục dài, bản lề ở hai đầu dời ra mặt tường (nửa cạnh ngắn), cánh về hai phía, bán kính = cạnh dài.
+    Hộp gần vuông (dài < 2 lần ngắn) thêm họ góc: bản lề ở 4 góc, dây + cánh theo hai cạnh, bán kính = cạnh ngắn.
     """
+    x0, y0, x1, y1 = rect
+    width, height = x1 - x0, y1 - y0
+    horizontal = width >= height
+    long_side, half = (width, height / 2) if horizontal else (height, width / 2)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    a, b = ((x0, cy), (x1, cy)) if horizontal else ((cx, y0), (cx, y1))
+    ux, uy = (1.0, 0.0) if horizontal else (0.0, 1.0)
+    hyps: list[_Wedge] = []
+    for side in (1, -1):
+        sx, sy = -uy * side, ux * side
+        hyps += [(a[0] + sx * half, a[1] + sy * half, ux, uy, sx, sy, long_side)]
+        hyps += [(b[0] + sx * half, b[1] + sy * half, -ux, -uy, sx, sy, long_side)]
+    if max(width, height) < 2 * min(width, height):
+        radius = min(width, height)
+        for hx, hy, dx, dy in ((x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)):
+            hyps += [(hx, hy, dx, 0.0, 0.0, dy, radius), (hx, hy, 0.0, dy, dx, 0.0, radius)]
+    return hyps
+
+
+def _wedge_score(
+    ink: NDArray[np.bool_], origin: tuple[int, int], wedge: _Wedge, build: float
+) -> tuple[float, float, float]:
+    """Điểm tốt nhất theo góc cánh `_LEAF_ANGLES`: `(trung bình, cánh, cung)`; cung lấy mẫu từ má kia tới cánh."""
+    hx, hy, tx, ty, sx, sy, r = wedge
+    depths = np.linspace(0.15, 1.0, 24) * r
+    best = (0.0, 0.0, 0.0)
+    for degrees in _LEAF_ANGLES:
+        phi = math.radians(degrees)
+        dx, dy = tx * math.cos(phi) + sx * math.sin(phi), ty * math.cos(phi) + sy * math.sin(phi)
+        leaf = np.column_stack((hx + dx * depths, hy + dy * depths)) / build
+        angles = np.radians(np.linspace(8.0, degrees - 8.0, 24))
+        cos, sin = np.cos(angles), np.sin(angles)
+        arc = np.column_stack((hx + r * (tx * cos + sx * sin), hy + r * (ty * cos + sy * sin))) / build
+        leaf_hit, arc_hit = _hit(ink, origin, leaf), _hit(ink, origin, arc)
+        if (leaf_hit + arc_hit) / 2 > best[0]:
+            best = ((leaf_hit + arc_hit) / 2, leaf_hit, arc_hit)
+    return best
+
+
+def _read_wedge(rect: tuple[float, float, float, float], page: PageRaster, build: float) -> _Wedge | None:
+    """R8-W v5: quạt có cánh + cung đọc được trên mực mảnh của trang.
+
+    Không trừ mặt nạ tường (quạt nằm trong mặt nạ: lý do v4 mất tác dụng) mà bỏ mực đặc dày ≥ `_SOLID_MM`. Không giả
+    thuyết nào đủ `_WEDGE_*`, hay quạt khác vùng sát điểm (< `_WEDGE_MARGIN`) → `None`. Cửa đôi/lùa thường không đọc
+    được → giữ.
+    """
+    x0, y0, x1, y1 = (v / build for v in rect)
+    reach = max(x1 - x0, y1 - y0) + 4
+    height, cols = page.gray.shape
+    cx0, cy0 = max(0, math.floor(x0 - reach)), max(0, math.floor(y0 - reach))
+    cx1, cy1 = min(cols, math.ceil(x1 + reach) + 1), min(height, math.ceil(y1 + reach) + 1)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return None
+    ink = (page.gray[cy0:cy1, cx0:cx1] < INK_GRAY).astype(np.uint8)
+    k = int(min(15, max(3, round(_SOLID_MM / build))))
+    solid = np.asarray(cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((k, k), np.uint8)), dtype=np.uint8)
+    thin = ink & (1 - solid)
+    pad = max(2, round(0.05 * max(x1 - x0, y1 - y0)))
+    dilated = np.asarray(cv2.dilate(thin, np.ones((2 * pad + 1, 2 * pad + 1), np.uint8)) > 0)
+    scored = sorted(
+        ((_wedge_score(dilated, (cx0, cy0), w, build), w) for w in _wedge_hypotheses(rect)), key=lambda t: -t[0][0]
+    )
+    passing = [item for item in scored if item[0][1] >= _WEDGE_LEAF_HIT and item[0][2] >= _WEDGE_ARC_HIT]
+    if not passing:
+        return None
+    best = passing[0]
+
+    def region(w: _Wedge) -> tuple[float, ...]:
+        # Hai cạnh từ góc đổi vai (dây ↔ cánh) vẫn là cùng một quạt.
+        return (round(w[0]), round(w[1]), round(w[2] + w[4], 3), round(w[3] + w[5], 3))
+
+    rival = next((item for item in scored if region(item[1]) != region(best[1])), None)
+    if rival is not None and best[0][0] - rival[0][0] < _WEDGE_MARGIN:
+        return None
+    return best[1]
+
+
+def _in_wedges(seg: _Seg, wedges: Sequence[_Wedge]) -> bool:
+    """Năm điểm mẫu của `seg` nằm trong cùng một quạt 1/4 tròn (nới `_SYMBOL_SLACK_MM` + 10 % bán kính): cánh, cung và
+    tường giả hình V do cung vector hoá nằm trong đó; vách thật dài hơn cánh hay ở ngoài quạt thì không."""
+    s = _SYMBOL_SLACK_MM
+    dx, dy = seg.end.x - seg.start.x, seg.end.y - seg.start.y
+    pts = [(seg.start.x + dx * f, seg.start.y + dy * f) for f in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    for hx, hy, tx, ty, sx, sy, r in wedges:
+        uv = [((px - hx) * tx + (py - hy) * ty, (px - hx) * sx + (py - hy) * sy) for px, py in pts]
+        # Hộp mảnh: bản lề ở mặt tường, nét quạt vector hoá có thể bắt đầu từ tim tường (sau mặt ≤ nửa cạnh ngắn ≤ r/4).
+        if all(u >= -s and v >= -s - r / 4 and math.hypot(max(u, 0.0), max(v, 0.0)) <= 1.1 * r + s for u, v in uv):
+            return True
+    return False
+
+
+def _swing_zone(rect: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """R6-W v2 (không có trang): hộp mảnh (cạnh dài ≥ 2 lần cạnh ngắn) nới cạnh ngắn mỗi phía một bán kính cánh."""
     x0, y0, x1, y1 = rect
     width, height = x1 - x0, y1 - y0
     if max(width, height) < 2 * min(width, height):
         return rect
-    horizontal = width >= height
-    long_side = width if horizontal else height
-    below = above = True
-    if page is not None:
-        cx, cy = (x0 + x1) / 2 / build, (y0 + y1) / 2 / build
-        a, b = ((x0 / build, cy), (x1 / build, cy)) if horizontal else ((cx, y0 / build), (cx, y1 / build))
-        leaf = read_leaf(page, a, b, min(width, height) / 2 / build)
-        if leaf is None:
-            return rect
-        # Pháp tuyến của a→b (`read_leaf`): ngang → +y khi side > 0; dọc → -x khi side > 0.
-        below, above = leaf.side > 0, leaf.side < 0
-    if horizontal:
-        return (x0, y0 - long_side * above, x1, y1 + long_side * below)
-    return (x0 - long_side * below, y0, x1 + long_side * above, y1)
+    if width >= height:
+        return (x0, y0 - width, x1, y1 + width)
+    return (x0 - height, y0, x1 + height, y1)
 
 
 def _touches(seg: _Seg, rect: tuple[float, float, float, float]) -> bool:
@@ -1688,10 +1782,23 @@ def _drop_door_symbols(
     # ponytail: nét trọn trong hộp lệch tim neo coi là ký hiệu; vách thật ngắn < 1 hộp nằm trọn trong hộp gọi sai sẽ
     # mất — cần đọc mực (cung tròn) nếu đo thấy ca đó.
     for (order, _), rect, near in zip(chosen, rects, _attach_walls(segs, geoms, rects), strict=True):
-        zone = _swing_zone(rect, page, scaling.build)
-        # ponytail: quét mọi tường cho mỗi hộp (O(tường x hộp)); dùng STRtree nếu đo thấy chậm.
-        within = {k for k, seg in enumerate(segs) if _symbol_of(seg, zone, ())}
-        inside = {k for k in within if _touches(segs[k], rect)}
+        if page is not None:
+            # R8-W v5: chỉ bỏ nét nằm trong quạt có cánh + cung đọc được trên mực thô; không đọc được → giữ hết.
+            wedge = _read_wedge(rect, page, scaling.build)
+            if wedge is None:
+                continue
+            wedges = (wedge,)
+            xs = [w[0] + w[6] * d for w in wedges for d in (0.0, w[2], w[4])]
+            ys = [w[1] + w[6] * d for w in wedges for d in (0.0, w[3], w[5])]
+            pad = max(w[6] for w in wedges) / 4
+            zone = (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+            within = {k for k, seg in enumerate(segs) if _in_wedges(seg, wedges)}
+            inside = within
+        else:
+            zone = _swing_zone(rect)
+            # ponytail: quét mọi tường cho mỗi hộp (O(tường x hộp)); dùng STRtree nếu đo thấy chậm.
+            within = {k for k, seg in enumerate(segs) if _symbol_of(seg, zone, ())}
+            inside = {k for k in within if _touches(segs[k], rect)}
         anchors = [segs[k] for k in near if k not in within]
         found = {k for k in inside if _symbol_of(segs[k], zone, anchors)} if anchors else set()
         found = {k for k in found if not _tied_outside(segs[k], rect, geoms, within)}

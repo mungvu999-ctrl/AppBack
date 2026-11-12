@@ -7,6 +7,7 @@ Nét quạt dựng như mặt nạ thật vẽ ra: cánh vuông góc vách + dâ
 from collections import Counter
 from typing import Any
 
+import cv2
 import numpy as np
 
 from apps.worker.pipeline_build.geometry import Scaling, WallSet, build_walls
@@ -170,3 +171,23 @@ def test_door_symbols__thin_box_without_ink_swing_keeps_stub(fake_clock: FakeClo
     walls = [*_shell([(1500, 2400)]), stub]
     wall_set = build_walls(walls, [det("door", *_THIN_BOX)], clock=fake_clock, dropped=Counter(), page=blank, **shared)
     assert _spans(wall_set.walls, 2400, 3000, 3890)
+
+
+def test_door_symbols__ink_wedge_drops_fan_keeps_jamb_stub(fake_clock: FakeClock) -> None:
+    """R8-W v5: trang vẽ cánh + cung (bản lề y = 1500, cánh 900 mm sang phải) → nét quạt trong quạt 1/4 tròn bị bỏ; vách
+    890 mm mọc từ má kia (cvcfp-Ic_JN0702) nằm ngoài quạt → giữ. Mực tường tô đen dày không tính là cánh.
+    """
+    gray = np.full((4100, 6100), 255, np.uint8)
+    cv2.line(gray, (3000, 0), (3000, 1500), 0, 100)
+    cv2.line(gray, (3000, 2400), (3000, 4000), 0, 100)
+    cv2.line(gray, (3050, 1500), (3950, 1500), 0, 3)
+    cv2.ellipse(gray, (3050, 1500), (900, 900), 0, 0, 90, 0, 3)
+    page = PageRaster(gray=gray, walls=np.zeros(gray.shape, bool))
+    stub = wall_px(3000, 2400, 3890, 2400)
+    shared: dict[str, Any] = {"level_id": new_spatial_id("level", fake_clock), "scaling": Scaling(1.0, 1.0)}
+    walls = [*_shell([(1500, 2400)]), *_SWING, stub]
+    wall_set = build_walls(walls, [det("door", *_THIN_BOX)], clock=fake_clock, dropped=Counter(), page=page, **shared)
+    assert _spans(wall_set.walls, 2400, 3000, 3890)
+    assert not _spans(wall_set.walls, 1500, 3100, 3800)
+    ends = [(w.centreline.start, w.centreline.end) for w in wall_set.walls]
+    assert not [(p, q) for p, q in ends if p.x != q.x and p.y != q.y]

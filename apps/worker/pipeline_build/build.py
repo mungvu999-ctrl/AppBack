@@ -109,6 +109,13 @@ _DOOR_WIDTH_MM: Final = 745.0
 """Cạnh dài trung vị của hộp YOLO cửa đi đơn (hộp hẹp hơn cánh thật ~850 mm), đo trên bench căn hộ (DOOR-SCALE)."""
 _DOOR_MIN_COUNT: Final = 3
 _DOUBLE_DOOR_RATIO: Final = 1.6
+_DOOR_WALL_LIMIT: Final = 1.7
+"""Ước cửa và ước bề dày tường lệch hơn 1,7 lần là vượt cả hai dải sai số đã đo (tường ≤ 42 %, cửa ≤ 17 %:
+1,42 · 1,17 ≈ 1,66) → nghi trung vị rơi vào nhóm hộp không phải cửa một cánh (R6: cửa lùa/cửa đôi/hộp gộp chiếm đa
+số, cis-000/cis-014 lệch 2,4-2,9 lần), thử lại theo cụm bề rộng (`_DOOR_CLUSTER_GAP`)."""
+_DOOR_CLUSTER_GAP: Final = 1.3
+"""Hai cạnh dài liền nhau (đã xếp) hơn kém > 1,3 lần thì khác cụm: cửa một cánh 700-900 mm liền dải, cửa đôi/cửa lùa
+~1,6-2 lần (cis-000: 51 | 106 px; PL0720: 99 | 134 px)."""
 _AXIS_AGREEMENT: Final = 0.15
 """Cụm chuỗi chung hoà nhưng cụm chữ ngang và chữ dọc đều suy được, lệch <= 15 % → ảnh giãn không đều (scan/in
 lệch trục vài %, f-23 7 %, ch-13 13 %), lấy trung bình nhân hai trục; lệch hơn (1:100 vs 1:50 là 2 lần) → không đoán.
@@ -384,7 +391,7 @@ def _trusted_note(
     """
     if noted is None or vector_page:
         return noted
-    door = _door_scale(detections, walls) if walls else None
+    door = _door_scale(detections, walls, _build_scale(walls, 1.0)) if walls else None
     if door is not None and abs(float(noted) / door - 1) <= _RASTER_NOTE_AGREEMENT:
         return noted
     _log.info("pipeline_build_scale_note_rejected", extra={"reason": "rasterPdf", "note": float(noted), "door": door})
@@ -456,11 +463,13 @@ def _estimate(door: float | None, wall: float) -> tuple[float, ScaleBasis, dict[
     """Tỉ lệ tạm (U01) từ ước cửa đi và ước bề dày tường: (tỉ lệ, gốc, nghi vấn `estimateSpread`).
 
     Không có ước cửa → bề dày tường. Hai ước lệch ≤ `_ESTIMATE_AGREEMENT` → trung bình nhân, gốc `door`; lệch hơn →
-    ước cửa, kèm hai giá trị để bước kiểm chất lượng báo.
+    ước cửa, kèm hai giá trị để bước kiểm chất lượng báo. Lệch > `_DOOR_WALL_LIMIT` mà không cụm cửa nào khớp tường
+    (`_door_scale`) là "không đủ bằng chứng": vẫn giữ ước cửa (PL0720: tường lệch 2,2 lần, cửa đúng — lùi về tường sẽ
+    sai hơn), `estimateSpread` cho thấy tỉ số > 1,7 và tầng vẫn `scaleUnresolved` như mọi tỉ lệ ước.
     """
     if door is None:
         return wall, "wallThickness", {}
-    if max(door, wall) <= (1 + _ESTIMATE_AGREEMENT) * min(door, wall):
+    if _spread(door, wall) <= 1 + _ESTIMATE_AGREEMENT:
         return math.sqrt(door * wall), "door", {}
     return door, "door", {"door": round(door, 6), "wallThickness": round(wall, 6)}
 
@@ -473,10 +482,12 @@ def _build_scale(walls: Sequence[WallPx], final: float) -> float:
     return min(max(_BUILD_SCALE_TARGET_MM / median, _BUILD_SCALE_MIN), _BUILD_SCALE_MAX)
 
 
-def _door_scale(detections: Sequence[DetectionPx], walls: Sequence[WallPx]) -> float | None:
+def _door_scale(detections: Sequence[DetectionPx], walls: Sequence[WallPx], wall_scale: float) -> float | None:
     """Tỉ lệ tạm từ cửa đi: cạnh dài trung vị của hộp `door` = `_DOOR_WIDTH_MM`; < `_DOOR_MIN_COUNT` cửa → `None`.
 
-    `walls` không rỗng (chỉ gọi ở nhánh ước lượng, nhánh đó đòi có tường).
+    `walls` không rỗng (chỉ gọi ở nhánh ước lượng, nhánh đó đòi có tường); `wall_scale` là ước bề dày tường
+    (`_build_scale`), chỉ dùng để kiểm bất thường: trung vị lệch nó > `_DOOR_WALL_LIMIT` → chia cạnh thành cụm
+    (`_DOOR_CLUSTER_GAP`), lấy cụm ≥ 2 hộp khớp tường nhất trong `_DOOR_WALL_LIMIT`; không cụm nào → giữ trung vị.
 
     Chỉ tính hộp cách tim tường nào đó ≤ bề dày tường dày nhất: cửa trên sơ đồ tầng thu nhỏ hay chú giải (không
     tường) làm trung vị nhỏ đi và tỉ lệ phình (bench ch-08: 7/12 hộp ở sơ đồ thu nhỏ). Hộp dài hơn
@@ -493,7 +504,25 @@ def _door_scale(detections: Sequence[DetectionPx], walls: Sequence[WallPx]) -> f
     if len(sides) < _DOOR_MIN_COUNT:
         return None
     single = sides[sides <= _DOUBLE_DOOR_RATIO * float(np.median(sides))]
-    return min(max(_DOOR_WIDTH_MM / float(np.median(single)), _BUILD_SCALE_MIN), _BUILD_SCALE_MAX)
+    door = _door_mm_per_px(single)
+    if _spread(door, wall_scale) <= _DOOR_WALL_LIMIT:
+        return door
+    order = np.sort(sides)
+    groups = np.split(order, np.flatnonzero(order[1:] > _DOOR_CLUSTER_GAP * order[:-1]) + 1)
+    # ponytail: hai hộp vụn cùng cỡ nửa cửa cũng thành cụm; cần thêm căn cứ (hình quạt, độ tin) nếu gặp thật.
+    scales = (_door_mm_per_px(group) for group in groups if len(group) >= 2)
+    fits = [scale for scale in scales if _spread(scale, wall_scale) <= _DOOR_WALL_LIMIT]
+    return min(fits, key=lambda scale: _spread(scale, wall_scale), default=door)
+
+
+def _door_mm_per_px(sides: np.ndarray) -> float:
+    """`_DOOR_WIDTH_MM` / cạnh dài trung vị, kẹp `[1, 200]`."""
+    return min(max(_DOOR_WIDTH_MM / float(np.median(sides)), _BUILD_SCALE_MIN), _BUILD_SCALE_MAX)
+
+
+def _spread(a: float, b: float) -> float:
+    """Tỉ số lớn/nhỏ của hai tỉ lệ dương (≥ 1)."""
+    return max(a, b) / min(a, b)
 
 
 def _ratio(sample: ScaleSample) -> float:
@@ -857,7 +886,8 @@ def build_layer(
         scale, basis = noted, "note"
     estimated = basis == "default" and fallback_mm_per_px == _UNSET_PROJECT_SCALE and bool(walls_px)
     if estimated:  # U01: dự án chưa đặt tỉ lệ → tạm ước từ cửa đi và bề dày tường; không phải 1 mm/px
-        guess, basis, spread = _estimate(_door_scale(detections, walls_px), _build_scale(walls_px, float(scale)))
+        wall = _build_scale(walls_px, float(scale))
+        guess, basis, spread = _estimate(_door_scale(detections, walls_px, wall), wall)
         scale = Decimal(repr(guess)).quantize(_QUANTUM)
         if spread:
             checks["estimateSpread"] = spread

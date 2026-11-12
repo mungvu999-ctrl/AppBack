@@ -3,8 +3,10 @@
 import json
 import logging
 import math
+import statistics
 from collections.abc import Sequence
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Final
 
 import pytest
@@ -458,3 +460,54 @@ def test_build_layer__axis_rescue_flagged_even_when_axes_agree(fake_clock: FakeC
     assert built.scale_basis == "chain"
     assert 19.9 < float(built.scale_mm_per_px) < 20.5
     assert set(built.scale_checks) == {"anisotropic"}
+
+
+_R6_CASES: Final = json.loads((Path(__file__).parent / "data" / "r6_scale_cases.json").read_text(encoding="utf-8"))
+"""R6-S: tường mask baseline + hộp `door` của detector B (vòng 5) cắt từ ca thật; prod lấy trung vị mọi hộp nên tỉ lệ
+sập một nửa (cửa lùa/cửa đôi/hộp gộp là đa số); PL0720 là đối chứng (cửa một cánh đa số)."""
+
+
+def _r6_case(name: str, fake_clock: FakeClock) -> tuple[BuiltLayer, float, list[float]]:
+    """Dựng ca R6 thật ở dự án chưa đặt tỉ lệ: (lớp, ước bề dày tường, cạnh dài các hộp cửa)."""
+    rows, boxes = _R6_CASES[name]["walls"], _R6_CASES[name]["doors"]
+    walls = [_wall(*row) for row in rows]
+    doors = [
+        DetectionPx(label="door", box=BoxPx(x_min=a, y_min=b, x_max=c, y_max=d), confidence=0.8) for a, b, c, d in boxes
+    ]
+    built = build_wrapped(
+        walls=walls, detections=doors, fallback_mm_per_px=Decimal(1), clock=fake_clock, width_px=2500, height_px=2500
+    )
+    return built, build_module._build_scale(walls, 1.0), [max(c - a, d - b) for a, b, c, d in boxes]
+
+
+@pytest.mark.parametrize(("name", "single_px"), [("cis-000", 51), ("cis-014", 79)])
+def test_build_layer__majority_sliding_doors_use_single_leaf_cluster(
+    name: str, single_px: float, fake_clock: FakeClock
+) -> None:
+    """R6-S: cửa lùa/hộp gộp chiếm đa số → trung vị mọi hộp cho tỉ lệ ~ một nửa (lệch tường > 1,7 lần); cụm cửa một
+    cánh (cis-000: 3 hộp 51 px; cis-014: 74/84 px) khớp ước tường → `745 / cụm`, không phải `745 / trung vị`."""
+    built, wall, sides = _r6_case(name, fake_clock)
+    assert 745 / statistics.median(sides) * build_module._DOOR_WALL_LIMIT < wall  # tái hiện điều kiện sập của prod
+    assert built.scale_basis == "door"
+    assert abs(float(built.scale_mm_per_px) / (745 / single_px) - 1) <= 0.03
+    assert set(built.scale_checks) == {"estimateSpread"}
+
+
+def test_build_layer__door_cluster_without_wall_support_is_flagged(fake_clock: FakeClock) -> None:
+    """R6-S cis-351: một cụm duy nhất (83-96 px), lệch tường 1,9 lần, không cụm nào khớp → không đủ bằng chứng: giữ
+    ước cửa như prod, `estimateSpread` ghi tỉ số > `_DOOR_WALL_LIMIT`."""
+    built, wall, sides = _r6_case("cis-351", fake_clock)
+    spread = built.scale_checks["estimateSpread"]
+    assert built.scale_basis == "door"
+    assert spread["wallThickness"] == pytest.approx(wall, rel=0.01)
+    assert spread["wallThickness"] / spread["door"] > build_module._DOOR_WALL_LIMIT
+    assert abs(float(built.scale_mm_per_px) - 745 / statistics.median(sides)) <= 1e-6
+
+
+def test_build_layer__single_leaf_majority_keeps_prod_door_scale(fake_clock: FakeClock) -> None:
+    """R6-S đối chứng PL0720: cửa một cánh là đa số → vẫn đúng ước prod (745 / trung vị sau khi bỏ hộp > 1,6 lần trung
+    vị, ~88 px) dù tường lệch 2,2 lần."""
+    built, wall, sides = _r6_case("PL0720", fake_clock)
+    prod = 745 / statistics.median([side for side in sides if side <= 1.6 * statistics.median(sides)])
+    assert wall / prod > 2
+    assert (built.scale_mm_per_px, built.scale_basis) == (Decimal(repr(prod)).quantize(_Q), "door")

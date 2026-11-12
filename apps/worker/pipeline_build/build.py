@@ -572,9 +572,9 @@ def _decision(
 
     Tỉ lệ đo từ bản vẽ (`chain`/`paired`/`note`) giữ nguyên: lệch **cả** ước cửa lẫn ước tường trong khi hai ước khớp
     nhau → `conflictBlocking` (`scaleChecks.sourceConflict`, báo `scaleUnresolved`); chỉ một ước lệch (ước tường sai
-    tới 42 %, cửa 17 %) → `conflictInfo`, không chặn. Tỉ lệ ước lượng (`door`/`wallThickness`) mà hai ước lệch nhau →
-    `insufficientEvidence`: giữ ước cửa (`doorOverWall`, sai số đo được nhỏ hơn) hay cụm cửa một cánh
-    (`singleLeafCluster`); đã chặn qua `estimateSpread`. Tỉ lệ dự án (`default`) không xét."""
+    tới 42 %, cửa 17 %) hay chỉ cửa lệch tường → `conflictInfo`, không chặn. Tỉ lệ ước lượng (`door`/`wallThickness`)
+    mà hai ước lệch nhau → `insufficientEvidence`: giữ ước cửa (`doorOverWall`, sai số đo được nhỏ hơn) hay cụm cửa
+    một cánh (`singleLeafCluster`); đã chặn qua `estimateSpread`. Tỉ lệ dự án (`default`) không xét."""
     if basis == "default" or wall is None:
         return {}
     estimates = {"door": door, "wallThickness": wall}
@@ -589,8 +589,10 @@ def _decision(
             "reason": "singleLeafCluster" if cluster else "doorOverWall",
             "sources": sources,
         }
-    off = [key for key, value in estimates.items() if value is not None and _spread(chosen, value) > limit]
-    if not off:
+    values = [chosen, *(value for value in estimates.values() if value is not None)]
+    if max(values) > limit * min(values):  # mọi cặp nguồn, kể cả cửa với tường khi cả hai sát tỉ lệ đo
+        off = [key for key, value in estimates.items() if value is not None and _spread(chosen, value) > limit]
+    else:
         return {}
     sources = {basis: round(chosen, 6), **sources}
     if door is not None and len(off) == 2 and _spread(door, wall) <= limit:

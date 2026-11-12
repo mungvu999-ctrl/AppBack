@@ -602,6 +602,7 @@ def test_chain_samples__metric_reading_needs_a_larger_cluster() -> None:
         ("chain", 10.0, None, 20.0, ("conflictInfo", "measuredOverEstimates")),
         ("chain", 1.8, 18.8, 19.5, ("conflictBlocking", "estimatesAgainstMeasured")),
         ("chain", 10.0, 10.5, 11.0, None),
+        ("chain", 13.9, 12.7, 15.2, ("conflictInfo", "measuredOverEstimates")),
         ("door", 7.0, 7.0, 17.0, ("insufficientEvidence", "doorOverWall")),
         ("door", 10.0, 10.0, 11.0, None),
         ("wallThickness", 15.0, None, 15.0, None),

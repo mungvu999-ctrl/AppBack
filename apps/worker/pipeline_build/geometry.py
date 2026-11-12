@@ -1210,13 +1210,14 @@ def build_walls(
     segs = _drop_inside_body(_drop_far_clusters(_drop_isolated(segs, dropped), dropped), dropped)
     boxes = _opening_boxes(detections, scaling)
     bridges = _join_gaps(segs, boxes, dropped) if segs else ()
-    live = [seg for seg in segs if seg.alive]
+    live, symbol_doors = _drop_door_symbols([seg for seg in segs if seg.alive], detections, scaling)
     live += _gap_walls(live, detections, scaling)
-    input_to_wall = {index: position for position, seg in enumerate(live) for index in seg.inputs}
     geoms = _linestrings(live) if live else np.asarray([], dtype=object)
     chains = _arc_chains(live, arc_of)
     cands = _resolve_overlaps(_opening_candidates(live, geoms, detections, scaling, dropped, chains, page), dropped)
     live, cands = _drop_bare_gap_walls(live, cands)
+    bridges = (*bridges, *_symbol_closers(live, cands, symbol_doors))
+    input_to_wall = {index: position for position, seg in enumerate(live) for index in seg.inputs}
     built_walls, openings = _assemble(live, cands, level_id, clock)
     leaves = {opening.id: cand.leaf for opening, cand in zip(openings, cands, strict=True) if cand.leaf is not None}
     return WallSet(built_walls, openings, input_to_wall, bridges, MappingProxyType(leaves))
@@ -1582,6 +1583,78 @@ def close_envelope_gaps(
         walls.append(wall)
         lines.append(_centreline(wall))
     return replace(wall_set, walls=tuple(walls), openings=tuple(openings), leaves=MappingProxyType(leaves))
+
+
+_SYMBOL_SLACK_MM: Final = 50
+"""Tường ký hiệu cửa phải nằm trọn trong hộp cửa nới mỗi phía 50 mm (cung quạt hay chạm mép hộp)."""
+_SYMBOL_ALIGN_SIN: Final = math.sin(math.radians(10.0))
+_DOOR_SYMBOL_LABELS: Final = frozenset({"door", "double_door"})
+
+
+def _symbol_of(seg: _Seg, rect: tuple[float, float, float, float], anchors: Sequence[_Seg]) -> bool:
+    """`seg` là nét ký hiệu cửa (cung quạt, cánh) của hộp `rect`, không phải tường thật.
+
+    Hai đầu nằm trong hộp nới `_SYMBOL_SLACK_MM`, và không nằm trên tim tường neo nào (`anchors`: tường thật với tới
+    hộp, có đầu ra ngoài hộp) — cùng hướng (≤ 10°) và cách tim ≤ nửa bề dày thì là mẩu tường chủ, giữ.
+    """
+    x0, y0, x1, y1 = rect
+    s = _SYMBOL_SLACK_MM
+    if not all(x0 - s <= p.x <= x1 + s and y0 - s <= p.y <= y1 + s for p in (seg.start, seg.end)):
+        return False
+    sx, sy = _unit(seg)
+    mid = ((seg.start.x + seg.end.x) / 2, (seg.start.y + seg.end.y) / 2)
+    for host in anchors:
+        hx, hy = _unit(host)
+        across = hx * (mid[1] - host.start.y) - hy * (mid[0] - host.start.x)
+        if abs(hx * sy - hy * sx) <= _SYMBOL_ALIGN_SIN and abs(across) <= host.thickness_mm / 2:
+            return False
+    return True
+
+
+def _drop_door_symbols(
+    segs: list[_Seg], detections: Sequence[DetectionPx], scaling: Scaling
+) -> tuple[list[_Seg], set[int]]:
+    """R6-W: bỏ khỏi hình học tường các nét ký hiệu cửa đã thành tường, **trước** khi gắn ô mở (bước 3b → 3c).
+
+    Baseline: dây cung quạt đi qua tâm hộp nên `_attach_walls`/`_runs_along` chọn nó làm tường chủ, ô mở nằm trên
+    quạt và vách thật để hở. Ở mỗi hộp `door`/`double_door`: tường neo = tường với tới hộp (`_attach_walls`) có đầu
+    ra ngoài hộp; không có neo (chỉ thấy nét trong hộp) → không đủ căn cứ, giữ nguyên. Nét nằm trọn trong hộp và
+    không nằm trên tim neo (`_symbol_of`) bị bỏ. Không hộp (detector bỏ sót) → quạt còn như cũ; hộp gọi sai trên
+    tường thật chỉ bỏ nét nằm trọn trong hộp, tường neo không bao giờ bị bỏ. Trả thứ tự (trong `detections`) của
+    hộp đã bỏ nét để `_symbol_closers` khép phòng qua ô mở.
+    """
+    chosen = [(order, det) for order, det in enumerate(detections) if det.label in _DOOR_SYMBOL_LABELS]
+    if not segs or not chosen:
+        return segs, set()
+    rects = [_rect(det.box, scaling) for _, det in chosen]
+    drop: set[int] = set()
+    doors: set[int] = set()
+    # ponytail: nét trọn trong hộp lệch tim neo coi là ký hiệu; vách thật ngắn < 1 hộp nằm trọn trong hộp gọi sai sẽ
+    # mất — cần đọc mực (cung tròn) nếu đo thấy ca đó.
+    for (order, _), rect, near in zip(chosen, rects, _attach_walls(segs, _linestrings(segs), rects), strict=True):
+        inside = {k for k in near if _symbol_of(segs[k], rect, ())}
+        anchors = [segs[k] for k in near if k not in inside]
+        found = {k for k in inside if _symbol_of(segs[k], rect, anchors)} if anchors else set()
+        if found:
+            drop |= found
+            doors.add(order)
+    return [seg for k, seg in enumerate(segs) if k not in drop], doors
+
+
+def _symbol_closers(segs: Sequence[_Seg], cands: Sequence[_Cand], doors: Collection[int]) -> list[tuple[Point, Point]]:
+    """Đoạn khép phòng trên tim tường chủ qua khoảng ô mở của cửa đã bỏ nét ký hiệu (`WallSet.bridges`, chỉ dựng phòng).
+
+    Trước đây chính cung quạt vô tình bịt khe cửa (R5 FANMASK: bỏ quạt mà không bịt → phòng hở/gộp).
+    """
+    closers = []
+    for cand in cands:
+        if cand.order in doors:
+            host = segs[cand.wall]
+            ux, uy = _unit(host)
+            a, b = cand.offset_mm, cand.offset_mm + cand.width_mm
+            start = Point(x=js_round(host.start.x + ux * a), y=js_round(host.start.y + uy * a))
+            closers.append((start, Point(x=js_round(host.start.x + ux * b), y=js_round(host.start.y + uy * b))))
+    return closers
 
 
 def _drop_bare_gap_walls(segs: Sequence[_Seg], cands: Sequence[_Cand]) -> tuple[list[_Seg], list[_Cand]]:

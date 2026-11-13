@@ -237,3 +237,28 @@ def test_door_symbols__false_box_real_wall_through_inked_page_kept(fake_clock: F
     walls = [*_shell([]), wall_px(3000, 1800, 6000, 1800)]
     baseline = len(_layer(walls, [], fake_clock, page)[0].walls)
     assert len(_layer(walls, [det("door", *box_xy)], fake_clock, page)[0].walls) == baseline
+
+
+def test_door_symbols__window_box_with_leaf_and_arc_drops_fan(fake_clock: FakeClock) -> None:
+    """R10-W4: cửa sổ một cánh detector gọi `window`, trang có cánh + cung → nét quạt bị bỏ như hộp `door`, 2 phòng."""
+    page = _ink([(1500, 2400)], ((3000, 1500, 900, 1),))
+    wall_set, rooms = _layer([*_shell([(1500, 2400)]), *_SWING], [det("window", *_SWING_BOX)], fake_clock, page)
+    (opening,) = wall_set.openings
+    assert not [w for w in wall_set.walls if w.id != opening.wall_id and _inside_box(w, _SWING_BOX)]
+    assert len(rooms) == 2
+
+
+def test_door_symbols__plain_window_glass_lines_keep_every_wall(fake_clock: FakeClock) -> None:
+    """R10-W4: cửa sổ thường (hai nét kính song song trong khe, không cánh/cung) → không đọc được quạt, giữ mọi tường
+    như khi không đọc trang (`page=None`)."""
+    box_xy = (2950.0, 1500.0, 3050.0, 2400.0)
+    glass = [wall_px(2985, 1500, 2985, 2400, _FAN), wall_px(3015, 1500, 3015, 2400, _FAN)]
+    page = _ink([(1500, 2400)])
+    for x in (2985, 3015):
+        cv2.line(page.gray, (x, 1500), (x, 2400), 0, 3)
+    walls = [*_shell([(1500, 2400)]), *glass]
+    box = det("window", *box_xy)
+    kept = _layer(walls, [box], fake_clock)[0].walls
+    read = _layer(walls, [box], fake_clock, page)[0].walls
+    assert len(read) == len(kept)
+    assert _spans(read, 0, 0, 6000)

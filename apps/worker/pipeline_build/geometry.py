@@ -1589,7 +1589,9 @@ def close_envelope_gaps(
 _SYMBOL_SLACK_MM: Final = 50
 """Tường ký hiệu cửa phải nằm trọn trong hộp cửa nới mỗi phía 50 mm (cung quạt hay chạm mép hộp)."""
 _SYMBOL_ALIGN_SIN: Final = math.sin(math.radians(10.0))
-_DOOR_SYMBOL_LABELS: Final = frozenset({"door", "double_door"})
+_DOOR_SYMBOL_LABELS: Final = frozenset({"door", "double_door", "window"})
+"""Lớp hộp được đọc quạt. R10-W4: thêm `window` (detector B gọi cửa sổ một cánh có cung là `window`); cửa sổ thường
+không có cánh + cung đọc được trên mực → `_read_wedge` trả `None`, giữ hết."""
 
 
 def _symbol_of(seg: _Seg, rect: tuple[float, float, float, float], anchors: Sequence[_Seg]) -> bool:
@@ -1747,7 +1749,7 @@ def _drop_door_symbols(
     """R6-W: bỏ khỏi hình học tường các nét ký hiệu cửa đã thành tường, **trước** khi gắn ô mở (bước 3b → 3c).
 
     Baseline: dây cung quạt đi qua tâm hộp nên `_attach_walls`/`_runs_along` chọn nó làm tường chủ, ô mở nằm trên
-    quạt và vách thật để hở. Ở mỗi hộp `door`/`double_door`: tường neo = tường với tới hộp (`_attach_walls`) có đầu
+    quạt và vách thật để hở. Ở mỗi hộp lớp `_DOOR_SYMBOL_LABELS`: tường neo = tường với tới hộp (`_attach_walls`) có đầu
     ra ngoài vùng quạt; không có neo → không đủ căn cứ, giữ nguyên. Nét nằm trọn trong quạt đọc trên mực, có một
     đầu chạm hộp và không nằm trên tim neo (`_symbol_of`) bị bỏ. Không hộp (detector bỏ sót) hoặc không có trang
     (`page is None`) → giữ hết như main; hộp gọi sai trên tường thật chỉ bỏ nét nằm trọn trong vùng quạt, tường neo

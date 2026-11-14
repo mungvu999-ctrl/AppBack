@@ -526,8 +526,10 @@ def _on_mask(mask: NDArray[np.bool_], p: NDArray[np.float64], q: NDArray[np.floa
     return float(mask[ys, xs].mean()) >= _FILL_BRIDGE
 
 
-def _attach(seg: WallSegment, walls: Sequence[WallSegment], mask: NDArray[np.bool_]) -> tuple[WallSegment, int]:
-    """Kéo từng đầu đoạn thêm tới tường xương nó chạm; trả đoạn mới và số đầu đã nối.
+def _attach(
+    seg: WallSegment, walls: Sequence[WallSegment], mask: NDArray[np.bool_]
+) -> tuple[WallSegment, tuple[bool, bool]]:
+    """Kéo từng đầu đoạn thêm tới tường xương nó chạm; trả đoạn mới và cờ đã nối của hai đầu (theo thứ tự đoạn trả về).
 
     Tường cắt ngang (≥ 30°): đầu dời dọc trục đoạn tới giao điểm với tim tường kia, nếu giao điểm cách đầu ≤ bề dày
     đoạn + nửa bề dày tường kia + dung sai và nằm trong nhịp tường kia. Tường gần song song (≤ 10°), thẳng hàng: đầu bắt
@@ -537,9 +539,9 @@ def _attach(seg: WallSegment, walls: Sequence[WallSegment], mask: NDArray[np.boo
     pts = [np.array(seg.start, float), np.array(seg.end, float)]
     length = float(np.hypot(*(pts[1] - pts[0])))
     if length < 1e-6:
-        return seg, 0
+        return seg, (False, False)
     u = (pts[1] - pts[0]) / length
-    linked = 0
+    linked = [False, False]
     for k in (0, 1):
         p, best = pts[k], None
         for w in walls:
@@ -571,14 +573,43 @@ def _attach(seg: WallSegment, walls: Sequence[WallSegment], mask: NDArray[np.boo
                 best = (move, q)
         if best is not None:
             pts[k] = best[1]
-            linked += 1
+            linked[k] = True
     if float(np.hypot(*(pts[1] - pts[0]))) < MIN_RUN_PX / 2.0:
-        return seg, 0
+        return seg, (False, False)
     start: PointPx = (round(float(pts[0][0]), 2), round(float(pts[0][1]), 2))
     end: PointPx = (round(float(pts[1][0]), 2), round(float(pts[1][1]), 2))
+    joined = (linked[0], linked[1])
     if end < start:
         start, end = end, start
-    return WallSegment(start, end, seg.thickness_px, seg.confidence), linked
+        joined = (linked[1], linked[0])
+    return WallSegment(start, end, seg.thickness_px, seg.confidence), joined
+
+
+_FREE_PROBE_PX: Final = 3.0
+"""Đầu tự do thăm dò xa ngần này (px) ngoài đầu mút: thân tường còn chạy tiếp thì đầu ấy là chỗ cắt, không phải đầu thật."""
+_FREE_PROBE_HIT: Final = 0.6
+"""Phần mẫu nằm trên mặt nạ ở điểm thăm dò, từ ngần này trở lên coi như thân tường còn chạy tiếp."""
+
+
+def _end_is_real(mask: NDArray[np.bool_], seg: WallSegment, at_start: bool) -> bool:
+    """Đầu tự do của đoạn có phải đầu tường thật không: ngay ngoài nó mặt nạ đã hết (ô cửa, mép bản vẽ).
+
+    Mặt nạ còn đặc ở đó nghĩa là đoạn bị cắt giữa thân tường — lẽ ra phải nối vào tường xương nhưng không nối
+    được, giữ lại chỉ thêm một đầu treo. Lấy mẫu ngang bề dày tại điểm cách đầu `_FREE_PROBE_PX`.
+    """
+    a, b = np.array(seg.start, float), np.array(seg.end, float)
+    tip, root = (a, b) if at_start else (b, a)
+    span = float(np.hypot(*(tip - root)))
+    if span < 1e-6:
+        return True
+    out = (tip - root) / span
+    centre = tip + out * _FREE_PROBE_PX
+    side = np.array([-out[1], out[0]])
+    offsets = np.linspace(-seg.thickness_px / 2.0, seg.thickness_px / 2.0, max(3, int(seg.thickness_px)))
+    pts = centre + side * offsets[:, None]
+    xs = np.clip(np.rint(pts[:, 0]).astype(int), 0, mask.shape[1] - 1)
+    ys = np.clip(np.rint(pts[:, 1]).astype(int), 0, mask.shape[0] - 1)
+    return float(mask[ys, xs].mean()) < _FREE_PROBE_HIT
 
 
 def fill_walls(
@@ -594,7 +625,8 @@ def fill_walls(
     hộp bao các thành phần đó nới `MIN_RUN_PX` (khối đọc đủ bề dày cả phần tường xương đã phủ), chỉnh theo mực như
     `rect_walls`. Phần khối không thành dải (hình thang ô cửa sổ, góc vát) đưa cho `skeleton` (vector hoá xương của
     gọi bên ngoài, tránh vòng import). Bỏ đoạn trùng thân tường xương ≥ `_FILL_DUP`; kéo đầu đoạn vào tim tường xương
-    (`_attach`) và bỏ đoạn không nối được đầu nào (không thêm đầu treo mới). Dải chỉ đọc ở trục ảnh.
+    (`_attach`) rồi bỏ đoạn không nối được đầu nào, và đoạn chỉ nối một đầu mà đầu còn lại vẫn nằm giữa thân
+    mặt nạ (`_end_is_real`) — hai luật này giữ cho chế độ bổ sung không thêm đầu treo mới. Dải chỉ đọc ở trục ảnh.
     """
     covered = _padded(walls, mask.shape)
     left = (mask & ~covered).astype(np.uint8)
@@ -624,7 +656,10 @@ def fill_walls(
         body = _raster([seg], mask.shape)
         if body.sum() == 0 or (body & covered).sum() >= _FILL_DUP * body.sum():
             continue
-        joined, linked = _attach(seg, walls, mask)
-        if linked:
-            added.append(joined)
+        joined, ends = _attach(seg, walls, mask)
+        if not any(ends):
+            continue
+        if not all(ends) and not _end_is_real(mask, joined, at_start=not ends[0]):
+            continue
+        added.append(joined)
     return added

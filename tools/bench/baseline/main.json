@@ -44,7 +44,7 @@
    },
    "f-11": {
     "silent": false,
-    "verdict": "TRƯỢT"
+    "verdict": "ĐẠT"
    },
    "f-12": {
     "silent": false,
@@ -218,7 +218,7 @@
    },
    "cn-09": {
     "silent": false,
-    "verdict": "TRƯỢT"
+    "verdict": "ĐẠT"
    },
    "cn-10": {
     "silent": false,
@@ -238,7 +238,7 @@
    },
    "cn-14": {
     "silent": false,
-    "verdict": "TRƯỢT"
+    "verdict": "ĐẠT"
    },
    "cn-15": {
     "silent": false,
@@ -388,7 +388,7 @@
  },
  "source": {
   "ml_cache_sha256": "1689d316543b3bac81031adf1cfc203744208195f06385941d889a28cf172c87",
-  "note": "pipeline origin/main 8967c76a + scorer K-11 (d63042e1); replay --local in appback-worker:f14 (Linux) on ml-cache, sets runs/r4b + tap-f/runs/f2",
-  "pipeline_sha": "8967c76a5fa193b1d769631ff9ea9afd6a4abce4"
+  "note": "pipeline 9fb0f36c (K-13c rim fix) + answers rooms_extra K-13c (18 rooms, 15 cases); replay in appback-worker:f14, scored on Windows; sets runs/r4b + tap-f/runs/f2",
+  "pipeline_sha": "9fb0f36c2b9905ebce15532e218cd1eef20527a0"
  }
 }

@@ -180,6 +180,12 @@ _DINING_LABELS = frozenset({"table", "chair"})
 Dãy tủ đo ở tỉ lệ đoán (`project_default`) có thể ngắn hơn `_KITCHEN_RUN_MM`: H-08 ch-01 khu khách-bếp-ăn có
 tủ bếp 2,1 m (1,8 m ở tỉ lệ đoán) và một kệ dò thành tủ áo nên thành "phòng ngủ"."""
 
+_DINING_CHAIRS = 3
+_DINING_MIN_M2 = 8.0
+"""Bàn + ≥ 3 ghế trong phòng > 8 m², không giường/tủ bếp dài/thiết bị vệ sinh → bếp (khu ăn của khách-bếp; luật
+không gian mở đổi thành phòng khách khi đủ rộng). Bản vẽ không ghi tên (tập F cn-09, f-04, f-07, K-13c): khu bàn ăn
+tách khỏi phòng khách thành "phòng chưa rõ tên"."""
+
 _T_JUNCTION_COS = 0.1
 """Khe dài chĩa thẳng vào tường đích vuông góc (|cos| ≤ 0,1, ~84-90°) là chữ T thiếu đoạn tường (QT-ROOMS3, NO-435)."""
 
@@ -1136,8 +1142,9 @@ def _fixtures_in(
     outlines: Sequence[Sequence[Point]], detections: Sequence[DetectionPx], scaling: Scaling
 ) -> list[set[str]]:
     """Nhãn đồ đạc có tâm trong mỗi `outline`; tủ bếp dài ≥ `_KITCHEN_RUN_MM` → `kitchen_run`, tủ áo ngắn hơn
-    `_WARDROBE_MIN_MM` → `wardrobe_short`."""
+    `_WARDROBE_MIN_MM` → `wardrobe_short`; bàn + ≥ `_DINING_CHAIRS` ghế → thêm `dining_set`."""
     found_in: list[set[str]] = [set() for _ in outlines]
+    chairs = [0 for _ in outlines]
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines]
     tree = shapely.STRtree(polygons)
     for d in detections:
@@ -1151,6 +1158,10 @@ def _fixtures_in(
             label = label if long_side >= _WARDROBE_MIN_MM else "wardrobe_short"
         for room in tree.query(shapely.Point(centre.x, centre.y), predicate="within"):
             found_in[int(room)].add(label)
+            chairs[int(room)] += label == "chair"
+    for found, count in zip(found_in, chairs, strict=True):
+        if "table" in found and count >= _DINING_CHAIRS:
+            found.add("dining_set")
     return found_in
 
 
@@ -1161,8 +1172,9 @@ def _fixture_labels(
     "WC" nhỏ OCR bỏ sót), theo thứ tự: giường và `_BEDROOM_MIN_M2`-`_BEDROOM_MAX_M2` → phòng ngủ; dãy tủ bếp dài
     ≥ `_KITCHEN_RUN_MM` → bếp; máy giặt, không buồng tắm đứng, ≤ `_BATHROOM_MAX_M2` và ≥ `_FACADE_MM` mặt ngoài hay
     không kèm thiết bị vệ sinh → lô-gia; thiết bị vệ sinh/buồng tắm đứng và ≤ `_BATHROOM_MAX_M2` → phòng tắm; tủ
-    bếp + bàn/ghế ăn và > `_BATHROOM_MAX_M2` → bếp; tủ áo cạnh dài ≥ `_WARDROBE_MIN_MM` (không kèm tủ bếp, máy giặt,
-    thiết bị vệ sinh) và `_WARDROBE_BEDROOM_MIN_M2`-`_BEDROOM_MAX_M2` → phòng ngủ; không có gì → `None`.
+    bếp + bàn/ghế ăn và > `_BATHROOM_MAX_M2` → bếp; bộ bàn ăn (`dining_set`) và > `_DINING_MIN_M2` → bếp; tủ áo
+    cạnh dài ≥ `_WARDROBE_MIN_MM` (không kèm tủ bếp, máy giặt, thiết bị vệ sinh) và
+    `_WARDROBE_BEDROOM_MIN_M2`-`_BEDROOM_MAX_M2` → phòng ngủ; không có gì → `None`.
 
     Tủ bếp ngắn không tính: model hay dò bàn lavabo phòng tắm thành `kitchen_cabinet` (bench căn hộ 27/10/2026).
     """
@@ -1182,7 +1194,9 @@ def _fixture_labels(
             usage = "loggia"
         elif found & {"sanitary_fixture", "shower"} and area_m2 <= _BATHROOM_MAX_M2:
             usage = "bathroom"
-        elif cabinet and found & _DINING_LABELS and area_m2 > _BATHROOM_MAX_M2:
+        elif (cabinet and found & _DINING_LABELS and area_m2 > _BATHROOM_MAX_M2) or (
+            "dining_set" in found and area_m2 > _DINING_MIN_M2
+        ):
             usage = "kitchen"
         elif (
             "wardrobe" in found

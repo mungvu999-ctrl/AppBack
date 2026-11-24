@@ -798,6 +798,18 @@ def test_wardrobe_with_washer_or_short_wardrobe_is_not_bedroom(fake_clock: FakeC
     assert _usages(walls, (), (short,), fake_clock) == ["other"]
 
 
+def test_dining_table_with_three_chairs_names_a_kitchen(fake_clock: FakeClock) -> None:
+    """K-13c (tập F cn-09, f-04): không chữ, bàn + ≥ 3 ghế trong phòng 16 m² → bếp; 2 ghế hay phòng ≤ 8 m² thì không."""
+    table = DetectionPx(label="table", box=_box(1500, 1500, 2500, 2500), confidence=0.8)
+    chairs = tuple(
+        DetectionPx(label="chair", box=_box(x, y, x + 400, y + 400), confidence=0.8)
+        for x, y in ((1000, 1500), (2600, 1500), (1500, 1000))
+    )
+    assert _usages(_square(fake_clock, 4000), (), (table, *chairs), fake_clock) == ["kitchen"]
+    assert _usages(_square(fake_clock, 4000), (), (table, *chairs[:2]), fake_clock) == ["other"]
+    assert _usages(_square(fake_clock, 2800), (), (table, *chairs), fake_clock) == ["other"]
+
+
 def test_furniture_goes_to_room_with_largest_overlap(fake_clock: FakeClock) -> None:
     """B8: tâm hộp trên biên A (theo tâm: không phòng) nhưng hộp giao phòng A nhất → phòng A, không `suggested`."""
     room_a = _room(fake_clock, ((0, 0), (4000, 4000)))

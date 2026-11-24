@@ -1,0 +1,614 @@
+{
+  "env": {
+    "baseline_sha": "8967c76a5fa193b1d769631ff9ea9afd6a4abce4",
+    "branch_base": "origin/main (Merge PR #116 chore/d3-gop-be)",
+    "data": "BENCH_ROOT=F:/runs/bench-3d (ml-cache + runs/r4b + tap-f/runs/f2), mount chỉ đọc",
+    "determinism": "chạy 2 lần: verdict/silent trùng từng ca; score.json lệch byte chỉ ở mã ULID ngẫu nhiên trong info",
+    "gate": "XANH (không ca nào đổi so với baseline)",
+    "jobs": 4,
+    "limits": "replay chỉ đo phần sau-ML (dựng, trộn, quality, readiness); không đo ML, API, FE (M0/F1-4 là '-')",
+    "ml_cache_sha256": "1689d316543b3bac81031adf1cfc203744208195f06385941d889a28cf172c87",
+    "mode": "replay --local (gate ci) trong container appback-verify:local, venv theo uv.lock của main, --network none; không dựng ảnh, không dùng stack f14/worker:f14",
+    "pipeline_sha": "419130c222c54dae462dcb9df474d4b17cd593b5",
+    "platform": "linux x86_64 (Docker Desktop/WSL2)",
+    "python": "3.12.12"
+  },
+  "format": 1,
+  "kind": "k17c-replay",
+  "sets": {
+    "F": {
+      "cases": 29,
+      "manual_fixes_median": 4.5,
+      "manual_fixes_n": 24,
+      "pass": 8,
+      "per_case": {
+        "f-01": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-02": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-03": {
+          "S3_err_pct": 2.877,
+          "U3_fixes": 6,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-04": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-05": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-06": {
+          "S3_err_pct": null,
+          "U3_fixes": 6,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-07": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-08": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-09": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-10": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-11": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-12": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-13": {
+          "S3_err_pct": null,
+          "U3_fixes": 8,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-14": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-15": {
+          "S3_err_pct": null,
+          "U3_fixes": 9,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-16": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-17": {
+          "S3_err_pct": 0.629,
+          "U3_fixes": 4,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "f-18": {
+          "S3_err_pct": 6.0,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-19": {
+          "S3_err_pct": 9.27,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-20": {
+          "S3_err_pct": null,
+          "U3_fixes": 19,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-22": {
+          "S3_err_pct": 5.581,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-23": {
+          "S3_err_pct": 2.882,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-24": {
+          "S3_err_pct": 10.998,
+          "U3_fixes": 7,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-25": {
+          "S3_err_pct": 13.368,
+          "U3_fixes": 6,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "f-26": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-27": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-28": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-29": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "f-30": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        }
+      },
+      "scale_err_n": 8,
+      "scale_err_pct_median": 5.791,
+      "silent": 1,
+      "silent_old": 4
+    },
+    "bench": {
+      "cases": 66,
+      "manual_fixes_median": 4.0,
+      "manual_fixes_n": 52,
+      "pass": 40,
+      "per_case": {
+        "brochure-ch11": {
+          "S3_err_pct": 1.304,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-01": {
+          "S3_err_pct": 6.752,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "ch-02": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-03": {
+          "S3_err_pct": 1.824,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-03-scan": {
+          "S3_err_pct": 1.835,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-04": {
+          "S3_err_pct": 2.5,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-05": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-06": {
+          "S3_err_pct": 1.479,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-07": {
+          "S3_err_pct": 1.734,
+          "U3_fixes": 5,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "ch-08": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-09": {
+          "S3_err_pct": 5.416,
+          "U3_fixes": 7,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "ch-10": {
+          "S3_err_pct": 1.151,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-11": {
+          "S3_err_pct": 1.749,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "ch-12": {
+          "S3_err_pct": 2.12,
+          "U3_fixes": 6,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "ch-13": {
+          "S3_err_pct": 4.68,
+          "U3_fixes": 7,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "ch-14": {
+          "S3_err_pct": 3.685,
+          "U3_fixes": 3,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "cn-01": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-02": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-03": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-04": {
+          "S3_err_pct": null,
+          "U3_fixes": 7,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-05": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-06": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-07": {
+          "S3_err_pct": null,
+          "U3_fixes": 7,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-08": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-09": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-10": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-11": {
+          "S3_err_pct": null,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-12": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-13": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-14": {
+          "S3_err_pct": null,
+          "U3_fixes": 6,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-15": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-16": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "cn-17": {
+          "S3_err_pct": null,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-18": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-19": {
+          "S3_err_pct": null,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "cn-20": {
+          "S3_err_pct": null,
+          "U3_fixes": 2,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-21": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "cn-22": {
+          "S3_err_pct": null,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-aka-1": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "e-aka-2": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "e-aka-3": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-hin-1": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "e-hin-2": {
+          "S3_err_pct": null,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-hin-3": {
+          "S3_err_pct": null,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-imp-1": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-imp-2": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-isg-1": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-mpp-1": {
+          "S3_err_pct": null,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-sun-1": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "e-sun-2": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "huge-ch03": {
+          "S3_err_pct": 2.0,
+          "U3_fixes": 7,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "jpeg-q8-ch10": {
+          "S3_err_pct": 1.677,
+          "U3_fixes": 7,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "lowres-ch06": {
+          "S3_err_pct": 12.606,
+          "U3_fixes": 5,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "nt-01-single": {
+          "S3_err_pct": null,
+          "U3_fixes": 1,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "nt-02-cubicasa-3floors": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "nt-03-vn-2plans-titleblock": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "nt-04-section": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "nt-05-inverted": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "nt-06-rot90": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "nt-07-render3d": {
+          "S3_err_pct": null,
+          "U3_fixes": null,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "photo-tilted-ch05": {
+          "S3_err_pct": null,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "syn-can-ho-150": {
+          "S3_err_pct": 0.793,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "ĐẠT"
+        },
+        "syn-can-ho-4pn": {
+          "S3_err_pct": 0.102,
+          "U3_fixes": 7,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "syn-penthouse": {
+          "S3_err_pct": 0.075,
+          "U3_fixes": 7,
+          "silent": true,
+          "verdict": "TRƯỢT"
+        },
+        "two-page-ch04": {
+          "S3_err_pct": 7.347,
+          "U3_fixes": 3,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        },
+        "vector-apt": {
+          "S3_err_pct": 0.014,
+          "U3_fixes": 4,
+          "silent": false,
+          "verdict": "TRƯỢT"
+        }
+      },
+      "scale_err_n": 21,
+      "scale_err_pct_median": 1.824,
+      "silent": 9,
+      "silent_old": 7
+    }
+  }
+}

@@ -78,7 +78,12 @@ _RIM_DEPTH_MM = 6000.0
 _RIM_M2 = (1.5, 15.0)
 _RIM_FILL = 0.7
 _RIM_WALLED = 0.5
-"""Mảnh trống ở rìa thành lô gia khi 1,5-15 m², ≥ 70 % hộp bao, ≥ 3 cạnh hộp bao sát đường khép ≥ 50 %."""
+_RIM_SHALLOW_FILL = 0.45
+"""Mảnh trống ở rìa thành lô gia khi 1,5-15 m², ≥ 70 % hộp bao, ≥ 3 cạnh hộp bao sát đường khép ≥ 50 %.
+
+Mảnh nông (cạnh ngắn hộp bao xoay `_RAIL_MIN_DEPTH_MM`-`_LOGGIA_DEPTH_MM`) chỉ cần ≥ 45 % hộp bao: biên bao lồi đi
+chéo qua đầu tường mặt ngoài hay ôm thêm dải trên phòng cạnh thì lô gia thật chỉ phủ 50-58 % hộp bao (tập F f-02,
+f-04, f-05, f-08; K-13c). Dải mỏng dưới 600 mm dọc mặt ngoài (f-22: 441-477 mm) không thành lô gia."""
 
 _ENVELOPE_CLOSE_MM = 2000.0
 """Bán kính đóng hình thái của đường bao căn (`_envelope_outlines`): khép khe mặt ngoài ≤ 4 m."""
@@ -724,8 +729,9 @@ def _seeded_outlines(
 
 def _rim_outlines(lines: Sequence[shapely.LineString], rooms: Sequence[Sequence[Point]]) -> list[list[Point]]:
     """Lô gia không có nhãn: ô do đường khép và biên bao lồi của chúng chia ra (mặt ngoài lan can thay bằng biên bao),
-    chưa thuộc phòng nào, chạm biên bao, rộng `_RIM_M2`, gần chữ nhật (≥ `_RIM_FILL` hộp bao) và ≥ 3 cạnh hộp bao có
-    ≥ `_RIM_WALLED` sát đường khép (phần lồi của biên bao ngoài căn hộ chỉ sát tường một hai mặt).
+    chưa thuộc phòng nào, chạm biên bao, rộng `_RIM_M2`, gần chữ nhật (≥ `_RIM_FILL` hộp bao, mảnh nông
+    `_RIM_SHALLOW_FILL`) và ≥ 3 cạnh hộp bao có ≥ `_RIM_WALLED` sát đường khép (phần lồi của biên bao ngoài căn hộ
+    chỉ sát tường một hai mặt).
 
     Chỉ chia ô bằng đường trong `_RIM_DEPTH_MM` quanh biên bao, tra phòng và đường bằng `STRtree` (K18: trần
     20 000 tường không được gộp toàn bộ).
@@ -752,7 +758,9 @@ def _rim_outlines(lines: Sequence[shapely.LineString], rooms: Sequence[Sequence[
         if overlap > 0.5 * face.area:
             continue
         x0, y0, x1, y1 = face.bounds
-        if face.area < _RIM_FILL * (x1 - x0) * (y1 - y0):
+        fill = face.area / ((x1 - x0) * (y1 - y0))
+        shallow = _RAIL_MIN_DEPTH_MM <= _depth_mm(_outline_points(face)) <= _LOGGIA_DEPTH_MM
+        if fill < (_RIM_SHALLOW_FILL if shallow else _RIM_FILL):
             continue
         if _walled_sides(face, _near_walls(face, lines, line_tree)) < 3:
             continue

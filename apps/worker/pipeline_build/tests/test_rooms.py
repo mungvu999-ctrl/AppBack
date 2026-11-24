@@ -729,6 +729,23 @@ def test_walled_rim_strip_becomes_a_loggia(fake_clock: FakeClock) -> None:
     assert loggias[0].area_m2 == 4.5  # đường bao căn qua đầu tường bên; biên bao lồi của `_rim_outlines` lố 150 mm
 
 
+def test_shallow_rim_loggia_under_a_slanted_hull_edge_is_kept(fake_clock: FakeClock) -> None:
+    """K-13c (tập F f-04): lô gia 3 x 1,5 m có tường dưới, hai bên; tường trái không lên tới mép biên bao nên mảnh
+    rìa ôm thêm dải trên phòng cạnh (≈ 47 % hộp bao) mà vẫn nông → thành lô gia; tường trái đủ dài thì như cũ."""
+    segments = [
+        ((0, 300), (3000, 300)),
+        ((0, 300), (0, 4500)),
+        ((0, 4500), (6000, 4500)),
+        ((6000, 0), (6000, 4500)),
+        ((3000, 300), (3000, 4500)),
+        ((3000, 1500), (6000, 1500)),
+    ]
+    rooms = _rooms_of(_walls_of(fake_clock, segments), (), fake_clock)
+    assert sorted(room.usage for room in rooms) == ["loggia", "other", "other"]
+    closed = _rooms_of(_walls_of(fake_clock, [*segments, ((3000, 0), (3000, 300))]), (), fake_clock)
+    assert [room.area_m2 for room in closed if room.usage == "loggia"] == [4.5]
+
+
 def test_hull_notch_walled_on_two_sides_is_not_a_room(fake_clock: FakeClock) -> None:
     """Mặt bằng chữ L: góc khuyết 3 x 3 m trong biên bao chỉ sát tường hai mặt → không dựng lô gia."""
     segments = [

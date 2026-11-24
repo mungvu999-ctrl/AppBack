@@ -294,6 +294,27 @@ def test_objects_detect__M02(
     assert built == []
 
 
+def test_objects_detect_missing_weights_object_fails_the_step(
+    broker: SyncRedis,
+    onnx_context: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    celery_worker_factory: WorkerFactory,
+) -> None:
+    """K-40: `weights_key` trỏ object đã mất khỏi kho → đúng một `failed` `MODEL_NOT_FOUND`.
+
+    Không tụt về đường cổ điển hay bộ rỗng (lượt phải hỏng to, không âm thầm 0 ô mở), và không dựng phiên ORT nào.
+    """
+    built: list[int] = []
+    monkeypatch.setattr(loader, "_session", lambda *args: built.append(1))
+    ref, _key = storage_ref(_trained_model_bytes())  # cố ý KHÔNG ghi object vào kho
+    payload = with_page(onnx_context, infer_payload(width=PAGE_S, height=PAGE_S, model_ref=ref))
+    run_task(celery_worker_factory, broker, payload)
+    (result,) = results(broker, payload.run_id)
+    assert (result["status"], result["error_code"]) == ("failed", "MODEL_NOT_FOUND")
+    assert result["artifact_keys"] == []
+    assert built == []
+
+
 def test_objects_detect__M03(
     broker: SyncRedis,
     onnx_context: LocalDiskStorage,

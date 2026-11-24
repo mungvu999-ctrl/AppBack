@@ -296,7 +296,8 @@ Lần sau bước này không tạo lại gì nếu cấu hình hạ tầng khô
 
 Thứ tự `deploy.sh`: kiểm tag → có `releases/<tag>/` chưa (không thì thoát 2) → kiểm appback.env
 → pull → dựng hạ tầng → migrate → publish thư viện → đổi api không gián đoạn → đổi dịch vụ ứng
-dụng → smoke → ghi `release.env`, symlink `current`, `current_tag`. Hỏng sau migrate thì gọi
+dụng → nạp trọng số (`seed_models.sh`, K-40; manifest rỗng thì bỏ qua — xem `deploy/models/README.md`) → smoke
+→ ghi `release.env`, symlink `current`, `current_tag`. Hỏng sau migrate thì gọi
 `rollback.sh` **của bản trước** (`releases/<previous_tag>/…`) — lùi cả compose lẫn ảnh.
 `rollback.sh <tag>` dùng compose của `releases/<tag>` và đổi api + **mọi** dịch vụ ứng dụng
 (cả web, ml). `web` giữ cổng 80/443 nên không đổi kiểu hai bản như api: mỗi lần deploy/rollback

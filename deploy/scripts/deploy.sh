@@ -4,7 +4,7 @@
 # deploy.sh <tag> [--dry-run]. Thứ tự cố định: kiểm tag → chọn releases/<tag> → kiểm
 # appback.env → pull → dựng hạ tầng (L5-N01) → ghi previous_tag → migrate (ảnh mới) →
 # publish thư viện → đổi api không gián đoạn → đổi các dịch vụ ứng dụng (worker, beat, web,
-# ml… theo COMPOSE_PROFILES) → smoke → ghi release.env + symlink current + current_tag.
+# ml… theo COMPOSE_PROFILES) → nạp trọng số (K-40) → smoke → ghi release.env + symlink current + current_tag.
 # Hỏng ở hạ tầng/migrate thì dừng, không đổi container ứng dụng; hỏng ở đổi api/dịch vụ/smoke
 # thì gọi rollback.sh CỦA BẢN TRƯỚC (releases/<previous_tag>) để lùi cả compose lẫn ảnh.
 # --dry-run chỉ in kế hoạch (chỉ gọi lệnh đọc `docker compose config`), không ghi trạng thái.
@@ -35,6 +35,18 @@ previous_tag=""
 if [[ "$DRY_RUN" != "1" ]]; then
   previous_tag="$(read_state current_tag)"
 fi
+
+# K-40: nạp trọng số theo deploy/models/manifest.json của CHÍNH bó này (rỗng = không làm gì) rồi kiểm mọi bản
+# active có object đủ và đúng sha trong kho (`verify-active`). Chạy SAU swap_services: cần api mới và worker `ml`
+# (đánh giá bản mới). Hỏng -> deploy.sh lùi về bản trước như hỏng smoke.
+seed_models() {
+  if [[ "$DRY_RUN" == "1" ]]; then
+    plan "nạp trọng số: seed_models.sh models/manifest.json, rồi admin_ml_registry.cli verify-active"
+    return 0
+  fi
+  bash "$SCRIPT_DIR/seed_models.sh" "$SCRIPT_DIR/../models/manifest.json" || return 1
+  docker compose run --rm --no-deps api python -m apps.api.admin_ml_registry.cli verify-active
+}
 
 # Lùi về previous_tag bằng rollback.sh nằm trong bó của chính bản đó — compose, script và ảnh
 # cùng một phiên bản. Trả môi trường gốc của người gọi (COMPOSE_FILE/COMPOSE_ENV_FILES) để lib
@@ -79,8 +91,8 @@ if ! swap_api "$tag"; then
   exit 1
 fi
 
-if ! swap_services "$tag" || ! run_smoke; then
-  echo "hỏng đổi dịch vụ hoặc smoke — rollback về previous_tag" >&2
+if ! swap_services "$tag" || ! seed_models || ! run_smoke; then
+  echo "hỏng đổi dịch vụ, nạp trọng số (K-40) hoặc smoke — rollback về previous_tag" >&2
   rollback_to_previous || true
   exit 1
 fi

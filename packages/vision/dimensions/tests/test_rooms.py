@@ -204,3 +204,23 @@ def test_name_rooms_generated_name_can_collide_with_a_label() -> None:
 def test_match_room_label_english_and_titles(text: str, expected: RoomLabel | None) -> None:
     """B6: tên tiếng Anh khớp nguyên từ; dòng tiêu đề (plan, apartment, m2, > 4 từ) không là tên phòng."""
     assert match_room_label(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "usage"),
+    [
+        ("LTLITY", "utility"),
+        ("KTCHIN", "kitchen"),
+        ("BEOROOU2", "bedroom"),
+        ("LIYING ROOM", "livingRoom"),
+        ("LOGO", "loggia"),
+        ("STOR", None),
+        ("design", None),
+        ("LUMIERE", None),
+    ],
+)
+def test_match_room_label_misread_english_and_logo(text: str, usage: str | None) -> None:
+    """K-13c (bench-3d cn-11, cn-12, ch-11): khoá tiếng Anh một từ ≥ 6 chữ đọc sai 1-2 chữ vẫn nhận, khoá gần nhất
+    thắng ("LIYING" là living, không phải dining); "LOGO" là lô gia; chữ ngắn hay không gần khoá nào thì không."""
+    label = match_room_label(text)
+    assert (label.usage if label else None) == usage

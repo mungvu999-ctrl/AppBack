@@ -161,7 +161,7 @@ def test_run_scores_parts_and_sure_sets_next_to_the_baselines(tmp_path: Path) ->
     assert [dev["fields"]["base"][key] for key in ("correct", "answered", "total")] == [1, 1, 1]
     assert [dev["fields"]["top"][key] for key in ("correct", "answered", "total")] == [0, 0, 1]
     assert dev["baselines"]["always_flat"]["type"]["correct"] == 1
-    assert dev["baselines"]["none"]["type"] == tally([{"type": (False, False, 0)}] * 2)["type"]
+    assert dev["baselines"]["none"]["type"] == tally([{"type": (False, False, 0.0, None)}] * 2)["type"]
     assert report["dev/sure"]["sets"] == 1
     assert report["dev/sure"]["fields"]["type"]["correct"] == 1
     lost = report["test/all"]

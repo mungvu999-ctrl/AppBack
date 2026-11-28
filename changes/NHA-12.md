@@ -69,8 +69,35 @@ nhật đi qua `roof_from_outline` dùng chung với mái chính, nên ở nhán
 - Docker Desktop của máy đang tắt (`docker version`: không nối được `dockerDesktopLinuxEngine`), người điều phối dặn
   không khởi động lại. Python của máy là 3.11, không có shapely/pydantic: **không chạy được test nào trên máy**.
 - `ruff format --check` và `ruff check` của máy (0.16.8; repo khoá 0.16.10) trên các tệp chạm: **đạt**.
-- `verify --fast` bước 1–8: **chưa chạy** (cần container). Phép kiểm là CI của PR.
+- `verify --fast` bước 1–8: **chưa chạy** (cần container). Phép kiểm là CI của nhánh, chạy bằng `workflow_dispatch`
+  (workflow `CI` chỉ tự chạy cho PR vào `main`): lượt 46193582789 trên `fd63f1cf` xanh mọi job; lượt sau vòng sửa
+  review ghi ở bình luận PR.
 - Đo trên bộ hồ sơ thật: **chưa đo** (cần stack và Docker).
+
+## Vòng sửa sau review PR 134
+
+Người điều phối review PR 134 (2 HIGH, 4 MEDIUM, 1 nhỏ). Docker của máy vẫn tắt: chỉ `ruff` của máy chạy được, CI
+của nhánh (`workflow_dispatch`) là phép kiểm.
+
+1. **HIGH, sửa** — tum/sân thượng: `building._roofs` chỉ phủ tầng dưới tum khi mái tum bằng và người duyệt không bỏ
+   tấm phủ, nên không có bảo đảm ở thượng nguồn. `_in_scope` loại cặp có tầng trên là tum/áp mái hay tầng dưới là sân
+   thượng (nhãn tầng của bản đóng băng); mái đã dựng trước đó được dọn. Test: ba nhãn, có và không có mái cũ.
+2. **HIGH, sửa** — tầng hỏng không lưu gì: nay lưu mục đánh dấu hỏng (`code` `FAILED`, `error`) mang khoá lúc chọn,
+   giữ lịch sử mục cũ khi đọc được; chỉ tới lượt lại khi khoá đổi. Test: mục lưu hỏng, mục chồng tầng trị số hỏng,
+   chạy lại không tới lượt, đổi chiều cao → ráp lại.
+3. **MEDIUM, sửa** — `stacking` hay mục chồng tầng sai dạng: cảnh báo và bỏ đúng mục đó, bộ khác vẫn chạy.
+4. **MEDIUM, sửa** — mục cũ: mục chồng tầng mất, tầng trên bị loại/xoá, tầng dưới nay mang `RoofSpec`, tầng trên thành
+   tum → dọn qua `settle` với lý do `OUT_OF_SCOPE` (mái AI chưa sửa bị gỡ; mái người/đã sửa/đã duyệt nằm nguyên), xoá
+   mục; mục mang cờ "người đã xoá" được giữ. Bộ bị trần dòng cắt và mọi bộ sau nó bị bỏ qua cả lượt, để tầng vắng vì
+   trần không bị hiểu là đã bị loại.
+5. **MEDIUM, sửa** — tầng đã có mái khác của máy (mái chính, id khác) → `MAIN_ROOF_PRESENT`, không chồng thêm.
+6. **Sửa** — cảnh báo kèm số tầng bị bỏ khi lô đầy (`drawing_set_lower_roof_batch_full`); bản đóng băng hỏng được
+   `frozen_proposal` ghi cảnh báo (nay đọc cả bản đóng băng bằng mô hình thay vì đường JSON thô).
+
+Test thêm: dải 1 500/1 501 mm, biên `excess > 1500` của M-14, mái tầng thấp đã sửa/đã duyệt qua X-06 (`ROOF_STALE`),
+đã xoá rồi X-06 (`USER_REMOVED`), ban công tầng trên phủ hết (`NO_LOWER_ROOF`, không ghi), dọn mục cũ ba dạng, dọn giữ
+mái đã duyệt và cờ "người đã xoá", mái chính có sẵn, id mái chính ghim giá trị (`RF-1BX39IKJ89DFK8Q3` cho tầng 7). Gợi ý
+M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_REMOVED` (người đã vẽ, nhận hay xoá mái): có test.
 
 ## Nợ và việc chưa làm
 
@@ -80,8 +107,12 @@ nhật đi qua `roof_from_outline` dùng chung với mái chính, nên ở nhán
 - NO-661 — Dạng mái tầng thấp không đọc từ bản vẽ: luôn bằng, độ đua 0, độ tin 0,3 (chưa đo — cần duyệt); mái hiên
   dốc một mái hiện ra thành mái bằng tới khi người duyệt sửa. Gốc: chưa có nguồn đọc dạng mái phần nhà thấp; mái một dốc
   cần hướng dốc (về phía tường tầng trên) chưa tính. Chủ: lát sau (sau NO-630). P3. Mở.
-- NO-662 — `building.lowerRoofs` và gợi ý M-14 chưa ra dây, màn duyệt chưa hiện; mái AI tầng thấp vẫn nằm lại khi cặp
-  tầng biến mất (tầng trên bị xoá/loại, bộ khác thay) — vẫn báo `roofUnreviewed` nên không im lặng, nhưng không tự gỡ.
-  Chủ: NHA-11b + người điều phối. P3. Mở.
+- NO-662 — `building.lowerRoofs` và gợi ý M-14 chưa ra dây, màn duyệt chưa hiện. (Phần "mái AI tầng thấp nằm lại khi
+  cặp tầng biến mất": **đã sửa** ở vòng review PR 134, finding 4.) Chủ: NHA-11b + người điều phối. P3. Mở.
+- NO-664 — Dọn mục cũ trên tầng có mái người vẽ khác: `settle` không ghi gì khi tầng có mái của người (M-11), nên mái
+  AI tầng thấp chưa sửa nằm lại (mục đã xoá) cạnh mái người vẽ; vẫn báo `roofUnreviewed`. Gốc: `settle` dùng chung luật
+  "tầng có mái người thì máy không ghi" cho cả việc gỡ. Chủ: NHA-12 lát sau. P3. Mở.
+- NO-665 — Mỗi lượt đọc và kiểm `BuildingProposal` đóng băng của mọi bộ có mục chồng tầng (tới `SET_CAP`) để biết nhãn
+  tầng và `RoofSpec`; chưa đo thời gian trên dữ liệu thật. Cùng gốc NO-652/NO-653. Chủ: lát riêng. P3. Mở.
 - NO-663 — Chưa đo trên bộ thật nào (Docker tắt); chưa biết bao nhiêu cặp tin được của DS-466 (độ tin 0,78–0,80) cho
   mái tầng thấp đúng. Chủ: lượt đo sau khi gộp NHA-11a/12. P3. Mở.

@@ -8,7 +8,7 @@ vẫn đi đúng đường đọc của bước mái tầng thấp. Người dù
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -16,7 +16,8 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import jobs, lower_roofs
-from apps.api.drawing_sets.lower_roofs import roof_lower_floors
+from apps.api.drawing_sets.assembly import assemble_sets
+from apps.api.drawing_sets.lower_roofs import lower_roof, roof_lower_floors
 from apps.api.drawing_sets.tests.test_set_assembly import (
     RECT,
     _document,
@@ -25,18 +26,24 @@ from apps.api.drawing_sets.tests.test_set_assembly import (
     _House,
     _house,
     _human_write,
+    _layer,
+    _measured,
     _Plan,
+    _room,
     _spec,
 )
 from packages.core.clock import Clock, SystemClock
 from packages.db.engine import GATE_CONNECT_TIMEOUT_S, create_engine, create_sessionmaker
-from packages.db.models.drawing_sets import DrawingSetRow
+from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.floors import FloorRow
 from packages.db.models.spatial import FloorDocumentRow
 from packages.db.settings import DatabaseSettings, reset_database_settings_cache
 from packages.domain.drawing_set.assembly import roof_id
+from packages.domain.drawing_set.building import BuildingProposal, RoofSpec
+from packages.domain.drawing_set.proposal import FloorProposal
 from packages.domain.drawing_set.rules import x06_shift
 from packages.domain.drawing_set.stacking import FloorStack
+from packages.domain.drawing_set.storeys import StoreyLabel
 from packages.testing.fixtures.clock import FakeClock
 
 Maker = async_sessionmaker[AsyncSession]
@@ -61,9 +68,10 @@ async def _set_stack(
     shift: tuple[int, int] | None = (0, 0),
     confidence: float = 0.9,
     error: str | None = None,
+    labels: Mapping[int, StoreyLabel] | None = None,
 ) -> None:
     """Ghi (đè) bản đóng băng và mục chồng tầng của tầng trên, giữ `lowerRoofs` đã lưu; X-06 khi độ tin < 0,7 hay
-    không có độ dời."""
+    không có độ dời. `labels`: chỉ số tầng (0 dưới, 1 trên) → nhãn tầng trong bản đóng băng (tum, sân thượng)."""
     lower, upper = house.floors
     refs = (lower.view_id, upper.view_id)
     hit = x06_shift(refs, confidence, 0) if shift is not None else x06_shift(refs, 0.0, 0)
@@ -79,7 +87,32 @@ async def _set_stack(
     async with maker() as db:
         row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == house.set_id))).scalar_one()
         stacking = {upper.view_id: entry.model_dump(mode="json", by_alias=True)}
-        row.building = {**(row.building or {}), **_frozen([_spec(upper.view_id, _Plan())]), "stacking": stacking}
+        frozen = _labelled(
+            [_spec(upper.view_id, _Plan())], {house.floors[i].view_id: v for i, v in (labels or {}).items()}
+        )
+        row.building = {**(row.building or {}), **frozen, "stacking": stacking}
+        await db.commit()
+
+
+def _labelled(specs: Sequence[RoofSpec], labels: Mapping[str, StoreyLabel]) -> dict[str, Any]:
+    """Bản đóng băng như `_frozen`, kèm nhãn tầng của các hình trong `labels` (hình → `storey_label`)."""
+    if not labels:
+        return _frozen(specs)
+    floors = tuple(
+        FloorProposal(floor_id=view, kind="plan", kind_confidence=1.0, storey_label=label)
+        for view, label in labels.items()
+    )
+    proposal = BuildingProposal(
+        unit_system=_measured("metric"), floors=floors, levels=(), roofs=tuple(specs), conflicts=(), violations=()
+    )
+    return {"confirmed": {"schemaVersion": 1, "proposal": proposal.model_dump(mode="json", by_alias=True)}}
+
+
+async def _patch(maker: Maker, house: _House, **building: Any) -> None:
+    """Ghi đè một số khoá của `building` của bộ."""
+    async with maker() as db:
+        row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == house.set_id))).scalar_one()
+        row.building = {**(row.building or {}), **building}
         await db.commit()
 
 
@@ -319,7 +352,9 @@ async def test_roof_lower_floors_respects_the_batch_and_the_caps(
     await _lower_house(db_sessionmaker, fake_clock)
     assert await roof_lower_floors(db_sessionmaker, fake_clock, row_cap=1) == Counter()
     assert "drawing_set_lower_roof_rows_capped" in caplog.text
-    assert await roof_lower_floors(db_sessionmaker, fake_clock, batch=1, set_cap=1) == Counter({"BUILT": 1})
+    assert await roof_lower_floors(db_sessionmaker, fake_clock, batch=1) == Counter({"BUILT": 1})
+    assert "drawing_set_lower_roof_batch_full" in caplog.text
+    assert await roof_lower_floors(db_sessionmaker, fake_clock, set_cap=1) == Counter()
     assert "drawing_set_lower_roof_sets_capped" in caplog.text
     assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
 
@@ -336,6 +371,14 @@ async def test_roof_lower_floors_counts_a_broken_floor_as_failed(
         await db.commit()
     assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1, "FAILED": 1})
     assert "drawing_set_lower_roof_failed" in caplog.text
+    marker = await _entry(db_sessionmaker, broken)
+    assert (marker["code"], marker["error"]) == ("FAILED", "ValidationError")
+    assert marker["upperRef"] == broken.floors[1].view_id
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()  # không tới lượt lại: không chiếm lô
+    async with db_sessionmaker() as db:  # khoá đổi (chiều cao tầng) → thử lại; mục đánh dấu không lịch sử → ráp mới
+        await db.execute(update(FloorRow).where(FloorRow.pk == broken.floors[0].row.pk).values(height_mm=3300))
+        await db.commit()
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
 
 
 def test_roof_lower_floors_smoke(
@@ -370,3 +413,157 @@ def test_roof_lower_floors_smoke(
         reset_database_settings_cache()
     logged = [record.__dict__["floors"] for record in caplog.records if record.msg == "drawing_sets_lower_roofs"]
     assert logged == [{"BUILT": 1}]
+
+
+# ---------------------------------------------------------------- vòng sửa sau review PR 134
+@pytest.mark.parametrize("labels", [{1: "tum"}, {1: "attic"}, {0: "roof_terrace"}])
+async def test_no_lower_roof_around_a_tum_or_on_a_roof_terrace(
+    db_sessionmaker: Maker, fake_clock: FakeClock, labels: dict[int, StoreyLabel]
+) -> None:
+    """Finding 1: tầng trên là tum/áp mái (mái tum mang `RoofSpec`, sân thượng quanh tum không có tấm phủ) hay tầng dưới
+    là sân thượng → không mái tầng thấp, không việc. Mái đã dựng trước khi nhãn đổi bị dọn (`OUT_OF_SCOPE`)."""
+    fresh = await _lower_house(db_sessionmaker, fake_clock)
+    await _set_stack(db_sessionmaker, fresh, labels=labels)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+    assert (await _document(db_sessionmaker, fresh.floors[0])).layer.roofs == ()
+
+    built = await _lower_house(db_sessionmaker, fake_clock)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+    await _set_stack(db_sessionmaker, built, revisions=(2, 1), labels=labels)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"OUT_OF_SCOPE": 1})
+    assert (await _document(db_sessionmaker, built.floors[0])).layer.roofs == ()
+    assert await _lower_roofs(db_sessionmaker, built) == {}
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+
+
+@pytest.mark.parametrize("change", ["no_entry", "upper_excluded", "lower_roofed"])
+async def test_stale_lower_roofs_are_cleaned_through_settle(
+    db_sessionmaker: Maker, fake_clock: FakeClock, change: str
+) -> None:
+    """Finding 4: mục chồng tầng mất, tầng trên bị loại, hay tầng dưới nay mang `RoofSpec` → mái AI chưa sửa bị gỡ và
+    mục `lowerRoofs` bị xoá (mái chính về sau không nằm chồng lên một mái tầng thấp cũ)."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    await roof_lower_floors(db_sessionmaker, fake_clock)
+    lower, upper = house.floors
+    if change == "no_entry":
+        await _patch(db_sessionmaker, house, stacking={})
+    elif change == "upper_excluded":
+        async with db_sessionmaker() as db:
+            await db.execute(
+                update(DrawingSetViewRow).where(DrawingSetViewRow.id == upper.view_id).values(excluded=True)
+            )
+            await db.commit()
+    else:
+        await _patch(db_sessionmaker, house, **_frozen([_spec(lower.view_id, _Plan()), _spec(upper.view_id, _Plan())]))
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"OUT_OF_SCOPE": 1})
+    assert (await _document(db_sessionmaker, lower)).layer.roofs == ()
+    assert await _lower_roofs(db_sessionmaker, house) == {}
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+
+
+async def test_cleanup_keeps_reviewed_roofs_and_the_user_removed_flag(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """M-11 khi dọn: mái tầng thấp đã duyệt nằm nguyên (mục bị xoá); mái người đã xoá giữ mục mang cờ dính."""
+    approved = await _lower_house(db_sessionmaker, fake_clock)
+    removed = await _lower_house(db_sessionmaker, fake_clock)
+    await roof_lower_floors(db_sessionmaker, fake_clock)
+    (roof,) = (await _document(db_sessionmaker, approved.floors[0])).layer.roofs
+    kept = roof.model_copy(update={"source": "human", "reviewed": True})
+    await _human_write(db_sessionmaker, approved, approved.floors[0], fake_clock, roofs=(kept,))
+    await _human_write(db_sessionmaker, removed, removed.floors[0], fake_clock, roofs=())
+    for house in (approved, removed):
+        await _patch(db_sessionmaker, house, stacking={})
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"ROOF_STALE": 1, "USER_REMOVED": 1})
+    assert (await _document(db_sessionmaker, approved.floors[0])).layer.roofs == (kept,)
+    assert await _lower_roofs(db_sessionmaker, approved) == {}
+    sticky = await _entry(db_sessionmaker, removed)
+    assert (sticky["code"], sticky["userRemoved"]) == ("USER_REMOVED", True)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+
+
+@pytest.mark.parametrize("marks", [{"edited": True}, {"source": "human", "reviewed": True}])
+async def test_x06_leaves_an_edited_or_reviewed_lower_roof_alone(
+    db_sessionmaker: Maker, fake_clock: FakeClock, marks: dict[str, Any]
+) -> None:
+    """M-11/M-16: mái tầng thấp đã sửa hay đã duyệt nằm nguyên khi cặp thành X-06 → `ROOF_STALE`; gợi ý M-14 bị bỏ có
+    chủ ý (người đã nhận mái, không còn gì để vẽ tay)."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    await roof_lower_floors(db_sessionmaker, fake_clock)
+    (roof,) = (await _document(db_sessionmaker, house.floors[0])).layer.roofs
+    touched = roof.model_copy(update=marks)
+    await _human_write(db_sessionmaker, house, house.floors[0], fake_clock, roofs=(touched,))
+    await _set_stack(db_sessionmaker, house, revisions=(3, 1), confidence=0.5)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"ROOF_STALE": 1})
+    assert (await _document(db_sessionmaker, house.floors[0])).layer.roofs == (touched,)
+    assert (await _entry(db_sessionmaker, house))["hits"] == []
+
+
+async def test_a_removed_lower_roof_stays_removed_under_x06(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
+    """Người xoá mái tầng thấp, rồi cặp thành X-06 → `USER_REMOVED`, không gợi ý M-14, không mái."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    await roof_lower_floors(db_sessionmaker, fake_clock)
+    await _human_write(db_sessionmaker, house, house.floors[0], fake_clock, roofs=())
+    await _set_stack(db_sessionmaker, house, revisions=(3, 1), shift=None, confidence=0.0)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
+    entry = await _entry(db_sessionmaker, house)
+    assert (entry["userRemoved"], entry["hits"]) == (True, [])
+    assert (await _document(db_sessionmaker, house.floors[0])).layer.roofs == ()
+
+
+async def test_an_upper_balcony_covering_the_strip_leaves_no_lower_roof(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """Ban công tầng trên phủ đúng dải hở → `NO_LOWER_ROOF`, không ghi gì vào tầng dưới."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    lower, upper = house.floors
+    level = upper.row.level_id
+    balcony = _room(level, ((0, 6000), (8000, 6000), (8000, 9000), (0, 9000)), suffix="9", name="Ban công")
+    await _human_write(db_sessionmaker, house, upper, fake_clock, rooms=(_room(level, RECT, suffix="2"), balcony))
+    await _set_stack(db_sessionmaker, house, revisions=(1, 2))
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"NO_LOWER_ROOF": 1})
+    document = await _document(db_sessionmaker, lower)
+    assert (document.layer.roofs, document.revision) == ((), 1)
+
+
+async def test_no_lower_roof_on_top_of_a_main_ai_roof(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
+    """Finding 5: tầng dưới đã mang mái chính của máy (id khác) → `MAIN_ROOF_PRESENT`, không chồng thêm mái."""
+    house = await _house(db_sessionmaker, fake_clock, _Plan(outline=LOWER), _Plan())  # bản đóng băng: mái cả hai tầng
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 2})
+    await _set_stack(db_sessionmaker, house, revisions=(2, 2))  # rồi chỉ còn mái tầng trên trong bản đóng băng
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"MAIN_ROOF_PRESENT": 1})
+    (main,) = (await _document(db_sessionmaker, house.floors[0])).layer.roofs
+    assert main.id == roof_id(house.floors[0].row.pk)
+
+
+async def test_malformed_stacking_entries_are_skipped_or_marked_failed(
+    db_sessionmaker: Maker, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Finding 3 và 2: mục chồng tầng không phải object hay `stacking` sai dạng → cảnh báo, bộ khác vẫn chạy; mục đúng
+    dạng mà trị số hỏng → `FAILED` kèm mục đánh dấu hỏng, không tới lượt lại tới khi khoá đổi."""
+    garbage, listed, bad_shift, healthy = [await _lower_house(db_sessionmaker, fake_clock) for _ in range(4)]
+    await _patch(db_sessionmaker, garbage, stacking={garbage.floors[1].view_id: "rác"})
+    await _patch(db_sessionmaker, listed, stacking=["rác"])
+    lower_ref, upper_ref = bad_shift.floors[0].view_id, bad_shift.floors[1].view_id
+    await _patch(
+        db_sessionmaker, bad_shift, stacking={upper_ref: {"lowerRef": lower_ref, "revisions": [1, 1], "shiftMm": "x"}}
+    )
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1, "FAILED": 1})
+    assert "drawing_set_lower_roof_entry_unreadable" in caplog.text
+    assert "drawing_set_lower_roof_stacking_unreadable" in caplog.text
+    marker = await _entry(db_sessionmaker, bad_shift)
+    assert (marker["code"], marker["error"], marker["shiftMm"]) == ("FAILED", "ValidationError", "x")
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+    assert (await _document(db_sessionmaker, healthy.floors[0])).layer.roofs != ()
+
+
+def test_m14_hint_needs_the_lower_floor_more_than_1500_mm_wider() -> None:
+    """Biên `excess > 1500` của gợi ý M-14 khi X-06: tầng dưới sâu hơn đúng 1 500 mm không gợi ý, 1 501 mm thì có."""
+    stack = FloorStack(lower_ref="V1", revisions=(1, 1), shift_mm=None, confidence=0.0, basis=None)
+    upper = _layer("L-0000000002", _room("L-0000000002", RECT, suffix="2"), wall_id="W-TESTWALL12")
+    for depth, hints in ((1500, 0), (1501, 1)):
+        outline = ((0, 0), (8000, 0), (8000, 6000 + depth), (0, 6000 + depth))
+        below = _layer("L-0000000001", _room("L-0000000001", outline))
+        refs = ("V1", "V2")
+        built, hits = lower_roof(below, upper, stack, refs, own_id="RF-X", level_id="L-0000000001", height_mm=3000)
+        assert (built, len(hits)) == ("SHIFT_UNTRUSTED", hints)

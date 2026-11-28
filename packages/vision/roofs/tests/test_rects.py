@@ -312,6 +312,16 @@ def test_lower_outline_refuses_what_one_roof_cannot_cover(upper: list[list[XY]],
     assert lower_outline([], 100, [_box(0, 0, 1, 1)], 100, (0, 0), 1500) == "no_rooms"
 
 
+@pytest.mark.parametrize(("depth", "built"), [(1500, False), (1501, True)])
+def test_lower_outline_keeps_only_strips_deeper_than_the_m14_threshold(depth: int, built: bool) -> None:
+    """Biên M-14: dải hở đúng 1 500 mm bị bỏ, 1 501 mm thành mái (nới 100 mm hai bên nên phòng dài hơn đúng `depth`)."""
+    outline = lower_outline([_box(0, 0, 8000, 6000 + depth)], 100, [_box(0, 0, 8000, 6000)], 100, (0, 0), 1500)
+    if built:
+        assert _bounds(outline) == pytest.approx((-100, 6100, 8100, 6100 + depth))
+    else:
+        assert outline is None
+
+
 def test_lower_excess_compares_bounding_boxes_without_a_shift() -> None:
     """Gợi ý M-14 khi độ dời chưa tin: cạnh khung bao tầng dưới dài hơn tầng trên bao nhiêu (lấy trục chênh nhất)."""
     assert lower_excess_mm([_box(0, 0, 8000, 9000)], [_box(500, 0, 8500, 6000)]) == 3000

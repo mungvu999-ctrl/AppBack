@@ -67,6 +67,11 @@ def test_lower_roof_id_differs_from_the_main_roof_of_the_same_floor() -> None:
     assert is_spatial_id("roof", roof_id(7, lower=True))
 
 
+def test_main_roof_id_is_pinned_across_the_lower_roof_change() -> None:
+    """Review PR 134: id mái chính của tầng 7 giữ đúng giá trị trước NHA-12 (mái đã ghi trong DB không đổi id)."""
+    assert (roof_id(7), roof_id(7, lower=True)) == ("RF-1BX39IKJ89DFK8Q3", "RF-3PZOEPA2VHT9EA3X")
+
+
 def test_lower_roof_entry_round_trips_with_its_stacking_key() -> None:
     """`building.lowerRoofs[<tầng dưới>]`: kết quả ráp kèm tầng trên, `revision` cặp và độ dời đã dùng (khoá camel)."""
     entry = LowerRoof(
@@ -173,7 +178,10 @@ def test_settle_is_a_no_op_when_nothing_changed() -> None:
     assert settle((roof,), OWN, roof, _previous(roof)).roofs == (roof,)
 
 
-@pytest.mark.parametrize("refusal", ["NO_WALLS", "ROOF_SHAPE_COMPLEX", "SHIFT_UNTRUSTED", "NO_LOWER_ROOF"])
+@pytest.mark.parametrize(
+    "refusal",
+    ["NO_WALLS", "ROOF_SHAPE_COMPLEX", "SHIFT_UNTRUSTED", "NO_LOWER_ROOF", "MAIN_ROOF_PRESENT", "OUT_OF_SCOPE"],
+)
 def test_settle_drops_its_untouched_roof_when_the_floor_can_no_longer_carry_one(refusal: Any) -> None:
     """Không dựng được nữa: gỡ mái máy dựng chưa sửa (đã lệch tường), và không để lại id cho lượt sau hiểu nhầm."""
     old = _roof()

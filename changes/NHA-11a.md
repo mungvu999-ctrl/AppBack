@@ -86,6 +86,29 @@ Mỗi cặp 1,9–3,6 giây CPU. X-03 "chưa kiểm được" ở cả ba cặp 
   Desktop của máy sập (worker pytest bị thay, mã 125, có vài `F` chưa đọc được tên); bước 6/7/8 — **chưa chạy**. Không khởi
   động lại Docker (người điều phối dặn). Cổng đầy đủ: CI của PR 132.
 
+## Vòng sửa sau review PR 132
+
+Người điều phối review PR 132 (2 HIGH, 3 MEDIUM). Docker của máy sập nên vòng này **không chạy được test nào trên máy**
+(chỉ `ruff format`/`ruff check` của máy đạt); CI của PR là phép kiểm.
+
+1. **HIGH, sửa** — hai hình `floor`/`newFloor` trỏ một tầng làm tầng chồng lên chính nó. `confirm.py:192-194` đã chặn
+   hai hình cùng tầng lúc xác nhận, nhưng lô chồng tầng vẫn giữ mỗi tầng một lần (hình `ord` nhỏ nhất) để không phụ
+   thuộc dữ liệu DB. Test: `test_stack_sets_never_stacks_a_floor_onto_itself`.
+2. **HIGH, sửa** — cặp hỏng chiếm chỗ mãi: mỗi cặp bắt `ValueError`, `ZeroDivisionError`, `DocumentCorruptError`,
+   `GEOSException`, `cv2.error` (không bắt rộng), ghi mục đánh dấu hỏng (`error`, không độ dời, X-06, `revisions` lúc
+   chọn) nên chỉ thử lại khi tài liệu đổi; `support` trả `None` khi tổng chiều dài tường xét bằng 0. Test: cặp hỏng với
+   lô 1 không chặn bộ sau, bốn loại lỗi, tường dài 0.
+3. **MEDIUM, sửa** — mục cũ được dọn cả khi không cặp nào tới lượt (tầng trên cùng bị loại/xoá, bộ còn dưới hai tầng);
+   mã đếm `PRUNED`.
+4. **MEDIUM, sửa** — `FloorStack.support_basis` ghi loại tường X-02 đã xét (`envelope` khi tầng trên không có tường chịu
+   lực), kể cả khi đạt; `check_pair` trả `PairCheck(hits, unchecked, support_basis)`.
+5. **MEDIUM, sửa một phần** — chọn bộ trước (trần `SET_CAP` 1 000, theo id) rồi mới đọc hình của các bộ đó; chạm trần
+   bộ hay trần dòng đều ghi cảnh báo (`drawing_set_stack_sets_capped`, `drawing_set_stack_rows_capped`). Không mang con
+   trỏ qua các chu kỳ: bộ sau trần vẫn chờ (NO-653).
+
+Test thêm: chèn ngược thứ tự / cùng cốt, hình bị loại và tầng đã xoá, nhô thật + độ tin thấp (X-01 bị chặn sau X-06),
+`revision` tầng dưới đổi → tính lại, cặp hỏng với lô 1, `check_pair` quanh 1 500 mm (1 450 đạt, 1 550 vi phạm).
+
 ## Nợ và việc chưa làm
 
 - NO-650 — Kết quả chồng tầng (`building.stacking`) chưa ra dây nên FE chưa dùng được độ dời và chưa hiện luật X; cần
@@ -95,6 +118,9 @@ Mỗi cặp 1,9–3,6 giây CPU. X-03 "chưa kiểm được" ở cả ba cặp 
   `loadBearing` nên X-02 lùi về tường bao), không có nhãn thông tầng (X-05), không có bộ dò thang đếm bậc (X-04, NO-528),
   tường cong vẽ như dây cung, tầng chưa có tỉ lệ vẫn được chồng theo mm suy ra. Chủ: pipeline (K-32e/NO-528) + lát sau.
   P3. Mở.
-- NO-652 — Mỗi chu kỳ đọc mọi hình tầng của mọi bộ đã xác nhận (trần 5 000 dòng) và tính tới 10 cặp × 2–4 giây CPU
+- NO-652 — Mỗi chu kỳ đọc mọi bộ đã xác nhận (trần 1 000 bộ, 5 000 hình) và tính tới 10 cặp × 2–4 giây CPU
   trong worker; chưa `EXPLAIN` trên dữ liệu thật (cùng gốc NO-598). Chủ: lát riêng trước khi số bộ lên hàng nghìn. P3.
   Mở.
+- NO-653 — Quá 1 000 bộ đã xác nhận (hay 5 000 hình tầng) thì bộ sau trần không bao giờ được chồng: chỉ có cảnh báo
+  log, chưa có con trỏ mang qua các chu kỳ hay lọc SQL theo cặp cũ (review PR 132, finding 5). Chủ: lát riêng, cùng
+  NO-598/NO-652. P3. Mở.

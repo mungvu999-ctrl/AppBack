@@ -19,7 +19,7 @@ from packages.domain.drawing_set.stacking import (
     stair_iou,
     support,
 )
-from packages.domain.spatial.model import SpatialLayer
+from packages.domain.spatial.model import Point, Segment, SpatialLayer
 from packages.testing.factories.stacking import HOUSE_ROOMS, HOUSE_WALLS, XY, WallKind, house, stair
 
 LOW, UP = "L-0000000001", "L-0000000002"
@@ -134,6 +134,19 @@ def test_support_falls_back_to_the_envelope_and_needs_walls() -> None:
     assert support(bare, top, SHIFT) is None
 
 
+def test_support_ignores_bearing_walls_of_zero_length() -> None:
+    """Tường dài 0 lọt qua mô hình (dựng không kiểm) → X-02 không đo được, không chia cho 0."""
+    lower, top = _floors()
+    point = Point(x=4700, y=0)
+    flat = tuple(
+        w.model_copy(update={"centreline": Segment.model_construct(start=point, end=point)})
+        if w.kind == "loadBearing"
+        else w
+        for w in top.walls
+    )
+    assert support(lower, top.model_copy(update={"walls": flat}), SHIFT) is None
+
+
 def test_stair_iou_after_the_shift() -> None:
     """X-03: thang trùng → 1,0; thang tầng trên dời sang góc khác → 0; một tầng không có thang → không đo được."""
     lower, top = _floors()
@@ -148,8 +161,7 @@ def test_stair_iou_after_the_shift() -> None:
 def test_check_pair_passes_a_well_stacked_house() -> None:
     """Độ dời tin được, nhà chồng đúng → không vi phạm; chỉ X-04, X-05 là chưa kiểm được."""
     lower, top = _floors()
-    hits, unchecked = check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0)
-    assert (hits, unchecked) == ((), UNCHECKABLE)
+    assert check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0) == ((), UNCHECKABLE, "loadBearing")
 
 
 @pytest.mark.parametrize(("shift", "confidence", "conflicts"), [(None, 0.0, 0), (SHIFT, 0.6, 0), (SHIFT, 0.93, 2)])
@@ -158,9 +170,36 @@ def test_check_pair_stops_at_x06_when_the_shift_is_not_trusted(
 ) -> None:
     """X-06 vi phạm (không trả lời, độ tin thấp, xung đột) → X-01…X-03 không kiểm (độ dời sai sẽ báo nhầm)."""
     lower, top = _floors()
-    hits, unchecked = check_pair(("v1", "v2"), lower, top, shift, confidence, conflicts=conflicts)
+    hits, unchecked, basis = check_pair(("v1", "v2"), lower, top, shift, confidence, conflicts=conflicts)
     assert [hit.code for hit in hits] == ["X-06"]
-    assert unchecked == ("X-01", "X-02", "X-03", *UNCHECKABLE)
+    assert (unchecked, basis) == (("X-01", "X-02", "X-03", *UNCHECKABLE), None)
+
+
+def test_check_pair_hides_a_real_overhang_behind_a_low_confidence() -> None:
+    """Tầng trên nhô thật 3 m nhưng độ tin 0,6 → chỉ X-06; X-01 không báo vì độ dời chưa tin."""
+    _, top = _floors(rooms=(*HOUSE_ROOMS, (((12000, 0), (15000, 4000)), "bedroom")))
+    lower, _ = house(LOW)
+    hits, unchecked, _ = check_pair(("v1", "v2"), lower, top, SHIFT, 0.6, conflicts=0)
+    assert [hit.code for hit in hits] == ["X-06"]
+    assert "X-01" in unchecked
+
+
+@pytest.mark.parametrize(("depth", "codes"), [(1450, []), (1550, ["X-01"])])
+def test_check_pair_near_the_console_limit(depth: int, codes: list[str]) -> None:
+    """X-01 quanh ngưỡng 1 500 mm qua cả đường đo: nhô 1 450 mm đạt, 1 550 mm vi phạm."""
+    lower, _ = house(LOW)
+    _, top = _floors(rooms=(*HOUSE_ROOMS, (((12000, 0), (12000 + depth, 4000)), "bedroom")))
+    hits, _, _ = check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0)
+    assert [hit.code for hit in hits] == codes
+
+
+def test_check_pair_records_that_x02_used_the_envelope() -> None:
+    """Tầng trên không có tường chịu lực: X-02 đạt trên tường bao và kết quả ghi rõ loại tường đã xét."""
+    plain: list[tuple[XY, XY, WallKind, int]] = [
+        (a, b, "partition" if k == "loadBearing" else k, t) for a, b, k, t in HOUSE_WALLS
+    ]
+    lower, top = _floors(walls=plain)
+    assert check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0).support_basis == "envelope"
 
 
 def test_check_pair_reports_each_violation() -> None:
@@ -170,7 +209,7 @@ def test_check_pair_reports_each_violation() -> None:
     rooms = [item if item[1] != "stairwell" else (((9000, 6000), (11300, 9000)), "stairwell") for item in HOUSE_ROOMS]
     rooms.append((((12000, 0), (15000, 4000)), "bedroom"))
     _, top = _floors(walls=walls, rooms=rooms)
-    hits, unchecked = check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0)
+    hits, unchecked, _ = check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0)
     assert [hit.code for hit in hits] == ["X-01", "X-02", "X-03"]
     assert unchecked == UNCHECKABLE
 
@@ -178,9 +217,11 @@ def test_check_pair_reports_each_violation() -> None:
 def test_check_pair_lists_what_it_could_not_measure() -> None:
     """Không phòng (X-01), không tường để xét (X-02), không thang (X-03) → ghi vào danh sách chưa kiểm được."""
     lower, top = _floors(walls=(), rooms=())
-    hits, unchecked = check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0)
-    assert hits == ()
-    assert unchecked == ("X-01", "X-02", "X-03", *UNCHECKABLE)
+    assert check_pair(("v1", "v2"), lower, top, SHIFT, 0.93, conflicts=0) == (
+        (),
+        ("X-01", "X-02", "X-03", *UNCHECKABLE),
+        None,
+    )
 
 
 def test_floor_stack_round_trips_through_json() -> None:

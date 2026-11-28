@@ -7,7 +7,7 @@ tầng dưới. Phép chồng (ảnh, FFT) nằm ở `packages/vision/stacking/f
 """
 
 from collections.abc import Iterable, Sequence
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 import shapely
 
@@ -39,7 +39,9 @@ class FloorStack(DomainModel):
 
     `revisions`: `revision` tài liệu tầng dưới, tầng trên lúc tính — cả hai (và `lower_ref`) không đổi thì lượt quét
     sau bỏ qua cặp. `shift_mm` `None` = không trả lời (thiếu tường, khung quá lớn). `hits`: vi phạm nhóm X;
-    `unchecked`: mã nhóm X chưa kiểm được ở lượt này (thiếu dữ liệu hay độ dời chưa tin).
+    `unchecked`: mã nhóm X chưa kiểm được ở lượt này (thiếu dữ liệu hay độ dời chưa tin). `support_basis`: loại tường
+    tầng trên X-02 đã xét (`envelope` = tầng trên không có tường chịu lực); `None` khi X-02 không đo. `error`: tên lỗi
+    khi phép tính của cặp hỏng — mục đánh dấu hỏng chỉ được tính lại khi `revisions` đổi.
     """
 
     lower_ref: str
@@ -50,6 +52,16 @@ class FloorStack(DomainModel):
     conflict: tuple[StackConflict, ...] = ()
     hits: tuple[RuleHit, ...] = ()
     unchecked: tuple[str, ...] = ()
+    support_basis: SupportBasis | None = None
+    error: str | None = None
+
+
+class PairCheck(NamedTuple):
+    """Kết quả luật nhóm X của một cặp: vi phạm, mã chưa kiểm được, loại tường X-02 đã xét (`None` khi không đo)."""
+
+    hits: tuple[RuleHit, ...]
+    unchecked: tuple[str, ...]
+    support_basis: SupportBasis | None
 
 
 def _bbox(points: Iterable[Point]) -> Box:
@@ -117,8 +129,10 @@ def support(lower: SpatialLayer, upper: SpatialLayer, shift: Shift) -> tuple[int
         bearing = [wall for wall in upper.walls if wall.kind == basis]
     if not bearing or not lower.walls:
         return None
-    under = _lines(lower.walls, (0, 0)).buffer(RULES["X-02"].tolerance or 0)
     above = _lines(bearing, shift)
+    if above.length == 0:  # mô hình cấm tường dài 0, nhưng chia cho 0 ở đây sẽ làm hỏng cả cặp
+        return None
+    under = _lines(lower.walls, (0, 0)).buffer(RULES["X-02"].tolerance or 0)
     return round(100 * above.intersection(under).length / above.length), basis
 
 
@@ -153,8 +167,8 @@ def check_pair(
     confidence: float,
     *,
     conflicts: int,
-) -> tuple[tuple[RuleHit, ...], tuple[str, ...]]:
-    """Luật nhóm X của một cặp tầng → (vi phạm, mã chưa kiểm được). `refs`: `levelRef` tầng dưới, tầng trên.
+) -> PairCheck:
+    """Luật nhóm X của một cặp tầng → `PairCheck`. `refs`: `levelRef` tầng dưới, tầng trên.
 
     X-06 trước: không có độ dời, độ tin < 0,7 hay có xung đột thì chỉ báo X-06, còn X-01…X-03 vào danh sách chưa kiểm.
     Độ dời tin được thì mỗi luật đo được mới kiểm; luật thiếu dữ liệu (không phòng, không tường, không thang) vào danh
@@ -162,7 +176,7 @@ def check_pair(
     """
     trust = x06_shift(refs, 0.0 if shift is None else confidence, conflicts)
     if shift is None or trust is not None:
-        return ((trust,) if trust is not None else ()), (*SHIFT_RULES, *UNCHECKABLE)
+        return PairCheck((trust,) if trust is not None else (), (*SHIFT_RULES, *UNCHECKABLE), None)
     depth, held, iou = overhang_mm(lower, upper, shift), support(lower, upper, shift), stair_iou(lower, upper, shift)
     found = (
         None if depth is None else x01_overhang(refs, depth),
@@ -170,4 +184,5 @@ def check_pair(
         None if iou is None else x03_stairs(refs, iou),
     )
     missing = tuple(code for code, value in zip(SHIFT_RULES, (depth, held, iou), strict=True) if value is None)
-    return tuple(hit for hit in found if hit is not None), (*missing, *UNCHECKABLE)
+    hits = tuple(hit for hit in found if hit is not None)
+    return PairCheck(hits, (*missing, *UNCHECKABLE), None if held is None else held[1])

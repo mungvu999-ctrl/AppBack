@@ -5,14 +5,17 @@ mái bốn mái trên chữ nhật, mái chữ L có khe mái, mái hai mái (kh
 """
 
 import math
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from packages.vision.preprocess.pdf_vector import pdf_page_vectors
 from packages.vision.preprocess.tests.synthetic import make_pdf, scan_ops
 from packages.vision.roofs import lines as module
-from packages.vision.roofs.lines import RoofLines, pdf_roof_lines, roof_lines
+from packages.vision.roofs.lines import RoofLines, roof_lines, view_roof_lines
 
 type Seg = tuple[float, float, float, float]
 
@@ -49,8 +52,9 @@ def segs(lines: list[Seg], width: float = 0.5) -> NDArray[np.float64]:
     return np.array([(*line, width) for line in lines], dtype=np.float64).reshape(-1, 5)
 
 
-def counts(found: RoofLines) -> tuple[int, int, int]:
-    """`(số hip, số valley, số ridge)`."""
+def counts(found: RoofLines | None) -> tuple[int, int, int]:
+    """`(số hip, số valley, số ridge)` của một kết quả có thật (khung không suy biến)."""
+    assert found is not None
     return len(found.hips), len(found.valleys), len(found.ridges)
 
 
@@ -146,54 +150,89 @@ def test_rotated_building_gives_nothing() -> None:
 
 
 def test_empty_and_degenerate_inputs() -> None:
-    """Không đoạn nào, hay khung suy biến → không có gì, không ném lỗi."""
+    """Không đoạn nào → kết quả rỗng thật; khung suy biến → `None`, không bao giờ trông như "0 hip"."""
     assert counts(roof_lines(segs([]), BOX)) == (0, 0, 0)
-    assert counts(roof_lines(segs(HIP_ROOF), (10.0, 10.0, 10.0, 90.0))) == (0, 0, 0)
+    assert roof_lines(segs(HIP_ROOF), (10.0, 10.0, 10.0, 90.0)) is None
 
 
-def test_to_json_is_view_relative_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """JSON lưu `machine.roofLines`: số đường, gợi ý, đường bằng chứng theo tỉ lệ khung hình (hip, valley rồi ridge),
-    cắt ở trần số đường bằng chứng."""
+def test_to_json_is_view_relative_and_interleaves_when_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """JSON lưu `machine.roofLines`: `status: ok`, số đường, gợi ý, đường theo tỉ lệ khung hình lấy xen kẽ hip, valley,
+    ridge — cắt ở trần vẫn còn nóc."""
     box = (0.0, 0.0, 200.0, 100.0)
     found = roof_lines(segs(HIP_ROOF), box)
+    assert found is not None
     doc = found.to_json(box)
-    assert {key: doc[key] for key in ("hint", "hips", "valleys", "ridges")} == {
+    assert {key: doc[key] for key in ("status", "hint", "hips", "valleys", "ridges")} == {
+        "status": "ok",
         "hint": "hip",
         "hips": 4,
         "valleys": 0,
         "ridges": 1,
     }
-    assert doc["lines"][0] == ["hip", 0.0, 0.0, 0.25, 0.5]
-    assert doc["lines"][-1] == ["ridge", 0.25, 0.5, 0.75, 0.5]
+    assert doc["lines"][:2] == [["hip", 0.0, 0.0, 0.25, 0.5], ["ridge", 0.25, 0.5, 0.75, 0.5]]
+    assert len(doc["lines"]) == 5
     monkeypatch.setattr(module, "MAX_EVIDENCE", 2)
-    assert len(found.to_json(box)["lines"]) == 2
-    assert RoofLines((), (), ()).to_json(box) == {"hint": None, "hips": 0, "valleys": 0, "ridges": 0, "lines": []}
+    assert [row[0] for row in found.to_json(box)["lines"]] == ["hip", "ridge"]
+    empty = {"status": "ok", "hint": None, "hips": 0, "valleys": 0, "ridges": 0, "lines": []}
+    assert RoofLines((), (), ()).to_json(box) == empty
 
 
 # ---------------------------------------------------------------- từ PDF thật
 SIZE = (600.0, 400.0)
 
 
-def pdf_ops(lines: list[Seg], dx: float) -> bytes:
-    """Lệnh `m l S` cho các đoạn (toạ độ hiển thị, dời ngang `dx`), đổi sang gốc dưới-trái của PDF."""
-    height = SIZE[1]
-    return b"".join(
-        b"%g %g m %g %g l S\n" % (x0 + dx, height - y0 - 50, x1 + dx, height - y1 - 50) for x0, y0, x1, y1 in lines
-    )
+def pdf_ops(lines: list[Seg], to_pdf: Callable[[float, float], tuple[float, float]]) -> bytes:
+    """Lệnh `m l S` cho các đoạn cho theo toạ độ hiển thị; `to_pdf` đổi một điểm hiển thị sang toạ độ PDF."""
+    return b"".join(b"%g %g m %g %g l S\n" % (*to_pdf(x0, y0), *to_pdf(x1, y1)) for x0, y0, x1, y1 in lines)
 
 
-def test_pdf_roof_lines_reads_the_view_crop_of_a_vector_page() -> None:
-    """Mái bốn mái vẽ ở nửa phải trang: khung nửa phải ra gợi ý `hip`, khung nửa trái không có gì."""
-    data = make_pdf(1, size=SIZE, ops=pdf_ops(HIP_ROOF, 350))
-    right = pdf_roof_lines(data, 0, (0.5, 0.0, 0.5, 1.0))
-    left = pdf_roof_lines(data, 0, (0.0, 0.0, 0.5, 1.0))
-    assert right is not None
-    assert left is not None
-    assert (right["hint"], right["hips"], right["ridges"]) == ("hip", 4, 1)
-    assert (left["hint"], left["hips"]) == (None, 0)
+def upright(dx: float, dy: float) -> Callable[[float, float], tuple[float, float]]:
+    """Trang không xoay khổ `SIZE`, hình dời `(dx, dy)` point hiển thị: PDF có gốc dưới-trái."""
+    return lambda x, y: (x + dx, SIZE[1] - y - dy)
 
 
-def test_pdf_roof_lines_skips_scanned_pages() -> None:
-    """Trang quét (ảnh phủ trang) không có nét để đọc → `None`, không phải "đã nhìn mà không thấy"."""
-    data = make_pdf(1, size=SIZE, ops=scan_ops(SIZE) + pdf_ops(HIP_ROOF, 350))
-    assert pdf_roof_lines(data, 0, (0.0, 0.0, 1.0, 1.0)) is None
+def read(data: bytes, crop: tuple[float, float, float, float]) -> dict[str, Any]:
+    """`machine.roofLines` của khung `crop` trên trang 0, đọc nét như tầng gọi (không trích chữ)."""
+    return view_roof_lines(pdf_page_vectors(data, 0, with_text=False), crop)
+
+
+def test_pdf_view_crop_of_a_vector_page() -> None:
+    """Mái bốn mái chạm mép phải trang: khung nửa phải (x + rộng = 1,0) ra gợi ý `hip`, khung nửa trái không có gì."""
+    data = make_pdf(1, size=SIZE, ops=pdf_ops(HIP_ROOF, upright(400, 50)))
+    right, left = read(data, (0.5, 0.0, 0.5, 1.0)), read(data, (0.0, 0.0, 0.5, 1.0))
+    assert (right["status"], right["hint"], right["hips"], right["ridges"]) == ("ok", "hip", 4, 1)
+    assert (left["status"], left["hint"], left["hips"]) == ("ok", None, 0)
+
+
+def test_pdf_rotated_page_uses_display_frame() -> None:
+    """`/Rotate 90`: điểm hiển thị `(x, y)` là điểm PDF `(y, x)`, khổ hiển thị 400 x 600; toạ độ bằng chứng theo khung
+    hiển thị đó (như ảnh trang người duyệt thấy)."""
+    data = make_pdf(1, size=SIZE, rotate=90, ops=pdf_ops(HIP_ROOF, lambda x, y: (y + 50, x + 50)))
+    doc = read(data, (0.0, 0.0, 1.0, 1.0))
+    assert (doc["hips"], doc["ridges"]) == (4, 1)
+    assert doc["lines"][0] == ["hip", 0.125, 0.0833, 0.25, 0.1667]
+
+
+def test_pdf_offset_cropbox_uses_display_frame() -> None:
+    """`/CropBox [100 50 700 450]` trên khổ 700 x 500: gốc hiển thị là góc trên-trái của CropBox, khổ 600 x 400."""
+    ops = pdf_ops(HIP_ROOF, lambda x, y: (x + 50 + 100, 450 - y - 50))
+    doc = read(make_pdf(1, size=(700.0, 500.0), crop=(100, 50, 700, 450), ops=ops), (0.0, 0.0, 1.0, 1.0))
+    assert (doc["hips"], doc["ridges"]) == (4, 1)
+    assert doc["lines"][0] == ["hip", 0.0833, 0.125, 0.1667, 0.25]
+
+
+def test_pdf_scan_and_degenerate_crop_have_a_status() -> None:
+    """Trang quét → `scan`; khung rộng 0 → `degenerate`: cả hai khác "đã đọc mà không thấy" (`ok`, 0 đường)."""
+    scan = make_pdf(1, size=SIZE, ops=scan_ops(SIZE) + pdf_ops(HIP_ROOF, upright(350, 50)))
+    vector = make_pdf(1, size=SIZE, ops=pdf_ops(HIP_ROOF, upright(350, 50)))
+    assert read(scan, (0.0, 0.0, 1.0, 1.0)) == {"status": "scan"}
+    assert read(vector, (0.5, 0.0, 0.0, 1.0)) == {"status": "degenerate"}
+
+
+def test_page_vectors_without_text_keeps_the_lines() -> None:
+    """`with_text=False` bỏ lớp chữ (rỗng) mà nét giữ nguyên như khi có chữ."""
+    data = make_pdf(1, size=SIZE, ops=pdf_ops(HIP_ROOF, upright(350, 50)) + b"BT /F1 12 Tf 20 20 Td (MAI) Tj ET\n")
+    full, lean = pdf_page_vectors(data, 0), pdf_page_vectors(data, 0, with_text=False)
+    assert "MAI" in full.text
+    assert lean.text == ""
+    assert np.array_equal(full.segments, lean.segments)

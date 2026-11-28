@@ -38,7 +38,8 @@ nhãn); nhà xoay lệch trục trang; chỉnh luật trên phần test.
 - `packages/domain/drawing_set/set_analysis.py`: `_guess` ghi `machine["viewCode"]` khi tên hình máy chọn có mã (3
   dòng). Không đổi loại, tầng, câu hỏi; `machine` là JSONB nội bộ, `set_read` không đưa khoá này lên dây.
 - `packages/vision/roofs/lines.py` (mới): `roof_lines(segments, box)` → `RoofLines` (hip, valley, ridge, `hint`) theo
-  luật ở docstring module; `pdf_roof_lines(data, trang, crop)` đọc `pdf_page_vectors` sẵn có, trang quét → `None`.
+  luật ở docstring module (khung suy biến → `None`); `view_roof_lines(vectors, crop)` ra `machine.roofLines` có
+  `status` (xem mục review bên dưới). `pdf_page_vectors` nhận thêm `with_text` (mặc định `True`, hành vi cũ).
   Không sửa `packages/vision/roofs/__init__.py`, `rects.py` (vùng NHA-12 có thể chạm).
 - `apps/api/drawing_sets/analysis.py`: `with_roof_lines` thêm `machine["roofLines"]` (`hint`, số hip/valley/ridge, ≤ 64
   đường bằng chứng theo tỉ lệ khung hình) cho hình máy xếp `roof` trên trang của tệp PDF, giữ một tệp gốc trong bộ nhớ
@@ -89,6 +90,30 @@ Kết quả chỉ được giữ làm tín hiệu nội bộ `machine.roofLines`
     `test_set_jobs.py`, cùng lỗi `FakeClock()`); `lint`, `unit` (gồm `test_lines.py` cả hai ca PDF thật,
     `test_view_code.py`), `ml`, `perf`, các shard tích hợp khác đạt; `contract`, `coverage` bị bỏ qua vì job trước hỏng.
     Sửa: chú thích `list[Seg]`, test dùng fixture `fake_clock`.
+  - lượt 2 (`a3a563f3`, run 46194249407): **đạt** mọi job.
+
+## Sửa theo review PR 135 (vòng 1, không có CRITICAL/HIGH)
+
+1. Cô lập lỗi: `_guarded` (thay `_roof_lines`) bắt thêm `RuntimeError`, `OSError`, `ctypes.ArgumentError`,
+   `ArithmeticError` (ngoài `VisionError`, `ValueError`, `PdfiumError`); không `Exception` trần, không `MemoryError`;
+   log giữ `exc_info`. Test PDF thật: tệp cụt (20 byte đầu) và trang DB khai vượt số trang thật → `error`, không giả
+   lập; thêm test từng loại lỗi qua `view_roof_lines`.
+2. Không mở lại PDF cho mỗi hình: `_RoofReader` giữ một tệp gốc và một trang vector (khoá `(file_id, page_index)`,
+   nhớ cả lỗi); đường này gọi `pdf_page_vectors(..., with_text=False)`. Test: hai hình mái cùng trang 0 + một hình
+   trang 1 → đúng hai lời gọi `[(0, False), (1, False)]`.
+3. Vắng khác rỗng: mọi hình mái có `roofLines.status`: `ok` (đã đọc, kể cả 0 đường), `scan`, `degenerate` (khung
+   suy biến — `roof_lines` trả `None`, không còn "0 hip"), `error`, `missing` (tệp gốc vắng hay quá trần), `notPdf`.
+4. Cắt bằng chứng ở 64 đường: lấy xen kẽ hip, valley, ridge (`itertools.zip_longest`) nên loại nào cũng còn.
+5. Test thêm: `/Rotate 90` và `/CropBox` lệch gốc (số hip + toạ độ tương đối của hip đầu), khung chạm mép phải
+   (x + rộng = 1,0), `ORIGINAL_MAX_BYTES` quá trần → `missing`, lỗi kho 503 ở `_original` lan ra (ghim), `with_text=False`
+   giữ nguyên nét; `view_code` từ chối `TL 1-1`, `TỈ LỆ: 1-1`, `NGÀY 11-11`, `DATE 11-11`, `A-B`, `A–B` (gạch dài),
+   `MẶT ĐỨNG TRỤC` không cặp. Luật mới của `view_code`: cặp đứng ngay sau từ tỉ lệ/ngày (`TL`, `TỈ LỆ`, `SCALE`,
+   `NGÀY`, `DATE`) không phải mã. Chạy lại phép đo mã hình sau sửa: dev và test **trùng từng dòng** kết quả cũ
+   (`nha-13-viewcode-r1.txt`).
+
+Cổng vòng này: Docker vẫn tắt, không khởi động lại → `verify --fast` **chưa chạy**; kiểm phụ trên máy: ruff format +
+check đạt, pytest Python 3.13 của máy `test_view_code` + `test_set_analysis` 60 đạt, `test_lines` 15 ca không PDF đạt
+(5 ca PDF và `test_set_jobs` chỉ chạy trên CI). CI: xem báo cáo của lượt dispatch sau commit này.
 
 ## Nợ và việc chưa làm
 

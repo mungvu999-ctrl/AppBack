@@ -10,8 +10,9 @@ Worker nhập module này qua `jobs.py`, nên chỉ nhập `packages.*` (không 
 """
 
 import asyncio
+import ctypes
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Final
 
@@ -29,7 +30,8 @@ from packages.ml_contracts.drawing_sets import PageReadingDoc, reading_from_json
 from packages.storage.keys import drawing_set_reading
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import VisionError
-from packages.vision.roofs.lines import pdf_roof_lines
+from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
+from packages.vision.roofs.lines import view_roof_lines
 
 _log: Final = logging.getLogger(__name__)
 
@@ -38,6 +40,17 @@ UNREAD_PAGE: Final = PageReading((1, 1), read=False)
 CROP_DIGITS: Final = 6
 ORIGINAL_MAX_BYTES: Final = 100 * 1024 * 1024
 """Trần byte đọc một tệp gốc (= `UPLOAD_MAX_BYTES` mặc định; N54 đã chặn tệp lớn hơn)."""
+_ROOF_ERRORS: Final = (
+    VisionError,
+    ValueError,
+    pdfium.PdfiumError,
+    RuntimeError,
+    OSError,
+    ctypes.ArgumentError,
+    ArithmeticError,
+)
+"""Lỗi trích nét mái được nuốt (ghi log, `status: error`): mã lỗi ảnh, PDFium/ctypes khi duyệt trang, numpy. Không có
+`MemoryError` và không `Exception` trần: lỗi lập trình phải nổi lên."""
 
 
 class _NoReadingError(Exception):
@@ -84,7 +97,7 @@ async def page_readings(
 
 
 async def _original(storage: ObjectStorage, key: str) -> bytes | None:
-    """Tệp gốc PDF để đọc nét mái; vắng hay quá trần → `None` (ghi log). Lỗi kho tạm thời lan ra."""
+    """Tệp gốc PDF để đọc nét mái; vắng hay quá trần → `None` (ghi log, `status: missing`). Lỗi kho tạm thời lan ra."""
     try:
         return await read_all_capped(
             storage, key, max_bytes=ORIGINAL_MAX_BYTES, too_large=_no_reading, on_missing=_no_reading
@@ -94,38 +107,68 @@ async def _original(storage: ObjectStorage, key: str) -> bytes | None:
         return None
 
 
-async def _roof_lines(data: bytes, page_index: int, guess: ViewGuess, file_id: str) -> dict[str, Any] | None:
-    """`pdf_roof_lines` ở luồng phụ (PDFium, R-23); trích hỏng → log kèm traceback rồi `None`, hình vẫn ghi."""
+async def _guarded[**P, T](
+    file_id: str, page_index: int, func: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T | None:
+    """`func` ở luồng phụ (PDFium/numpy, R-23); hỏng → log kèm traceback rồi `None`: nét mái là tín hiệu nội bộ, không
+    được làm hỏng publish. Bắt đúng các lỗi PDFium/ctypes/numpy có thể ném; `MemoryError` và lỗi lạ vẫn lan ra."""
     try:
-        return await asyncio.to_thread(pdf_roof_lines, data, page_index, guess.crop)
-    except (VisionError, ValueError, pdfium.PdfiumError) as exc:
-        extra = {"file_id": file_id, "page": page_index, "error": str(exc)}
+        return await asyncio.to_thread(func, *args, **kwargs)
+    except _ROOF_ERRORS as exc:
+        extra = {"file_id": file_id, "page": page_index, "error": repr(exc)}
         _log.warning("drawing_set_roof_lines_failed", extra=extra, exc_info=True)
         return None
+
+
+class _RoofReader:
+    """Đọc `roofLines` từng hình mái; giữ **một** tệp gốc (≤ `ORIGINAL_MAX_BYTES`) và **một** trang vector trong bộ
+    nhớ mỗi lúc. Đề xuất theo thứ tự trang, trang theo thứ tự tệp, nên mỗi tệp đọc một lần, mỗi trang mở PDFium một
+    lần dù có nhiều hình mái; lỗi cũng được nhớ (không mở lại trang hỏng)."""
+
+    def __init__(self, storage: ObjectStorage, pdf_keys: Mapping[str, str]) -> None:
+        """Bộ đọc rỗng cho các tệp PDF `pdf_keys` (mã tệp → khoá gốc)."""
+        self._storage, self._pdf_keys = storage, pdf_keys
+        self._file: tuple[str, bytes | None] = ("", None)
+        self._page: tuple[tuple[str, int], PdfPageVectors | None] = (("", -1), None)
+
+    async def _data(self, file_id: str) -> bytes | None:
+        """Tệp gốc của `file_id` (đọc lại chỉ khi đổi tệp)."""
+        if self._file[0] != file_id:
+            self._file = (file_id, await _original(self._storage, self._pdf_keys[file_id]))
+        return self._file[1]
+
+    async def _vectors(self, data: bytes, file_id: str, page_index: int) -> PdfPageVectors | None:
+        """Nét của trang (không trích chữ), mở PDFium lại chỉ khi đổi trang; hỏng → `None`."""
+        if self._page[0] != (file_id, page_index):
+            vectors = await _guarded(file_id, page_index, pdf_page_vectors, data, page_index, with_text=False)
+            self._page = ((file_id, page_index), vectors)
+        return self._page[1]
+
+    async def doc(self, file_id: str, page_index: int, crop: tuple[float, float, float, float]) -> dict[str, Any]:
+        """`machine.roofLines` của một hình: kết quả đọc (`ok`/`scan`/`degenerate`) hay lý do không đọc."""
+        if file_id not in self._pdf_keys:
+            return {"status": "notPdf"}
+        data = await self._data(file_id)
+        if data is None:
+            return {"status": "missing"}
+        vectors = await self._vectors(data, file_id, page_index)
+        found = None if vectors is None else await _guarded(file_id, page_index, view_roof_lines, vectors, crop)
+        return {"status": "error"} if found is None else found
 
 
 async def with_roof_lines(
     storage: ObjectStorage, guesses: Sequence[ViewGuess], pages: Sequence[tuple[str, int]], pdf_keys: Mapping[str, str]
 ) -> list[ViewGuess]:
-    """Thêm `machine.roofLines` (NHA-13) cho hình máy xếp `roof` nằm trên trang của tệp PDF (`pdf_keys`: mã tệp →
-    khoá gốc). Chỉ là tín hiệu nội bộ: chưa đo, chưa ai đọc (móc vào ráp mái: NO-672).
-
-    Đề xuất theo thứ tự trang, trang theo thứ tự tệp, nên chỉ giữ **một** tệp gốc (≤ `ORIGINAL_MAX_BYTES`) trong bộ
-    nhớ mỗi lúc. Đọc tuần tự trong việc nền, không phải N+1 của request (R-20).
+    """Thêm `machine.roofLines` (NHA-13) cho mọi hình máy xếp `roof`; `pdf_keys`: mã tệp PDF → khoá gốc. Chỉ là tín
+    hiệu nội bộ: chưa đo, chưa ai đọc (móc vào ráp mái: NO-672). Luôn có `status`; lỗi kho tạm thời khi đọc tệp gốc
+    lan ra (hàng đợi thử lại cả lượt publish). Đọc tuần tự trong việc nền, không phải N+1 của request (R-20).
     """
+    reader = _RoofReader(storage, pdf_keys)
     out = list(guesses)
-    loaded: tuple[str, bytes | None] = ("", None)
     for index, guess in enumerate(guesses):
-        file_id, page_index = pages[guess.page]
-        if guess.kind != "roof" or file_id not in pdf_keys:
-            continue
-        if loaded[0] != file_id:
-            loaded = (file_id, await _original(storage, pdf_keys[file_id]))
-        if loaded[1] is None:
-            continue
-        lines = await _roof_lines(loaded[1], page_index, guess, file_id)
-        if lines is not None:
-            out[index] = replace(guess, machine=guess.machine | {"roofLines": lines})
+        if guess.kind == "roof":
+            doc = await reader.doc(*pages[guess.page], guess.crop)
+            out[index] = replace(guess, machine=guess.machine | {"roofLines": doc})
     return out
 
 

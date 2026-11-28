@@ -176,10 +176,20 @@ def _display_transform(page: pdfium.PdfPage) -> tuple[Affine, float, float]:
     return upright, width, height
 
 
-def pdf_page_vectors(data: bytes, page_index: int) -> PdfPageVectors:
+def _page_text(page: pdfium.PdfPage) -> str:
+    """Lớp chữ của trang đang mở (gọi khi giữ `PDF_LOCK`)."""
+    textpage = page.get_textpage()
+    try:
+        return str(textpage.get_text_range())
+    finally:
+        textpage.close()
+
+
+def pdf_page_vectors(data: bytes, page_index: int, *, with_text: bool = True) -> PdfPageVectors:
     """Hình học vector của một trang (đoạn thẳng, diện tích ảnh nhúng, chữ); lỗi như `render_pdf_page`.
 
-    Không dựng ảnh. Đọc tối đa `_MAX_SEGMENTS` đoạn, lồng Form tối đa `_MAX_FORM_DEPTH` tầng.
+    Không dựng ảnh. Đọc tối đa `_MAX_SEGMENTS` đoạn, lồng Form tối đa `_MAX_FORM_DEPTH` tầng. `with_text=False` bỏ
+    trích lớp chữ (`text` rỗng) cho người gọi chỉ cần nét (nét mái NHA-13).
     """
     out: list[Row] = []
     with PDF_LOCK:
@@ -191,11 +201,7 @@ def pdf_page_vectors(data: bytes, page_index: int) -> PdfPageVectors:
                 image_area = _walk_objects(
                     page.raw, is_page=True, parent=display, depth=0, out=out, limit=_MAX_SEGMENTS
                 )
-                textpage = page.get_textpage()
-                try:
-                    text = str(textpage.get_text_range())
-                finally:
-                    textpage.close()
+                text = _page_text(page) if with_text else ""
         finally:
             pdf.close()
     segments = np.asarray(out, dtype=np.float64).reshape(-1, 5)

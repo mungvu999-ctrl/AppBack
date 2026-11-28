@@ -46,6 +46,13 @@ def test_view_code_reads_cut_and_axis_codes(title: str, code: str) -> None:
         "MẶT CẮT AB-AB",
         "MẶT CẮT A A",  # thiếu gạch nối
         "TRỤC 1",
+        "MẶT ĐỨNG TRỤC",  # có từ trục mà không có cặp
+        "TL 1-1",  # tỉ lệ, không phải mã cắt
+        "MẶT ĐỨNG TỈ LỆ: 1-1",
+        "MẶT ĐỨNG NGÀY 11-11",  # ngày ở cuối tên
+        "MẶT ĐỨNG DATE 11-11",
+        "A-B",
+        "MẶT CẮT A\N{EN DASH}B",  # gạch dài nhưng hai đầu khác nhau
     ],
 )
 def test_view_code_rejects_titles_without_a_code(title: str) -> None:

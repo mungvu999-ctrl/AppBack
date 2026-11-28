@@ -13,10 +13,14 @@ trên đường bao vuông góc:
    chú đi ra ngoài góc lồi trông y hệt valley nếu chỉ nhìn quanh góc.
 4. **Ridge** = đoạn thẳng trục mà cả hai đầu gặp đầu trong của hip/valley. ≥ 2 hip → gợi ý `hip`.
 
+`machine.roofLines` luôn có `status`: `ok` (đã đọc, kể cả 0 đường), `scan` (trang quét), `degenerate` (khung hình suy
+biến); tầng gọi thêm `error`, `missing`, `notPdf` — "không đọc được" không bao giờ trông như "đọc mà không thấy".
+
 shortcut: nhà xoay lệch trục trang (không có cạnh thẳng trục) và mái hai mái (nóc trùng nét lợp ngói, lưới trục) không
 cho tín hiệu nào; đổi khi có bộ PDF vector có nhãn dạng mái (NO-671).
 """
 
+import itertools
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -26,9 +30,9 @@ from typing import Any, Final, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from packages.vision.preprocess.pdf_vector import PLAN_MIN_IMAGE_RATIO, pdf_page_vectors
+from packages.vision.preprocess.pdf_vector import PLAN_MIN_IMAGE_RATIO, PdfPageVectors
 
-__all__ = ["MAX_EVIDENCE", "RoofLines", "pdf_roof_lines", "roof_lines"]
+__all__ = ["MAX_EVIDENCE", "RoofLines", "roof_lines", "view_roof_lines"]
 
 type Line = tuple[float, float, float, float]
 """Đoạn `(x0, y0, x1, y1)` theo point hiển thị; hip/valley ghi đầu ở góc trước."""
@@ -43,7 +47,8 @@ AXIS_TOL_DEG: Final = 2.0
 DIAGONAL_DEG: Final = (30.0, 60.0)
 """Hip/valley của mái đều dốc nằm đúng 45° trên mặt bằng; hai mặt khác dốc lệch khỏi 45°, 30°-60° phủ dốc gấp đôi."""
 MAX_EVIDENCE: Final = 64
-"""Trần số đường bằng chứng ghi vào `machine` (JSONB của hình): mái thật vài chục đường."""
+"""Trần số đường bằng chứng ghi vào `machine` (JSONB của hình): mái thật vài chục đường. Cắt theo vòng hip, valley,
+ridge xen nhau nên loại nào cũng còn đại diện."""
 _DIGITS: Final = 4
 
 
@@ -61,7 +66,8 @@ class RoofLines:
         return "hip" if len(self.hips) >= 2 else None
 
     def to_json(self, box: Box) -> dict[str, Any]:
-        """Dạng lưu `machine.roofLines`: số đường, gợi ý, ≤ `MAX_EVIDENCE` đường theo tỉ lệ khung hình (0..1)."""
+        """Dạng lưu `machine.roofLines` (`status: ok`): số đường, gợi ý, ≤ `MAX_EVIDENCE` đường theo tỉ lệ khung hình
+        (0..1), lấy xen kẽ hip, valley, ridge."""
         x0, y0, x1, y1 = box
         width, height = x1 - x0, y1 - y0
 
@@ -71,9 +77,10 @@ class RoofLines:
             return [round((v - o) / s, _DIGITS) for v, o, s in zip(line, origin, scale, strict=True)]
 
         named = [("hip", self.hips), ("valley", self.valleys), ("ridge", self.ridges)]
-        lines = [[kind, *rel(line)] for kind, group in named for line in group][:MAX_EVIDENCE]
+        groups = [[[kind, *rel(line)] for line in group] for kind, group in named]
+        lines = [row for rows in itertools.zip_longest(*groups) for row in rows if row is not None][:MAX_EVIDENCE]
         counts = {"hips": len(self.hips), "valleys": len(self.valleys), "ridges": len(self.ridges)}
-        return {"hint": self.hint, **counts, "lines": lines}
+        return {"status": "ok", "hint": self.hint, **counts, "lines": lines}
 
 
 class _Ends:
@@ -200,31 +207,30 @@ def _ridges(axis: Iterable[Line], inner: _Ends) -> list[Line]:
     return [line for line in axis if any(inner.at(line[:2])) and any(inner.at(line[2:]))]
 
 
-def roof_lines(segments: NDArray[np.float64], box: Box) -> RoofLines:
+def roof_lines(segments: NDArray[np.float64], box: Box) -> RoofLines | None:
     """Hip, valley, ridge trong khung `box` (point hiển thị) từ mảng `(n, 5)` của `PdfPageVectors.segments`.
 
-    Khung suy biến hay không có đoạn nào → không có đường nào; không ném lỗi.
+    Khung suy biến (cạnh ≤ 0) → `None`, không bao giờ là "0 đường"; không có đoạn nào → `RoofLines` rỗng.
     """
     size = min(box[2] - box[0], box[3] - box[1])
     if size <= 0:
-        return RoofLines((), (), ())
+        return None
     tol = SNAP * size
     axis, diagonals = _select(segments, box, size)
     hips, valleys = _classify(diagonals, axis, tol)
     return RoofLines(tuple(hips), tuple(valleys), tuple(_ridges(axis, _inner_ends(hips + valleys, tol))))
 
 
-def pdf_roof_lines(data: bytes, page_index: int, crop: tuple[float, float, float, float]) -> dict[str, Any] | None:
-    """`RoofLines.to_json` của hình `crop` (x, y, rộng, cao theo tỉ lệ trang) trên trang PDF `page_index`.
+def view_roof_lines(vectors: PdfPageVectors, crop: tuple[float, float, float, float]) -> dict[str, Any]:
+    """`machine.roofLines` của hình `crop` (x, y, rộng, cao theo tỉ lệ trang) trên trang đã đọc `vectors`.
 
-    Trang quét (ảnh nhúng phủ ≥ `PLAN_MIN_IMAGE_RATIO`) không có nét để đọc → `None`, khác với "đã đọc mà không
-    thấy". Đồng bộ, giữ `PDF_LOCK` qua `pdf_page_vectors` — người gọi async đưa ra luồng phụ. Lỗi như
-    `pdf_page_vectors`.
+    Trang quét (ảnh nhúng phủ ≥ `PLAN_MIN_IMAGE_RATIO`) không có nét để đọc → `{"status": "scan"}`; khung suy biến →
+    `{"status": "degenerate"}`. Thuần, không mở PDF: người gọi đọc `pdf_page_vectors` một lần cho mọi hình của trang.
     """
-    vectors = pdf_page_vectors(data, page_index)
     if vectors.image_ratio >= PLAN_MIN_IMAGE_RATIO:
-        return None
+        return {"status": "scan"}
     x, y, width, height = crop
     w_pt, h_pt = vectors.width_pt, vectors.height_pt
     box = (x * w_pt, y * h_pt, (x + width) * w_pt, (y + height) * h_pt)
-    return roof_lines(vectors.segments, box).to_json(box)
+    found = roof_lines(vectors.segments, box)
+    return {"status": "degenerate"} if found is None else found.to_json(box)

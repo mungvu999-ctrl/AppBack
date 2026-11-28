@@ -38,6 +38,7 @@ from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.storeys import StoreyLabel
 from packages.domain.drawing_set.title_block import TitleBlock, read_title_block
 from packages.domain.drawing_set.titles import Kind, pick_title
+from packages.domain.drawing_set.view_code import view_code
 
 NOT_PLAN_SURE: Final = 0.8
 """Độ tin từ mức này thì tin hình máy xếp khác mặt bằng (mặt cắt/mặt đứng/…) là đúng — ngưỡng K-14 khuyến nghị."""
@@ -218,6 +219,8 @@ def _guess(view: _View, page_size: tuple[int, int], block: dict[str, Any]) -> Vi
         "cues": list(result.cues),
         "questions": _questions(kind, confidence),
     }
+    if code := view_code(picked.text):
+        machine["viewCode"] = code  # nội bộ: chưa lên dây (NO-670)
     return ViewGuess(view.page, crop, kind, confidence, title_text=picked.text or None, machine=machine)
 
 

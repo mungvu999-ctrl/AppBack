@@ -72,14 +72,20 @@ def _read_pages(sent: Sent) -> list[tuple[str, int]]:
 
 
 async def _analyzing_set(
-    maker: Maker, storage: LocalDiskStorage, *, store: tuple[bool, bool] = (True, True), **overrides: object
+    maker: Maker,
+    storage: LocalDiskStorage,
+    *,
+    store: tuple[bool, bool] = (True, True),
+    pdf: bytes | None = None,
+    **overrides: object,
 ) -> tuple[str, str, list[str]]:
-    """Bộ `analyzing` với PDF 2 trang + PNG `complete`, gốc trong kho theo `store` (mỗi tệp một cờ).
+    """Bộ `analyzing` với PDF 2 trang (`pdf`, mặc định trang trắng) + PNG `complete`, gốc trong kho theo `store`
+    (mỗi tệp một cờ).
 
     Trả `(project_id, set_id, [file_id PDF, file_id PNG])`.
     """
     real_png = encode_png(RgbImage(np.full((8, 8, 3), 255, dtype=np.uint8)))
-    files = [("ho-so.pdf", pdf_bytes(PDF_PAGES), "pdf", PDF_PAGES), ("anh.png", real_png, "png", 1)]
+    files = [("ho-so.pdf", pdf or pdf_bytes(PDF_PAGES), "pdf", PDF_PAGES), ("anh.png", real_png, "png", 1)]
     ids: list[str] = []
     async with maker() as db:
         project = await make_project(db, owner=await make_user(db))
@@ -467,6 +473,86 @@ async def test_publish_bad_reading_falls_back(
     assert await publish(db_sessionmaker, local_storage, set_id, fake_clock) is True
     first = (await _state(db_sessionmaker, set_id))[3][0]
     assert (first.kind, first.machine["questions"], first.crop) == ("other", ["NO_TEXT"], FULL)
+
+
+# ---------------------------------------------------------------- nét mái PDF vector (NHA-13)
+ROOF_PAGE_PT: Final = (600.0, 400.0)
+HIP_ROOF_PT: Final = (  # mái bốn mái 200 x 100 pt, toạ độ PDF (gốc dưới-trái)
+    (200, 250, 400, 250),
+    (400, 250, 400, 150),
+    (400, 150, 200, 150),
+    (200, 150, 200, 250),
+    (200, 250, 250, 200),
+    (200, 150, 250, 200),
+    (400, 250, 350, 200),
+    (400, 150, 350, 200),
+    (250, 200, 350, 200),
+)
+
+
+def _roof_reading() -> bytes:
+    """Kết quả đọc một trang là một hình cả trang tên "MẶT BẰNG MÁI" (máy xếp `roof`)."""
+    texts = (_text("i=30%", 400, 500, 500, 530), _text("MẶT BẰNG MÁI", 300, 1020, 700, 1100))
+    box = ReadingBox(x0=0, y0=0, x1=PAGE_W, y1=PAGE_H, score=0.9)
+    return reading_to_json(PageReadingDoc(width_px=PAGE_W, height_px=PAGE_H, boxes=(box,), texts=texts, read=True))
+
+
+async def _roof_set(maker: Maker, storage: LocalDiskStorage, **options: Any) -> list[DrawingSetViewRow]:
+    """Bộ PDF vẽ mái bốn mái ở cả hai trang + PNG; mọi trang đọc ra hình mái; publish rồi trả các hình theo `ord`."""
+    ops = b"".join(b"%g %g m %g %g l S\n" % line for line in HIP_ROOF_PT)
+    pdf = make_pdf(PDF_PAGES, size=ROOF_PAGE_PT, ops=ops)
+    project_id, set_id, (pdf_id, png_id) = await _analyzing_set(maker, storage, pdf=pdf, **options)
+    for file_id, index in ((pdf_id, 0), (pdf_id, 1), (png_id, 0)):
+        await _store_reading(storage, project_id, set_id, file_id, index, _roof_reading())
+    assert await publish(maker, storage, set_id, FakeClock()) is True
+    return (await _state(maker, set_id))[3]
+
+
+async def test_publish_reads_roof_lines_of_vector_pdf_roof_views(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage
+) -> None:
+    """Hình mái trên trang PDF vector → `machine.roofLines` (4 hip, 1 nóc, gợi ý `hip`), cả hai trang của cùng tệp;
+    hình mái trên ảnh PNG không có nét để đọc → không có khoá. Loại và câu hỏi của hình không đổi."""
+    views = await _roof_set(db_sessionmaker, local_storage)
+    first, second, image = views
+    assert [v.kind for v in views] == ["roof", "roof", "roof"]
+    for view in (first, second):
+        lines = view.machine["roofLines"]
+        assert (lines["hint"], lines["hips"], lines["valleys"], lines["ridges"]) == ("hip", 4, 0, 1)
+    assert "roofLines" not in image.machine
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [VisionError("FILE_CORRUPT"), ValueError("rác"), pdfium.PdfiumError("pdfium"), None],
+    ids=["vision", "value", "pdfium", "scan"],
+)
+async def test_publish_roof_lines_failure_keeps_the_view(
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None,
+) -> None:
+    """Trích nét hỏng (lỗi có mã, sai giá trị, lỗi pdfium) hay trang quét (`None`) → hình mái vẫn ghi, không có
+    `roofLines`; bộ vẫn sang `review`."""
+
+    def broken(*_args: object) -> None:
+        """Thay `pdf_roof_lines`: ném `failure`, hay trả `None` như trang quét."""
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(analysis, "pdf_roof_lines", broken)
+    views = await _roof_set(db_sessionmaker, local_storage)
+    assert [v.kind for v in views] == ["roof", "roof", "roof"]
+    assert all("roofLines" not in v.machine for v in views)
+
+
+async def test_publish_roof_lines_skipped_when_original_missing(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage
+) -> None:
+    """Tệp gốc PDF đã biến khỏi kho lúc publish → hình mái ghi như cũ, không có `roofLines`."""
+    views = await _roof_set(db_sessionmaker, local_storage, store=(False, True))
+    assert all("roofLines" not in v.machine for v in views)
 
 
 def test_view_min_area_matches_crop_rule() -> None:

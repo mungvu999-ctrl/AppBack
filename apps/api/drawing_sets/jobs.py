@@ -15,7 +15,8 @@ Worker nhập module này (`discover_jobs`), nên chỉ nhập `packages.*` và 
 Máy chỉ đề xuất (loại, tên, tầng, câu hỏi); không hình nào có đích — người duyệt chọn ở N59 (K-32a §1).
 
 Thêm lịch `drawing_set.assemble` (NHA-07a): mỗi phút ráp mái AI cho tầng của bộ đã xác nhận; lõi ở `assembly.py`.
-Cùng lịch đó chồng các cặp tầng liền nhau và kiểm luật nhóm X (NHA-11a); lõi ở `stacking.py`.
+Cùng lịch đó chồng các cặp tầng liền nhau và kiểm luật nhóm X (NHA-11a); lõi ở `stacking.py`. Sau cùng dựng mái
+tầng thấp từ kết quả chồng tầng (NHA-12); lõi ở `lower_roofs.py`.
 """
 
 import asyncio
@@ -30,6 +31,7 @@ from apps.api.admin_ml_registry.registry import active_versions
 from apps.api.drawing_sets.analysis import publish_set
 from apps.api.drawing_sets.assembly import ASSEMBLE_EVERY, ASSEMBLE_TASK, assemble_sets
 from apps.api.drawing_sets.errors import ANALYSIS_FAILED
+from apps.api.drawing_sets.lower_roofs import roof_lower_floors
 from apps.api.drawing_sets.stacking import stack_sets
 from packages.core.clock import Clock, SystemClock
 from packages.db.engine import session_scope, worker_sessionmaker
@@ -262,10 +264,11 @@ async def publish_drawing_set(payload: DrawingSetPublishPayload) -> None:
 
 @periodic(ASSEMBLE_TASK, every=ASSEMBLE_EVERY)
 async def assemble_drawing_sets() -> None:
-    """Hàm lịch `drawing_set.assemble`: ráp mái rồi chồng tầng (NHA-11a); chỉ ghi log khi có tầng/cặp được xét.
+    """Hàm lịch `drawing_set.assemble`: ráp mái, chồng tầng (NHA-11a), rồi mái tầng thấp (NHA-12); chỉ ghi log khi có
+    tầng/cặp được xét.
 
     Chồng tầng chạy sau mái: lỗi của nó không chặn mái của chu kỳ này, và mái ghi xong trước nên `revision` nó lưu đã
-    tính cả lượt ghi mái.
+    tính cả lượt ghi mái. Mái tầng thấp chạy sau cùng vì đọc kết quả chồng tầng vừa lưu.
     """
     sessionmaker = worker_sessionmaker()
     done = await assemble_sets(sessionmaker, SystemClock())
@@ -274,3 +277,6 @@ async def assemble_drawing_sets() -> None:
     stacked = await stack_sets(sessionmaker)
     if stacked:
         _log.info("drawing_sets_stacked", extra={"pairs": dict(stacked)})
+    lowered = await roof_lower_floors(sessionmaker, SystemClock())
+    if lowered:
+        _log.info("drawing_sets_lower_roofs", extra={"floors": dict(lowered)})

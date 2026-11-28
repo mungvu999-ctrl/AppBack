@@ -7,7 +7,7 @@ import shapely
 
 from packages.domain.spatial.roof_build import RoofRect, RoofRects
 from packages.vision.roofs import rects as module
-from packages.vision.roofs.rects import XY, roof_outline, roof_rects
+from packages.vision.roofs.rects import XY, lower_excess_mm, lower_outline, roof_outline, roof_rects
 
 RECT: list[XY] = [(0, 0), (10000, 0), (10000, 6000), (0, 6000)]
 L_SHAPE: list[XY] = [(0, 0), (10000, 0), (10000, 4000), (4000, 4000), (4000, 9000), (0, 9000)]
@@ -252,3 +252,69 @@ def test_more_faces_than_one_roof_holds_is_too_complex(monkeypatch: pytest.Monke
     """Số chữ nhật vượt trần mặt mái của một `Roof` (32) → từ chối; hạ trần để kiểm bằng chữ L."""
     monkeypatch.setattr(module, "_MAX_RECTS", 1)
     assert roof_rects(L_SHAPE) == "complex"
+
+
+# ---------------------------------------------------------------- mái tầng thấp (NHA-12)
+def _box(x0: int, y0: int, x1: int, y1: int) -> list[XY]:
+    """Một phòng chữ nhật theo hai góc đối nhau (mm)."""
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def _bounds(outline: tuple[XY, ...] | str | None) -> tuple[float, ...]:
+    """Khung bao của đường bao mái tầng thấp (test chỉ gọi khi có đường bao)."""
+    assert isinstance(outline, tuple)
+    return tuple(shapely.Polygon(outline).bounds)
+
+
+def test_lower_outline_is_the_part_the_upper_floor_leaves_uncovered() -> None:
+    """Tầng dưới 8 x 9 m, tầng trên 8 x 6 m cùng gốc: mái tầng thấp phủ dải 3 m phía sau, nới nửa bề dày tường."""
+    outline = lower_outline([_box(0, 0, 8000, 9000)], 100, [_box(0, 0, 8000, 6000)], 100, (0, 0), 1500)
+    assert _bounds(outline) == pytest.approx((-100, 6100, 8100, 9100))
+
+
+def test_lower_outline_applies_the_stacking_shift() -> None:
+    """Quy ước "dưới = trên + dịch": tầng trên vẽ ở y 0..6000 dời (0, 3000) phủ y 3000..9000, hở dải phía trước."""
+    outline = lower_outline([_box(0, 0, 8000, 9000)], 100, [_box(0, 0, 8000, 6000)], 100, (0, 3000), 1500)
+    assert _bounds(outline) == pytest.approx((-100, -100, 8100, 2900))
+
+
+def test_lower_outline_takes_every_upper_room_as_cover() -> None:
+    """Ban công tầng trên nằm trên tầng dưới cũng là sàn che: không còn phần nào hở."""
+    upper = [_box(0, 0, 8000, 6000), _box(0, 6000, 8000, 9000)]
+    assert lower_outline([_box(0, 0, 8000, 9000)], 100, upper, 100, (0, 0), 1500) is None
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper"),
+    [
+        ([_box(0, 0, 8000, 7000)], [_box(0, 0, 8000, 6000)]),  # dải hở 1 m < 1,5 m (M-14)
+        ([_box(0, 0, 8000, 6000)], [_box(0, 0, 8000, 6000)]),  # chồng khít
+        ([_box(0, 0, 8000, 6000)], [_box(-1000, -1000, 9000, 8000)]),  # tầng trên nhô ra mọi phía
+    ],
+)
+def test_lower_outline_is_none_when_no_part_is_deep_enough(lower: list[XY], upper: list[XY]) -> None:
+    """Không phần hở nào rộng quá 1,5 m → không có mái tầng thấp."""
+    assert lower_outline(lower, 100, upper, 100, (0, 0), 1500) is None
+
+
+@pytest.mark.parametrize(
+    ("upper", "expected"),
+    [
+        ([_box(0, 3000, 8000, 7000)], "split"),  # hở trước và sau: hai mái
+        ([_box(3000, 3000, 9000, 9000)], "hole"),  # tầng trên nằm giữa, cách mép mọi phía 3 m
+        ([], "no_rooms"),
+    ],
+)
+def test_lower_outline_refuses_what_one_roof_cannot_cover(upper: list[XY], expected: str) -> None:
+    """Phần hở rời nhiều khối, có lỗ, hay tầng trên không có phòng → mã từ chối, không đoán."""
+    lower = [_box(0, 0, 8000, 10000)] if expected == "split" else [_box(0, 0, 12000, 12000)]
+    assert lower_outline(lower, 100, upper, 100, (0, 0), 1500) == expected
+    assert lower_outline([], 100, [_box(0, 0, 1, 1)], 100, (0, 0), 1500) == "no_rooms"
+
+
+def test_lower_excess_compares_bounding_boxes_without_a_shift() -> None:
+    """Gợi ý M-14 khi độ dời chưa tin: cạnh khung bao tầng dưới dài hơn tầng trên bao nhiêu (lấy trục chênh nhất)."""
+    assert lower_excess_mm([_box(0, 0, 8000, 9000)], [_box(500, 0, 8500, 6000)]) == 3000
+    assert lower_excess_mm([_box(0, 0, 8000, 6000)], [_box(0, 0, 9000, 7000)]) == -1000
+    assert lower_excess_mm([], [_box(0, 0, 8000, 6000)]) is None
+    assert lower_excess_mm([_box(0, 0, 8000, 6000)], []) is None

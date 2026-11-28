@@ -100,4 +100,6 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
 
 FE (AppFront PR 122): xem thân PR. Không có NO mới (≥ 683) — các khoảng còn lại nằm trong NO-680/681/682.
 
-Cổng vòng này: `run.sh verify --fast` chưa chạy (Docker tắt); `py -3 -m py_compile` các tệp đổi đạt; CI: xem báo cáo.
+Cổng vòng này: `run.sh verify --fast` chưa chạy (Docker tắt); `py -3 -m py_compile` các tệp đổi đạt. CI 46199574879
+(`3a984bf4`): hỏng `lint` (ruff format: thừa một dòng trống trong test — đã sửa) và `typecheck` chỉ vì bước 8 openapi
+(mypy đạt); các job khác: xem báo cáo cuối.

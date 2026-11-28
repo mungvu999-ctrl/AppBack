@@ -312,7 +312,6 @@ async def test_storage_failure_surfaces_as_the_first_error(
     assert response.headers["Retry-After"] == "3"
 
 
-
 GROUND, UPPER, TOP = "dsv_ground", "dsv_upper", "dsv_top"
 
 

@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Final
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +42,7 @@ from packages.domain.drawing_set.set_analysis import (
     assign_texts,
     is_ladder_section,
 )
+from packages.domain.drawing_set.stacking import FloorStack
 from packages.storage.port import ObjectStorage
 
 __all__ = [
@@ -61,6 +63,9 @@ _READ_CONCURRENCY: Final = 4
 """Số kết quả đọc lấy cùng lúc (như N52)."""
 _BUILDERS: Final = ThreadPoolExecutor(max_workers=2, thread_name_prefix="set-building")
 """Luồng giải riêng: quá hạn không dừng được luồng đang chạy, nên số luồng là trần CPU của route này."""
+
+_STACKING: Final = TypeAdapter(dict[str, FloorStack])
+"""Bộ đọc `building.stacking`: khoá là `levelRef` tầng trên."""
 
 type _Page = tuple[str, int]
 
@@ -191,10 +196,26 @@ async def propose(storage: ObjectStorage, project_id: str, set_id: str, inputs: 
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=RETRY_AFTER_S) from exc
 
 
+def stored_stacking(drawing_set: DrawingSetRow) -> dict[str, FloorStack] | None:
+    """Kết quả chồng tầng lưu ở `building.stacking` (lượt quét NHA-11a ghi; chỉ bộ `confirmed`); `None` khi chưa có.
+
+    Mục lưu không còn khớp `FloorStack` (mã mới đổi trường) → `None` kèm một dòng log, như `frozen_proposal`: đây là
+    kết quả dẫn xuất, lượt quét sau ghi lại; không được làm hỏng (500) cả màn duyệt.
+    """
+    raw = (drawing_set.building or {}).get("stacking")
+    if raw is None:
+        return None
+    try:
+        return _STACKING.validate_python(raw)
+    except ValidationError as exc:
+        _log.warning("set_stacking_unreadable", extra={"set_id": drawing_set.id, "errors": exc.error_count()})
+        return None
+
+
 async def read_building(
     db: AsyncSession, storage: ObjectStorage, *, project_id: str, set_id: str
-) -> tuple[BuildingProposal, Decisions | None] | None:
-    """Đề xuất ngôi nhà của một bộ kèm quyết định đã lưu; `None` khi bộ chưa qua phân tích.
+) -> tuple[BuildingProposal, Decisions | None, dict[str, FloorStack] | None] | None:
+    """Đề xuất ngôi nhà của một bộ kèm quyết định và kết quả chồng tầng đã lưu; `None` khi bộ chưa qua phân tích.
 
     Bộ đã xác nhận và có bản đóng băng (`building.confirmed`, N60 ghi) → trả đúng bản đó, không tính lại: mã mới
     triển khai sau lúc xác nhận không được làm đề xuất khác cái người dùng đã nhận. Bộ không có, đã xoá hay của dự án
@@ -204,11 +225,12 @@ async def read_building(
     if drawing_set.status not in _ANALYSED:
         await db.rollback()
         return None
+    stacking = stored_stacking(drawing_set)
     frozen = _frozen(drawing_set)
     if frozen is not None:
-        found = frozen, stored_decisions(drawing_set)
+        found = frozen, stored_decisions(drawing_set), stacking
         await db.rollback()
         return found
     inputs = await load_inputs(db, drawing_set)
     await db.rollback()
-    return await propose(storage, project_id, set_id, inputs), inputs.decisions
+    return await propose(storage, project_id, set_id, inputs), inputs.decisions, stacking

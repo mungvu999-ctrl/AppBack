@@ -20,6 +20,7 @@ from apps.api.drawing_sets.tests._set_helpers import (
 from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stage
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.domain.drawing_set import building, heights, rules
+from packages.domain.drawing_set.stacking import FloorStack
 from packages.ml_contracts.artifacts import BoxPx, TextPx
 from packages.ml_contracts.drawing_sets import PageReadingDoc, reading_to_json
 from packages.storage.keys import drawing_set_reading
@@ -309,3 +310,83 @@ async def test_storage_failure_surfaces_as_the_first_error(
     response = await api_client.get(_path(stage, seeded.drawing_set.id), headers=stage.headers)
     assert (response.status_code, response.json()["code"]) == (503, "DEPENDENCY_UNAVAILABLE")
     assert response.headers["Retry-After"] == "3"
+
+
+async def _stacked(db: AsyncSession, storage: LocalDiskStorage, stacking: Any) -> tuple[Stage, ReviewSet]:
+    """Bộ `_house` đã xác nhận, `building.stacking` lưu đúng `stacking` (như lượt quét chồng tầng NHA-11a ghi)."""
+    stage, seeded = await _house(db, storage)
+    seeded.drawing_set.status, seeded.drawing_set.building = "confirmed", {"stacking": stacking}
+    await db.commit()
+    return stage, seeded
+
+
+async def test_stacking_goes_on_the_wire_trusted_or_not(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NHA-11b: cặp tin được ra kèm độ dời; cặp X-06 (độ tin thấp, hay mục đánh dấu hỏng) ra `trusted: false`, không
+    `shiftMm`. `revisions`, `basis`, `conflict`, `supportBasis`, `error` và số liệu của vi phạm không ra dây."""
+    ground, upper, top = "dsv_ground", "dsv_upper", "dsv_top"
+    sure = FloorStack(
+        lower_ref=ground,
+        revisions=(3, 4),
+        shift_mm=(0, 350),
+        confidence=0.79,
+        basis="mask",
+        hits=(rules.RuleHit(code="X-01", level="warning", floor_refs=(ground, upper), values=(3128,)),),
+        unchecked=("X-03", "X-04", "X-05"),
+        support_basis="envelope",
+    )
+    failed = FloorStack(
+        lower_ref=upper,
+        revisions=(4, 1),
+        shift_mm=None,
+        confidence=0.0,
+        basis=None,
+        hits=(rules.RuleHit(code="X-06", level="warning", floor_refs=(upper, top), values=(0.0, 0)),),
+        unchecked=("X-01", "X-02", "X-03", "X-04", "X-05"),
+        error="ValueError",
+    )
+    stored = {ref: entry.model_dump(mode="json", by_alias=True) for ref, entry in ((upper, sure), (top, failed))}
+    stage, seeded = await _stacked(db_session, local_storage, stored)
+    assert (await _get(api_client, stage, seeded))["stacking"] == {
+        upper: {
+            "lowerRef": ground,
+            "shiftMm": {"x": 0, "y": 350},
+            "confidence": 0.79,
+            "trusted": True,
+            "hits": ["X-01"],
+            "unchecked": ["X-03", "X-04", "X-05"],
+        },
+        top: {
+            "lowerRef": upper,
+            "confidence": 0.0,
+            "trusted": False,
+            "hits": ["X-06"],
+            "unchecked": ["X-01", "X-02", "X-03", "X-04", "X-05"],
+        },
+    }
+
+
+@pytest.mark.parametrize("stacking", [{"dsv_upper": {"lowerRef": 1}}, ["dsv_upper"], "x"])
+async def test_unreadable_stacking_is_an_absent_key(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    caplog: pytest.LogCaptureFixture,
+    stacking: Any,
+) -> None:
+    """Mục chồng tầng đã lưu không còn khớp mô hình (mã mới đổi trường): bỏ cả khoá kèm một dòng log, màn duyệt vẫn
+    đọc được đề xuất — không 500 vì một kết quả dẫn xuất."""
+    stage, seeded = await _stacked(db_session, local_storage, stacking)
+    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
+        wire = await _get(api_client, stage, seeded)
+    assert "stacking" not in wire and "proposal" in wire
+    assert [record.message for record in caplog.records] == ["set_stacking_unreadable"]
+
+
+async def test_set_without_stacking_has_no_stacking_key(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """Bộ chưa được chồng tầng (chưa xác nhận, hay lượt quét chưa tới) → khoá `stacking` vắng (W2)."""
+    stage, seeded = await _house(db_session, local_storage)
+    assert "stacking" not in await _get(api_client, stage, seeded)

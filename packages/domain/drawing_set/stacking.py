@@ -55,6 +55,11 @@ class FloorStack(DomainModel):
     support_basis: SupportBasis | None = None
     error: str | None = None
 
+    @property
+    def trusted(self) -> bool:
+        """Độ dời dùng được làm căn ban đầu của tầng trên: có trả lời và không vi phạm X-06 (thiết kế §3, X-06)."""
+        return self.shift_mm is not None and not any(hit.code == "X-06" for hit in self.hits)
+
 
 class PairCheck(NamedTuple):
     """Kết quả luật nhóm X của một cặp: vi phạm, mã chưa kiểm được, loại tường X-02 đã xét (`None` khi không đo)."""

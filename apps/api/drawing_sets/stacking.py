@@ -251,7 +251,7 @@ async def _store(db: AsyncSession, pair: _Pair, entry: FloorStack) -> str:
         return "SKIPPED"
     if entry.error is not None:
         return "FAILED"
-    return "UNTRUSTED" if any(hit.code == "X-06" for hit in entry.hits) else "TRUSTED"
+    return "TRUSTED" if entry.trusted else "UNTRUSTED"
 
 
 async def _compute(sessionmaker: async_sessionmaker[AsyncSession], pair: _Pair) -> FloorStack:

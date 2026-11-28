@@ -113,7 +113,8 @@ Kết quả chỉ được giữ làm tín hiệu nội bộ `machine.roofLines`
 
 Cổng vòng này: Docker vẫn tắt, không khởi động lại → `verify --fast` **chưa chạy**; kiểm phụ trên máy: ruff format +
 check đạt, pytest Python 3.13 của máy `test_view_code` + `test_set_analysis` 60 đạt, `test_lines` 15 ca không PDF đạt
-(5 ca PDF và `test_set_jobs` chỉ chạy trên CI). CI: xem báo cáo của lượt dispatch sau commit này.
+(5 ca PDF và `test_set_jobs` chỉ chạy trên CI). CI: lượt 3 (`8bd49b54`, run 46195053284) `typecheck` hỏng (6 lỗi mypy chỉ ở test: `RoofLines | None` chưa thu hẹp,
+`empty` thiếu chú thích, `analysis.pdf_page_vectors` không xuất tường minh); sửa ở commit sau, CI chạy lại.
 
 ## Nợ và việc chưa làm
 

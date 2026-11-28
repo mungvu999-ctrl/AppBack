@@ -44,7 +44,7 @@ from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.clock import FakeClock
 from packages.testing.fixtures.messaging import queued_payloads
 from packages.vision.preprocess import RgbImage, VisionError, encode_png, load_raster
-from packages.vision.preprocess.pdf_vector import PdfPageVectors
+from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
 from packages.vision.preprocess.tests.synthetic import make_pdf, png_declaring, scan_ops
 
 Maker = async_sessionmaker[AsyncSession]
@@ -553,7 +553,7 @@ async def test_publish_opens_each_pdf_page_once(
 ) -> None:
     """Hai hình mái trên cùng trang 0 → PDFium đọc nét trang đó **một** lần (không trích chữ), trang 1 một lần."""
     calls: list[tuple[int, bool]] = []
-    real = analysis.pdf_page_vectors
+    real = pdf_page_vectors
 
     def counted(data: bytes, page_index: int, *, with_text: bool = True) -> PdfPageVectors:
         """Ghi lại lời gọi rồi đọc thật."""

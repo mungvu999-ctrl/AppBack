@@ -52,6 +52,13 @@ def segs(lines: list[Seg], width: float = 0.5) -> NDArray[np.float64]:
     return np.array([(*line, width) for line in lines], dtype=np.float64).reshape(-1, 5)
 
 
+def read_box(segments: NDArray[np.float64], box: tuple[float, float, float, float]) -> RoofLines:
+    """`roof_lines` trên khung không suy biến (luôn có kết quả)."""
+    found = roof_lines(segments, box)
+    assert found is not None
+    return found
+
+
 def counts(found: RoofLines | None) -> tuple[int, int, int]:
     """`(số hip, số valley, số ridge)` của một kết quả có thật (khung không suy biến)."""
     assert found is not None
@@ -60,14 +67,14 @@ def counts(found: RoofLines | None) -> tuple[int, int, int]:
 
 def test_hip_roof_on_rectangle() -> None:
     """Bốn đường chéo từ bốn góc lồi vào hai đầu nóc → 4 hip, 1 ridge, gợi ý `hip`."""
-    found = roof_lines(segs(HIP_ROOF), BOX)
+    found = read_box(segs(HIP_ROOF), BOX)
     assert counts(found) == (4, 0, 1)
     assert found.hint == "hip"
 
 
 def test_l_shaped_hip_roof_has_a_valley() -> None:
     """Chữ L: góc lõm cho khe mái (valley), năm góc lồi cho hip, hai nóc nối các đầu trong."""
-    found = roof_lines(segs(L_HIP_ROOF), BOX)
+    found = read_box(segs(L_HIP_ROOF), BOX)
     assert counts(found) == (5, 1, 2)
     assert found.valleys == ((100.0, 100.0, 50.0, 50.0),)
     assert found.hint == "hip"
@@ -88,7 +95,7 @@ def test_corner_snap_tolerance(start: tuple[float, float], hips: int) -> None:
 
 def test_gable_roof_gives_no_hint() -> None:
     """Mái hai mái: nóc chạy suốt từ mép tới mép, không đường chéo → không đọc được gì (không đoán gable)."""
-    found = roof_lines(segs([*RECT_EDGES, (0, 50, 200, 50)]), BOX)
+    found = read_box(segs([*RECT_EDGES, (0, 50, 200, 50)]), BOX)
     assert counts(found) == (0, 0, 0)
     assert found.hint is None
 
@@ -173,7 +180,7 @@ def test_to_json_is_view_relative_and_interleaves_when_capped(monkeypatch: pytes
     assert len(doc["lines"]) == 5
     monkeypatch.setattr(module, "MAX_EVIDENCE", 2)
     assert [row[0] for row in found.to_json(box)["lines"]] == ["hip", "ridge"]
-    empty = {"status": "ok", "hint": None, "hips": 0, "valleys": 0, "ridges": 0, "lines": []}
+    empty: dict[str, Any] = {"status": "ok", "hint": None, "hips": 0, "valleys": 0, "ridges": 0, "lines": []}
     assert RoofLines((), (), ()).to_json(box) == empty
 
 

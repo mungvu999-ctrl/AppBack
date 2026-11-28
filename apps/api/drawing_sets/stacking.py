@@ -45,8 +45,8 @@ from packages.vision.stacking.floors import stack_floors
 
 _log: Final = logging.getLogger(__name__)
 
-STACK_BATCH: Final = 20
-"""Số cặp tối đa mỗi lượt: mỗi cặp cỡ giây CPU, lượt quét không được dài hơn chu kỳ 60 giây nhiều."""
+STACK_BATCH: Final = 10
+"""Số cặp tối đa mỗi lượt: mỗi cặp 2-4 giây CPU (đo trên DS-466), lượt quét phải gọn trong chu kỳ 60 giây."""
 ROW_CAP: Final = 5000
 """Số hình tầng tối đa đọc mỗi lượt (R-21); bộ cuối bị cắt ngang thì để lượt sau."""
 _EMPTY: Final = SpatialLayer(walls=(), openings=(), rooms=(), furniture=())

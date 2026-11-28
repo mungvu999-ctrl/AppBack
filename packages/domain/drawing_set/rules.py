@@ -6,6 +6,9 @@ viết câu tiếng Việt theo mã. Mức `error` chặn xác nhận; `warning`
 
 Nhóm M (mái, NHA-05b) gồm các luật kiểm lúc đề xuất, cộng M-04 kiểm lúc ráp (NHA-07a, cần kích thước mái đã dựng).
 Các luật M lúc ráp còn lại không có hàm ở đây: M-08 nằm trong `roof_rects`, M-11/M-16 trong `assembly.settle`.
+
+Nhóm X (chồng tầng, NHA-11a) kiểm lúc ráp trên số đo của `stacking.check_pair`. X-04, X-05 chưa có hàm: chưa kiểm được
+(`stacking.UNCHECKABLE`).
 """
 
 import itertools
@@ -65,8 +68,15 @@ RULES: Final[Mapping[str, Rule]] = {
         Rule("M-17", "error"),
         Rule("M-18", "warning"),
         Rule("M-19", "warning"),
+        Rule("X-01", "warning", 1500),  # mm: ban công/console nhô ra tới mức này không phải lệch chồng tầng
+        Rule("X-02", "warning", 150),  # mm: tường dưới cách đường tâm tường trên không quá mức này là gối đỡ
+        Rule("X-03", "warning"),
+        Rule("X-06", "warning"),
     )
 }
+X02_MIN_PERCENT: Final = 70  # % chiều dài tường chịu lực tầng trên phải có gối đỡ
+X03_MIN_IOU: Final = 0.5
+X06_MIN_CONFIDENCE: Final = 0.7
 
 
 def _hit(
@@ -202,3 +212,27 @@ def m18_roof_plan(roof_views: Sequence[str], form_source: str | None) -> RuleHit
 def m19_ambiguous(ref: str, text: str | None) -> RuleHit | None:
     """M-19: độ dốc ghi dạng `a:b` nhập nhằng phải được người duyệt chọn cách đọc. `text`: chữ gốc, rỗng = ghi rõ."""
     return None if text is None else _hit("M-19", (ref,), (text,))
+
+
+def x01_overhang(refs: Sequence[str], depth_mm: int) -> RuleHit | None:
+    """X-01: tầng trên nằm trong đường bao tầng dưới, trừ phần nhô ≤ 1 500 mm. `refs`: tầng dưới, tầng trên."""
+    tolerance = RULES["X-01"].tolerance or 0
+    return None if depth_mm <= tolerance else _hit("X-01", refs, (depth_mm,))
+
+
+def x02_support(refs: Sequence[str], percent: int, basis: str) -> RuleHit | None:
+    """X-02: ≥ 70 % chiều dài tường chịu lực tầng trên có tường dưới. `basis`: loại tường tầng trên đã xét."""
+    return None if percent >= X02_MIN_PERCENT else _hit("X-02", refs, (percent, basis))
+
+
+def x03_stairs(refs: Sequence[str], iou: float) -> RuleHit | None:
+    """X-03: ô thang hai tầng liền kề trùng nhau (IoU ≥ 0,5) sau khi áp độ dời."""
+    return None if iou >= X03_MIN_IOU else _hit("X-03", refs, (iou,))
+
+
+def x06_shift(refs: Sequence[str], confidence: float, conflicts: int) -> RuleHit | None:
+    """X-06: độ dời chồng tầng đủ tin — độ tin ≥ 0,7 và không đầu mối độc lập nào xung đột (`StackResult.conflict`).
+
+    Vi phạm thì người dùng tự căn tầng, và không được sinh mái tầng thấp từ độ dời này (NHA-12).
+    """
+    return None if confidence >= X06_MIN_CONFIDENCE and conflicts == 0 else _hit("X-06", refs, (confidence, conflicts))

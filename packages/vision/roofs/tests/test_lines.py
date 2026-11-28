@@ -97,27 +97,33 @@ def test_flat_roof_hatch_is_not_a_hip() -> None:
 
 def test_opening_cross_is_not_a_hip() -> None:
     """Ô trống đánh dấu chéo chữ X (hai đường chéo góc tới góc): cả hai đầu là góc nên không phải hip."""
-    square = [(60, 20, 140, 20), (140, 20, 140, 100), (140, 100, 60, 100), (60, 100, 60, 20)]
-    cross = [(60, 20, 140, 100), (140, 20, 60, 100)]
+    square: list[Seg] = [(60, 20, 140, 20), (140, 20, 140, 100), (140, 100, 60, 100), (60, 100, 60, 20)]
+    cross: list[Seg] = [(60, 20, 140, 100), (140, 20, 60, 100)]
     assert counts(roof_lines(segs(square + cross), BOX)) == (0, 0, 0)
 
 
 def test_short_dimension_ticks_are_ignored() -> None:
     """Dấu gạch 45° ở đầu đường kích thước ngắn hơn trần độ dài: không thành hip dù nằm ngay góc nét."""
-    dims = [(0, 150, 200, 150), (0, 150, 0, 140), (200, 150, 200, 140), (0, 150, 3, 147), (200, 150, 197, 147)]
+    dims: list[Seg] = [
+        (0, 150, 200, 150),
+        (0, 150, 0, 140),
+        (200, 150, 200, 140),
+        (0, 150, 3, 147),
+        (200, 150, 197, 147),
+    ]
     assert counts(roof_lines(segs(RECT_EDGES + dims), BOX)) == (0, 0, 0)
 
 
 def test_diagonal_leaving_the_corner_outward_is_not_a_valley() -> None:
     """Đường chéo đi ra ngoài góc lồi (đường dẫn ghi chú) giống hệt khe mái ở góc lõm khi chỉ nhìn quanh góc: khe
     mái phải gặp đầu trong của một hip, đường dẫn thì không."""
-    leader = [(0, 0, -15, -15), (-15, -15, -15, 10)]
+    leader: list[Seg] = [(0, 0, -15, -15), (-15, -15, -15, 10)]
     assert counts(roof_lines(segs(RECT_EDGES + leader), BOX)) == (0, 0, 0)
 
 
 def test_cross_junction_corner_is_ambiguous() -> None:
     """Hai cạnh chạy tiếp qua góc (ngã tư): góc vừa lồi vừa lõm theo luật nên bỏ, không đoán."""
-    through = [(0, 0, -15, 0), (0, 0, 0, -15)]
+    through: list[Seg] = [(0, 0, -15, 0), (0, 0, 0, -15)]
     assert counts(roof_lines(segs(HIP_ROOF + through), BOX)) == (3, 0, 1)
 
 

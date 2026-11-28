@@ -497,23 +497,25 @@ def _roof_reading() -> bytes:
     return reading_to_json(PageReadingDoc(width_px=PAGE_W, height_px=PAGE_H, boxes=(box,), texts=texts, read=True))
 
 
-async def _roof_set(maker: Maker, storage: LocalDiskStorage, **options: Any) -> list[DrawingSetViewRow]:
+async def _roof_set(
+    maker: Maker, storage: LocalDiskStorage, clock: FakeClock, **options: Any
+) -> list[DrawingSetViewRow]:
     """Bộ PDF vẽ mái bốn mái ở cả hai trang + PNG; mọi trang đọc ra hình mái; publish rồi trả các hình theo `ord`."""
     ops = b"".join(b"%g %g m %g %g l S\n" % line for line in HIP_ROOF_PT)
     pdf = make_pdf(PDF_PAGES, size=ROOF_PAGE_PT, ops=ops)
     project_id, set_id, (pdf_id, png_id) = await _analyzing_set(maker, storage, pdf=pdf, **options)
     for file_id, index in ((pdf_id, 0), (pdf_id, 1), (png_id, 0)):
         await _store_reading(storage, project_id, set_id, file_id, index, _roof_reading())
-    assert await publish(maker, storage, set_id, FakeClock()) is True
+    assert await publish(maker, storage, set_id, clock) is True
     return (await _state(maker, set_id))[3]
 
 
 async def test_publish_reads_roof_lines_of_vector_pdf_roof_views(
-    db_sessionmaker: Maker, local_storage: LocalDiskStorage
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
     """Hình mái trên trang PDF vector → `machine.roofLines` (4 hip, 1 nóc, gợi ý `hip`), cả hai trang của cùng tệp;
     hình mái trên ảnh PNG không có nét để đọc → không có khoá. Loại và câu hỏi của hình không đổi."""
-    views = await _roof_set(db_sessionmaker, local_storage)
+    views = await _roof_set(db_sessionmaker, local_storage, fake_clock)
     first, second, image = views
     assert [v.kind for v in views] == ["roof", "roof", "roof"]
     for view in (first, second):
@@ -530,6 +532,7 @@ async def test_publish_reads_roof_lines_of_vector_pdf_roof_views(
 async def test_publish_roof_lines_failure_keeps_the_view(
     db_sessionmaker: Maker,
     local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
     monkeypatch: pytest.MonkeyPatch,
     failure: Exception | None,
 ) -> None:
@@ -542,16 +545,16 @@ async def test_publish_roof_lines_failure_keeps_the_view(
             raise failure
 
     monkeypatch.setattr(analysis, "pdf_roof_lines", broken)
-    views = await _roof_set(db_sessionmaker, local_storage)
+    views = await _roof_set(db_sessionmaker, local_storage, fake_clock)
     assert [v.kind for v in views] == ["roof", "roof", "roof"]
     assert all("roofLines" not in v.machine for v in views)
 
 
 async def test_publish_roof_lines_skipped_when_original_missing(
-    db_sessionmaker: Maker, local_storage: LocalDiskStorage
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
     """Tệp gốc PDF đã biến khỏi kho lúc publish → hình mái ghi như cũ, không có `roofLines`."""
-    views = await _roof_set(db_sessionmaker, local_storage, store=(False, True))
+    views = await _roof_set(db_sessionmaker, local_storage, fake_clock, store=(False, True))
     assert all("roofLines" not in v.machine for v in views)
 
 

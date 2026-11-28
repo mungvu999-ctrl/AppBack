@@ -83,6 +83,12 @@ Kết quả chỉ được giữ làm tín hiệu nội bộ `machine.roofLines`
   đổi: đạt. Pytest bằng Python 3.13 của máy, không conftest: `test_view_code.py` + `test_set_analysis.py` 53 đạt;
   `test_lines.py` 15/17 đạt với module PDF giả lập (máy không có shapely/pypdfium2) — hai ca PDF thật, `test_set_jobs.py`
   (Postgres) và mypy chỉ chạy được trên CI.
+- CI chạy bằng `workflow_dispatch` (workflow `CI` chỉ tự chạy cho PR vào `main`, PR này xếp chồng trên PR 133):
+  - lượt 1 (`ac608347`, run 46193736464): `typecheck` hỏng (5 lỗi mypy: danh sách bộ số nguyên trong `test_lines.py`,
+    `FakeClock()` thiếu đối số trong `test_set_jobs.py`), `integration-shards (3)` hỏng (6 test mới của
+    `test_set_jobs.py`, cùng lỗi `FakeClock()`); `lint`, `unit` (gồm `test_lines.py` cả hai ca PDF thật,
+    `test_view_code.py`), `ml`, `perf`, các shard tích hợp khác đạt; `contract`, `coverage` bị bỏ qua vì job trước hỏng.
+    Sửa: chú thích `list[Seg]`, test dùng fixture `fake_clock`.
 
 ## Nợ và việc chưa làm
 

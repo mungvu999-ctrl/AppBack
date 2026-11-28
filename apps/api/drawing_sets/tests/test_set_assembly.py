@@ -630,6 +630,7 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
         (SpatialLayer(walls=(), openings=(), rooms=(_room(LEVEL, RECT),), furniture=()), _Plan(), "NO_WALLS"),
         (_layer(LEVEL), _Plan(), "NO_WALLS"),
         (_layer(LEVEL, _room(LEVEL, RECT, usage="loggia")), _Plan(), "NO_WALLS"),
+        (_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="flat"), "ROOF_SHAPE_COMPLEX"),
         (_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="shed"), "ROOF_SHAPE_COMPLEX"),
         (
             _layer(LEVEL, _room(LEVEL, RECT), _room(LEVEL, ((20000, 0), (24000, 0), (24000, 4000)), suffix="2")),
@@ -645,6 +646,7 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
         "khong-tuong",
         "khong-phong",
         "chi-loggia",
+        "mai-bang-chu-L",
         "mot-doc-chu-L",
         "phong-roi",
         "tam-giac",
@@ -656,13 +658,6 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
 def test_build_roof_refuses_floors_it_cannot_roof(layer: SpatialLayer, plan: _Plan, expected: str) -> None:
     """M-01/M-15: không tường, không phòng có mái che → `NO_WALLS`; hình hay thông số không dựng nổi → vẽ tay."""
     assert _built(layer, plan) == (expected, ())
-
-
-def test_build_roof_puts_a_flat_roof_on_an_l_shaped_floor() -> None:
-    """NO-624 (thiết kế §2.C Câu 2): mái bằng chữ L là mỗi chữ nhật một tấm `flat`; một dốc chữ L vẫn vẽ tay."""
-    roof, _ = _built(_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="flat"))
-    assert isinstance(roof, Roof)
-    assert [node["roofType"] for node in roof.nodes[1:]] == ["flat", "flat"]
 
 
 def test_build_roof_uses_the_envelope_wall_thickness_and_a_flat_roof_has_no_overhang() -> None:

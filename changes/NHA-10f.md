@@ -1,66 +1,63 @@
-# NHA-10f — mái bằng trên đường bao nhiều chữ nhật (NO-624)
+# NHA-10f — thử mái bằng trên đường bao nhiều chữ nhật (NO-624): rút lại
 
-Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.C Câu 2, dòng "Mái bằng chữ L/T/U" (nhận có điều kiện). Nhánh tách từ `main`
-(`4b65f15f`). Lát do một sub-agent review chọn theo luật của chủ dự án (2026-11-27), sau kết quả NHA-10e: 2/8 tầng mang
-mái của bộ hồ sơ thật bị từ chối chỉ vì mái bằng nằm trên đường bao chữ L.
+Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.C Câu 2, dòng "Mái bằng chữ L/T/U" (nhận có điều kiện). Lát do một sub-agent
+review chọn sau kết quả NHA-10e (2/8 tầng mang mái của bộ hồ sơ thật bị từ chối vì mái bằng nằm trên đường bao chữ L).
+**Kết quả: điều kiện của thiết kế chưa đạt, mã không đổi.** Lát này chỉ còn tài liệu.
 
-## Thay đổi
+## Đã thử gì
 
-- `packages/domain/spatial/roof_build.py`: `roof_nodes` chỉ còn từ chối **mái một dốc** trên nhiều chữ nhật. Mái bằng
-  nhiều chữ nhật là mỗi chữ nhật một `roof-segment` `flat` cùng cao độ; không có nhánh riêng nào cho nó.
-- `apps/api/drawing_sets/assembly.py`: `_SINGLE_FACE` còn `{"shed"}`, nên `build_roof` dựng mái bằng chữ L/T/U và vẫn
-  trả `ROOF_SHAPE_COMPLEX` cho mái một dốc nhiều chữ nhật (thiết kế để "Sau").
-- `packages/vision/roofs/tests/data/roof_golden.json`: thêm ca `l_flat` (2 tấm) và `u_flat` (3 tấm); AppFront chép
-  nguyên văn tệp này.
-- `docs/thiet-ke-bo-ho-so.md` dòng 190: ghi điều kiện đã đạt.
-- Không đổi hợp đồng, migration hay dữ liệu đã lưu. Mái đã ráp không bị dựng lại; tầng từng bị từ chối chỉ có mái khi
-  có lượt chạy hay lượt ghi mới làm tác vụ ráp xét lại.
+Commit `f6c4b738` (đã rút ở commit kế trên cùng nhánh) cho `roof_nodes` phát mỗi chữ nhật một `roof-segment` `flat` và
+bỏ `flat` khỏi `_SINGLE_FACE` của `apps/api/drawing_sets/assembly.py`. Test viết trước, cổng nhanh đạt, một lượt
+code-reviewer không có CRITICAL/HIGH.
 
-## Điều kiện của thiết kế: dựng hình thật
+## Vì sao rút
 
-Thiết kế chỉ cho nhận mái bằng chữ L/T/U khi có fixture dựng hình thật chạy đúng, vì lượt thử ở NHA-02 (dựng từng tấm
-riêng) cho hai mặt trùng khít ở vùng chồng. Lần này dựng qua trang 3D thật của AppFront (`e2e/nha10/house-roof.spec.ts`,
-ca `l_flat` và `u_flat`, nhánh `test/nha-10f-flat-l-roof`): bộ dựng mái của Pascal cộng CSG các tấm; ảnh nhìn từ trên
-của cả hai ca là **một tấm liền**, không có vệt hay đường nối ở vùng chồng, trang không ném lỗi. Bài kiểm golden của
-AppFront (`roofGolden.test.ts`) cho hai ca mới đọc ngược y nguyên (0 lệnh).
+Bộ dựng mái của Pascal cộng các tấm bằng CSG (`three-bvh-csg`, `updateMergedRoofGeometry` trong
+`vendor/pascal/packages/viewer/src/systems/roof/roof-system.tsx` của AppFront). Các tấm `flat` cùng cao độ có mặt trên
+và mặt dưới đồng phẳng, và phép cộng trên chúng không ổn định:
 
-## Trên BE thật (stack `nha10`, ML thật trên GPU)
+- Hai ca mẫu (`l_flat` 2 tấm, `u_flat` 3 tấm) dựng thành một tấm liền, sạch, trong khoảng 30 giây. Tôi đã coi đây là
+  bằng chứng đạt điều kiện; kết luận đó sai.
+- Mái thật của bộ DS-267, tầng `L-02ECB5E40CD24E97B9D9` (3 tấm: 18,127×3,809 · 8,124×2,808 · 11,292×1,619 m, bề dày
+  tường 0,1 m) làm trang 3D **treo**: luồng chính kẹt trong mã không ngắt được (`page.evaluate` và `Profiler.stop` của
+  CDP không trả lời) quá 180 giây, ở cả "Tường: cắt" lẫn "Tường: đầy đủ". Tái hiện được không cần BE, bằng máy chủ giả
+  của `e2e/nha10` nạp đúng các node đó.
+- Thử theo tập con của ba tấm ấy: mỗi cặp đều dựng được (cặp 0+2 khoá trang khoảng 40 giây); cả ba tấm theo thứ tự
+  2, 1, 0 dựng được sau khoảng 60 giây; theo thứ tự BE phát (0, 1, 2) thì treo. Thời gian phụ thuộc thứ tự cộng, không
+  phải dữ liệu hỏng.
+- Đối chứng trên stack thật: dự án không có mái (DS-466) mở trang 3D bình thường; hai dự án DS-267 có mái bằng nhiều
+  tấm thì treo.
 
-Hai tệp mã của lát này được chép vào container `api`, `worker`, `beat` của stack rồi chạy lại bộ DS-267 ba lượt bằng
-`e2e/fullstack/houseset.fullstack.ts`:
+Không có cách sắp thứ tự hay dời tấm nào ở phía BE đáng tin cho mọi hình, nên mái bằng nhiều chữ nhật giữ nguyên là
+`ROOF_SHAPE_COMPLEX` ("hình phức tạp, hãy vẽ tay"), đúng nhánh dự phòng của thiết kế.
 
-- Cả ba lượt: hai tầng mang mái của DS-267 đều `BUILT` (trước lát này: `ROOF_SHAPE_COMPLEX`). Trang 3D nhận 2 mái,
-  5 `roof-segment`.
-- Lượt ba đi hết phần duyệt: mái `source: ai, reviewed: false` → chọn mái → "Duyệt mái" → "Bạn đã duyệt" → lượt tự lưu
-  `PUT …/spatial/layer` 200 → mở lại, N15 trả đúng mái đó với `source: human, reviewed: true`. Đây là lần đầu nửa 3D
-  của NO-619 chạy trên BE thật.
-- Bước cuối của bài kiểm (chọn lại mái sau khi mở lại) không qua: trang 3D treo ở lần mở thứ hai (NO-630).
-- Hai lượt đầu lộ hai lỗi của chính bài kiểm, đã sửa trong nhánh AppFront: `page.waitForFunction` bị CSP của nginx
-  chặn, và mức chờ 60 giây quá ngắn cho lần mở đầu của nhà năm tầng.
+## Thu được gì
 
-## Kiểm chứng
-
-- Test viết trước: 4 test đỏ trước khi sửa mã (`test_flat_roof_spans_several_rects`, hai test golden,
-  `test_build_roof_puts_a_flat_roof_on_an_l_shaped_floor`), xanh sau khi sửa. Ca mái một dốc chữ L vẫn bị từ chối.
-- Cổng nhanh (`bash tools/verify/run.sh verify --fast`) trên trạng thái cuối: **đạt** sáu bước đã chạy (ruff format,
-  ruff check, mypy --strict, lint-imports, pytest bị ảnh hưởng 205 tệp test, openapi); độ phủ tập file bị chạm dòng
-  100 % · nhánh 100 %. Cổng đầy đủ để CI.
-- Review (code-reviewer): không có CRITICAL/HIGH. Đã xử lý: dòng thiết kế trái với mã, thêm ca ba tấm `u_flat`, ảnh
-  chụp của ca e2e chờ hình dựng xong. Review xác nhận không chỗ nào khác giả định mái bằng chỉ có một tấm
-  (`_ridge_hits`, trần nút của `Roof`, bộ chấm mức 3, bộ đổi mái của AppFront).
+- Trong lúc mã thử còn nằm trên stack `nha10`, bộ DS-267 có hai mái `BUILT`, và bài `e2e/fullstack/houseset.fullstack.ts`
+  của AppFront đi hết phần duyệt một lần: mái `source: ai, reviewed: false` → chọn mái → "Duyệt mái" → "Bạn đã duyệt"
+  → lượt tự lưu `PUT …/spatial/layer` 200 → mở lại, N15 trả đúng mái đó với `source: human, reviewed: true`. Đây là lần
+  đầu nửa 3D của NO-619 chạy trên BE thật; nó chạy trên mã đã rút nên không tính là kết quả của `main`.
+- Hai lỗi của chính bài kiểm ấy lộ ra và được sửa ở AppFront (`page.waitForFunction` bị CSP của nginx chặn; mức chờ
+  60 giây quá ngắn cho nhà nhiều tầng).
+- NO-625 đã đo trên dữ liệu thật (cùng cách tính của `roof_outline`): bốn tầng bị `split` đều là **hai khối lớn**, khối
+  nhỏ chiếm 21–47 % diện tích, cách khối lớn 3–7 m; DS-466 và DS-571 còn mang `MULTIPLE_PLANS` (một hình chứa hai mặt
+  bằng). Từ chối là đúng; không có mảnh vụn dưới 2 % nào để bỏ theo M-01.
 
 ## Nợ và việc chưa làm
 
-- NO-624 — **Đóng** cho mái bằng. Phần "một dốc" trong dòng nợ gốc không làm: thiết kế xếp shed nhiều khối vào "Sau".
-- NO-619 — nửa 3D đã chạy trên BE thật tới hết bước lưu và đọc lại từ BE; còn bước kiểm thẻ sau khi mở lại, chờ NO-630.
-- NO-630 — Trang 3D treo khi mở lại dự án của DS-267 (8 tầng kể cả mặt cắt, 112 tường, 147 đồ đạc) trên máy thử: hai
-  lần treo ở lần mở thứ hai (lệnh hỏi đầu dò không trả lời), một lần sập tab ở lần mở đầu của một phiên khác. Lúc đó
-  GPU đang bị container ML giữ 3,2/6 GB; chưa tách được nguyên nhân là trang hay là thiếu bộ nhớ. Chủ: trang 3D
-  (AppFront). P2. Mở.
-- NO-631 — Trang 3D mở ở một tầng với "Tường: cắt", nên mái của tầng khác không hiện. Bài kiểm có đường
-  dự phòng chọn mái qua đầu dò; chưa xem lượt thật đi đường nào, và chưa kiểm người dùng tìm mái để bấm "Duyệt mái"
-  ra sao. Chủ: trang 3D (AppFront). P2. Mở.
-- Chưa có ca chữ T cho mái bằng (chữ L và chữ U có); bộ dựng không phân biệt hình nên rủi ro thấp.
-- Ảnh tĩnh không cho thấy nhấp nháy theo thời gian; bài e2e chỉ đếm node và bắt lỗi ném ra, hình có sạch hay không
-  là do người nhìn hai ảnh đính kèm.
-- NO-625, NO-626 (6/8 tầng còn lại không có mái) vẫn mở.
+- NO-624 — **Mở lại, đổi chủ.** BE không được phát mái bằng nhiều tấm cho tới khi trang 3D dựng mái bằng nhiều tấm
+  không qua CSG đồng phẳng (ví dụ hợp 2D đường bao các tấm rồi đùn). Chủ: bộ dựng mái của trang 3D (AppFront). P2.
+- NO-625 — **Đóng, không sửa ở bộ dựng mái.** Gốc là khâu tách hình (một hình hai mặt bằng) và máy thiếu phòng; xem
+  `MULTIPLE_PLANS`. Việc còn lại thuộc khâu đọc bộ hồ sơ.
+- NO-630 — Trang 3D khoá luồng chính hàng chục giây khi cộng CSG các tấm mái, và treo với một số hình; chưa đo mái
+  dốc nhiều chữ nhật (đã cho phát từ NHA-02) có ca tương tự hay không. Chủ: bộ dựng mái của trang 3D (AppFront). P2. Mở.
+- NO-631 — Trang 3D mở ở một tầng với "Tường: cắt", nên mái của tầng khác không hiện. Bài kiểm có đường dự phòng chọn
+  mái qua đầu dò; chưa kiểm người dùng tìm mái để bấm "Duyệt mái" ra sao. Chủ: trang 3D (AppFront). P2. Mở.
+- NO-619 — vẫn mở một phần: trên mã của `main` chưa bộ hồ sơ thật nào có mái.
+
+## Kiểm chứng và giới hạn
+
+- Nhánh này so với `main` chỉ khác tài liệu; mã, test và tệp golden đã trả về đúng `main`, nên không chạy lại cổng.
+- Mỗi phép thử dựng hình chạy một lần trên một máy (Chrome headless, RTX 4050 đang bị container ML giữ 3,2/6 GB);
+  các con số giây là quan sát thô, không phải phép đo hiệu năng.
+- "Treo" nghĩa là không trả lời trong thời gian theo dõi (100–180 giây); không biết nếu chờ lâu hơn nó có xong không.

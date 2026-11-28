@@ -126,7 +126,8 @@ def test_pdf_page_texts_skip_invisible_text() -> None:
     """Chữ ẩn (`3 Tr`, lớp OCR của PDF quét) không có trên PNG nên bị bỏ; trang chỉ có chữ ẩn → `None` (OCR)."""
     hidden = b"BT 3 Tr /F2 10 Tf 100 700 Td (AN) Tj ET\n"
     assert _texts(hidden) is None
-    texts = _texts(hidden + b"BT /F2 10 Tf 100 600 Td (HIEN) Tj ET\n")
+    # `Tr` thuộc trạng thái đồ hoạ, không tự trở lại sau `ET`: chữ hiện phải đặt lại `0 Tr`.
+    texts = _texts(hidden + b"BT 0 Tr /F2 10 Tf 100 600 Td (HIEN) Tj ET\n")
     assert texts is not None
     assert [t.text for t in texts] == ["HIEN"]
 

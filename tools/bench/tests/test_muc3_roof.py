@@ -40,6 +40,18 @@ def test_judge_skips_fields_the_reference_does_not_have() -> None:
     assert judge({"base_level_m": 3.0}, {"base_level_m": "3,3"})["base"] == (False, False, 0, None)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_judge_treats_a_non_finite_level_as_no_answer(value: float) -> None:
+    """Cốt NaN/±inf là "không trả lời": không vào mẫu số đã trả lời, không làm hỏng trung vị/P90 của `spread`."""
+    assert judge({"base_level_m": 3.0}, {"base_level_m": value})["base"] == (False, False, 0, None)
+
+
+def test_judge_survives_a_malformed_type_in_the_prediction() -> None:
+    """`type` không phải chuỗi (danh sách, từ điển) không làm bộ chấm ném lỗi: recall mái dốc tính là trượt."""
+    got = judge({"type": "pitched"}, {"type": ["pitched"], "confidence": 0.5})
+    assert got["pitched"][1] is False
+
+
 @pytest.mark.parametrize(
     ("truth", "guess", "verdict"),
     [

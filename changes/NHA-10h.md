@@ -175,6 +175,13 @@ dữ liệu thật chưa gặp.
     chạy vì đầu vào không đổi. Cổng đầy đủ để CI chạy.
 - Tệp ghi chú này viết xong sau lần 3: không chạy lại cổng (chỉ tài liệu).
 
+- Review (2026-11-29): python-reviewer và pr-test-analyzer không có CRITICAL/HIGH. Đã sửa hai LOW chạm số đo: cốt
+  dự đoán NaN/±inf nay là "không trả lời" (trước đó tính là đã trả lời mà sai và làm hỏng trung vị/P90); `type` không
+  phải chuỗi không làm bộ chấm ném lỗi. Có test cho cả hai. Số trong ghi chú này không đổi: không tệp dự đoán nào chứa
+  NaN hay `type` lạ. Cổng nhanh sau khi sửa: đạt năm bước (ruff format, ruff check, mypy --strict, lint-imports,
+  pytest 50 tệp). Để nguyên: `pitched` mang độ tin của loại nên JSON có số "sai mà chắc" cho trường này (không in ở
+  bảng chữ); phần định dạng của `_errors`/`render` lặp một ít.
+
 ## Nợ và việc chưa làm
 
 - NO-612, NO-613, NO-614, NO-615, NO-616 (`changes/NHA-10a.md`) còn mở; báo cáo này cập nhật số của chúng, không đóng.

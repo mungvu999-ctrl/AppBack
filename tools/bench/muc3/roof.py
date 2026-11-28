@@ -65,11 +65,11 @@ def draft_of(pred: Json | None) -> Json:
 
 
 def _level(refs: Sequence[float], value: object, confidence: float) -> Verdict:
-    """Phán một cốt (m) so với các đáp án chấp nhận được; không phải số là "không trả lời".
+    """Phán một cốt (m) so với các đáp án chấp nhận được; không phải số hữu hạn (kể cả NaN, ±inf) là "không trả lời".
 
     Sai số là khoảng cách tới đáp án gần nhất, nên "đúng" và "sai số <= 0,2 m" luôn trùng nhau.
     """
-    if not isinstance(value, int | float):
+    if not isinstance(value, int | float) or not math.isfinite(value):
         return False, False, confidence, None
     error = min(abs(value - ref) for ref in refs)
     return True, error <= TOL_M, confidence, error
@@ -87,7 +87,8 @@ def judge(ref: Json, draft: Json) -> dict[str, Verdict]:
     if ref.get("type") not in (None, "unknown"):
         out["type"] = (answered, answered and draft["type"] == ref["type"], sure_type, None)
     if ref.get("type") in PITCHED:
-        out["pitched"] = (answered, draft.get("type") in PITCHED, sure_type, None)
+        guess = draft.get("type")
+        out["pitched"] = (answered, isinstance(guess, str) and guess in PITCHED, sure_type, None)
     sure = draft.get("level_confidence") or 0
     if ref.get("base_level_m") is not None:
         bases = [level for level in (ref["base_level_m"], ref.get("stair_tower_level_m")) if level is not None]

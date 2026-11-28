@@ -48,9 +48,8 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
   dải chìa đúng của đường bao; mái bằng do BE dựng có độ đua 0. Ba LOW về test (mái bằng xoay, chữ T/U ở test ráp)
   để nguyên.
 - Không đo trên máy yếu hơn; thời gian mỗi lượt gồm cả pipeline ML của chín trang.
-- `docs/thiet-ke-bo-ho-so.md` dòng 190 và trạng thái NO-624 trong `changes/NHA-10e.md`, `changes/NHA-10f.md` đang được
-  sửa ở PR 129 (chưa gộp); lát này không đụng các tệp đó để tránh xung đột. Sau khi cả hai vào `main` cần một commit
-  ghi "đạt ở NHA-10g".
+- Nhánh này đã gộp nhánh của PR 129 (NHA-10f, chỉ tài liệu) để sửa luôn dòng 190 của thiết kế và trạng thái NO-624 ở
+  `changes/NHA-10f.md`. Gộp PR 129 trước PR này.
 
 ## Nợ và việc chưa làm
 

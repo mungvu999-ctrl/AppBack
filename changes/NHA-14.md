@@ -46,7 +46,20 @@ phông mã Standard ra `’` (U+2019) đúng theo PDF — `feet_inch.py` và `bu
 
 ## Phạm vi kiểm
 
-fast — xem bảng cổng dưới; CI của PR ghi sau khi đẩy.
+fast (chưa xong) + pytest đích + CI của PR. Đổi `packages/storage/keys.py` (fixture dùng chung nhập nó) làm
+`verify --fast` chọn **cả bộ** (12 792 test, ~45 phút, `affected.py`), tức một lượt đầy đủ trên máy:
+
+| Lượt | Bước 1 ruff format | 2 ruff check | 4 lint-imports | 3 mypy | 5 pytest |
+|---|---|---|---|---|---|
+| fast #1 | đạt | hỏng (5 lỗi lint, đã sửa) | chưa chạy | chưa chạy | chưa chạy |
+| fast #2 | đạt | đạt | đạt | chưa chạy (cổng dừng ở bước 5) | hỏng: 10 653 đạt, 3 hỏng, 2 lỗi, 2 worker xdist chết, INTERNALERROR của xdist — lượt này chạy cùng lúc với lượt đo OCR của tôi, nên máy thiếu tài nguyên |
+| fast #3 (commit `f8f83452`) | đạt | đạt | đạt | chưa chạy | không xong: 2 worker chết rồi Docker Desktop tắt giữa chừng (`run.sh` thoát 125); không khởi động lại được Docker trong phiên này |
+
+Pytest đích (`run.sh shell`; `apps/api/drawing_sets`, `apps/ml/drawing_set_read`, `packages/vision/preprocess`,
+`packages/storage`, `test_upload_flow.py`, `pipeline_orchestrate/tests/test_preprocess.py`, `test_pdf_walls.py`): mọi test
+đạt trừ `test_drawing_sets_read_building__C01` (503 do `asyncio.timeout(DEADLINE_S)` khi máy tải nặng; chạy riêng
+tệp đó đạt 3/3 lần). Độ phủ dòng/nhánh: `pdf_text.py` 100/100 %, `drawing_set_read/tasks.py` 100/100 %,
+`drawing_sets/jobs.py` 96 % (dòng thiếu là hàm task mỏng có sẵn), `storage/keys.py` 97 %. Cổng đầy đủ: CI của PR.
 
 ## Đo trên PDF thật (`F:/runs/bench-3d`, 7 tệp, 8 trang)
 

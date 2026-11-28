@@ -74,6 +74,18 @@ Mỗi cặp 1,9–3,6 giây CPU. X-03 "chưa kiểm được" ở cả ba cặp 
 4. Màn duyệt hiện X-01/02/03/06 và danh sách `unchecked` (X-04, X-05 "chưa kiểm được").
 5. NHA-12 (mái tầng thấp) đọc `building.stacking` và bỏ qua cặp có X-06.
 
+## Phạm vi kiểm
+
+- Phạm vi kiểm: fast (một phần) + CI — PR https://github.com/mungvu999-ctrl/AppBack/pull/132.
+- Test đích qua `run.sh shell` (Postgres thật), mã thoát 0: 117 test (`test_floors.py`, `test_stacking.py`,
+  `test_rules.py`) — **đạt**; 12 test `apps/api/drawing_sets/tests/test_set_stacking.py` — **đạt**; `ruff check`, `mypy`
+  trên 11 tệp chạm — **đạt** sau khi sửa.
+- `verify --fast` lượt 1 (trên `4b191220`): bước 1 ruff format, 2 ruff check, 3 mypy, 4 lint-imports — **đạt** ("All checks
+  passed", 11 hợp đồng giữ); bước 5 pytest bị `timeout 2400` của chính lệnh gọi cắt ở 89 % (mã 124) — **chưa chạy xong**.
+- `verify --fast` lượt 2 (trên `b6e9cb87`): bước 1–4 **đạt**; bước 5 pytest (12 814 test) — **hỏng** giữa chừng vì Docker
+  Desktop của máy sập (worker pytest bị thay, mã 125, có vài `F` chưa đọc được tên); bước 6/7/8 — **chưa chạy**. Không khởi
+  động lại Docker (người điều phối dặn). Cổng đầy đủ: CI của PR 132.
+
 ## Nợ và việc chưa làm
 
 - NO-650 — Kết quả chồng tầng (`building.stacking`) chưa ra dây nên FE chưa dùng được độ dời và chưa hiện luật X; cần

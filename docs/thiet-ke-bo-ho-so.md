@@ -608,6 +608,76 @@ Cỡ [ĐỀ XUẤT]: **N** = tối đa 3 file mã, không đổi hợp đồng; 
 
 Cờ `DRAWING_SET_ENABLED` giữ **tắt** suốt đợt đầu. Tiêu chí bật là quyết định của bạn (§6 câu 7).
 
+### Tiến độ 29/11/2026
+
+Người điều phối ghi. "Xanh" = mọi job CI GitHub qua trên đầu nhánh hiện tại; **chưa PR nào chạy `/merge-review`** (R-37,
+cần phiên riêng), và **không merge gì**. Docker Desktop trên máy sập giữa phiên và không được khởi động lại, nên các lát
+đợt sau chỉ có CI làm cổng — cổng nhanh ở máy ghi "chưa chạy".
+
+**1. Bảng trạng thái**
+
+| Lát | Trạng thái | PR | Ghi chú / nợ mở |
+|---|---|---|---|
+| NHA-00 … NHA-09, NHA-10a/b/c/d/e | Đã vào `main` / `master` | BE 120, 121, 123, 125–128; FE 114–117 (và các PR trước) | Xem `changes/NHA-*.md` |
+| NHA-10f | Xanh, chờ chủ merge | BE 129 (chỉ tài liệu), FE 118 (e2e chạy qua bước mái) | NO-624 chuyển sang NHA-10g |
+| NHA-10g | Xanh, chờ chủ merge | BE 130; FE 119 (mái bằng nhiều tấm không qua CSG), FE 120 (NO-633: khoét mái), FE 121 (golden) | BE 130 chỉ gộp sau FE 119 và `APPFRONT_SHA` mới. `test-pascal` FE đỏ y như trên `master` |
+| NHA-10h | Xanh, chờ chủ merge | BE 131 | Báo cáo mái (số ở mục 3). NO-634…638 |
+| NHA-14 | Xanh, chờ chủ merge | BE 133 | Lớp chữ PDF thay OCR khi dùng được. NO-640…643 |
+| NHA-11a | Xanh, chờ chủ merge | BE 132 | Căn chồng tầng + luật X-01/02/03/06 (cảnh báo). NO-650…653 |
+| NHA-12 | Xanh (CI tay), chờ chủ merge | BE 134, xếp trên 132 | Mái sảnh/hiên/gara bằng, một chữ nhật. NO-660…665 |
+| NHA-13 | Xanh (CI tay), chờ chủ merge | BE 135, xếp trên 133 | Mã hình đo được; nét mái chỉ là tín hiệu nội bộ; liên kết ký hiệu cắt chưa làm. NO-670…676 |
+| NHA-11b | Đang sửa theo review | FE 122, BE 136 xếp trên 132 | BE 136 đỏ đúng một bước: `openapi.json` chưa xuất lại (cần Docker). NO-680…682 |
+| (phụ thuộc) uv nhóm 24 gói | Đỏ, chờ Docker | BE 118 (dependabot) | FastAPI 0.142 → 0.165 làm `openapi.json` đổi; phải xuất lại và xem lệch hợp đồng FE |
+
+"CI tay" = workflow CI chỉ tự chạy cho PR vào `main`, nên lát xếp chồng được chạy bằng `workflow_dispatch` trên nhánh;
+khi đổi đích sang `main` CI sẽ chạy lại.
+
+**2. Thứ tự merge đề xuất** (mỗi bước cần `/merge-review` APPROVE trước):
+
+1. BE 129 → FE 119 → FE 120 → FE 121 → FE 118 → người điều phối cập nhật `tools/contract/APPFRONT_SHA` → BE 130.
+2. BE 131 (độc lập).
+3. BE 133 → đổi đích BE 135 sang `main`, CI xanh → BE 135.
+4. FE 122 → BE 132 → đổi đích BE 134, BE 136 sang `main` → BE 134 → người điều phối xuất lại `openapi.json` vào
+   BE 136 → BE 136 → cập nhật `APPFRONT_SHA`.
+5. BE 118 sau khi Docker chạy lại và `openapi.json` được xuất lại trên nó.
+
+Khi BE 130 vào nhánh chính, ca `L_PORCH` của NHA-12 phải đổi từ "từ chối" sang "dựng" (mái bằng chữ L được nhận).
+
+**3. Số trước / sau** (Wilson 95 %; đáp án mái là nhãn thô, chưa có người duyệt dạng mái — §6 câu 2)
+
+- *Tầng (NHA-00 trước, NHA-03/04 sau):* không ô nào đổi; ví dụ sạch/test loại hình 22/104 [14–30 %], cốt 3/40.
+- *Mái — riêng* (NHA-10a trước → NHA-10h, 27/30 bộ đã lộ nên **không kết luận được trên nhóm sạch**):
+  dạng mái 9/29 so với mốc "luôn mái bằng" 10/29; recall mái dốc 3/19 so với `pred_roof` nghiên cứu 10/19; sai số cốt
+  chân mái trung vị 0,25 m, P90 7,45 m; cốt đỉnh chưa bao giờ trả lời; mái im lặng 0/7 (do cấu trúc: mọi mái máy
+  dựng đều phải bấm duyệt). Mái tầng thấp (NHA-12): **chưa đo**.
+- *Lớp chữ PDF (NHA-14):* 7/8 trang của 7 PDF mẫu là ảnh quét → vẫn OCR; trang vector có 6/6 dòng khớp OCR và giữ được
+  khoảng trắng OCR làm mất. Chưa đo trên bộ CAD thật (NO-640).
+- *Mã hình (NHA-13):* tập test 53/56 [85–98 %], chính xác 53/53, báo nhầm 0/57 — nhãn do máy soạn từ tên DXF, là nháp.
+  Nét ridge/hip/valley: **chưa đo / cần duyệt** (không có đáp án).
+- *Căn chồng (NHA-11a):* DS-466, 3 cặp, độ tin 0,78–0,80; cặp duy nhất có đáp án 350 mm so với 338 mm. Một bộ, không
+  đủ kết luận.
+
+**4. Nợ mở chính** (chi tiết trong `changes/` của từng nhánh): NO-630 (mái dốc nhiều chữ nhật); NO-634…638 (báo cáo
+mái); NO-640…643 (lớp chữ: ngưỡng rác chưa hiệu chỉnh, VNI bị pha loãng, độ phủ thấp, `µ`); NO-650…653 (căn chồng:
+X-04/05 chưa kiểm, chi phí quét, bộ quá trần chờ mãi); NO-660…665 (mái tầng thấp: một chữ nhật, luôn bằng, chưa đo);
+NO-670…676 (mã hình/nét mái lên dây, liên kết ký hiệu cắt); NO-680…682 (độ dời trên mobile, độ dời cũ sau khi sửa
+tầng, trang 3D chờ đọc bộ). NO-624, NO-619, NO-633 đóng khi nhóm NHA-10g vào nhánh chính.
+
+**5. Câu hỏi cho chủ** (mỗi câu một khuyến nghị)
+
+1. *Docker Desktop:* khởi động lại bằng `F:\tools\docker-weekly\docker-run-cleanup.ps1`. Cần cho việc xuất
+   `openapi.json` (BE 118, BE 136) và cổng nhanh ở máy. **Khuyến nghị:** chạy ngay.
+2. *Merge:* theo thứ tự mục 2, mỗi PR qua `/merge-review`. **Khuyến nghị:** đồng ý thứ tự; giao người điều phối
+   cập nhật `APPFRONT_SHA` và `openapi.json` giữa các bước.
+3. *§6 câu 2 — nhãn mái:* vẫn chỉ có nhãn thô; mọi số mái ở trên chỉ để tham khảo. **Khuyến nghị:** gắn nhãn tối
+   thiểu 30 bộ, ưu tiên 22 bộ `DN3-` chưa lộ, thêm dạng mái (bằng/1/2/4 mái) và đường bao mái.
+4. *§6 câu 11 — dữ liệu feet-inch:* chưa có. **Khuyến nghị:** gửi 1–2 bộ Mỹ/Canada; nếu không, phần này chỉ có test
+   đơn vị.
+5. *§6 câu 7 — cờ `DRAWING_SET_ENABLED`:* **Khuyến nghị:** giữ tắt. Dạng mái còn kém mốc "luôn mái bằng", và chưa có
+   số đo mái nào trên nhóm sạch.
+6. *`bench.yml` đỏ sau 0 giây ở mọi lần đẩy nhánh feature* ("workflow file issue"), không do lát nào ở đây.
+   **Khuyến nghị:** giao một lát nhỏ sửa tệp workflow.
+
 ---
 
 ## 6. Câu hỏi cần bạn quyết

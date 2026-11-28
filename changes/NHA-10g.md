@@ -43,6 +43,10 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
 - Trang 3D chỉ bỏ CSG khi mọi tấm của mái đều bằng, thẳng trục, cùng cao độ và độ dày, không phụ kiện khoét mái, không
   mái khác cùng tầng chồng lên. Mái BE phát thoả các điều kiện này; người dùng sửa mái (thêm ống khói, cửa mái, xoay
   một tấm) thì mái quay về đường CSG và có thể đứng hình trở lại (NO-633).
+- Review (python-reviewer, 2026-11-29): không CRITICAL/HIGH. MEDIUM "độ đua của mái bằng nhiều tấm chìa ra ở góc
+  trong" không sửa: các tấm chồng lên nhau và cùng độ đua, nên dải chìa của một tấm hoặc nằm dưới tấm khác, hoặc trùng
+  dải chìa đúng của đường bao; mái bằng do BE dựng có độ đua 0. Ba LOW về test (mái bằng xoay, chữ T/U ở test ráp)
+  để nguyên.
 - Không đo trên máy yếu hơn; thời gian mỗi lượt gồm cả pipeline ML của chín trang.
 - `docs/thiet-ke-bo-ho-so.md` dòng 190 và trạng thái NO-624 trong `changes/NHA-10e.md`, `changes/NHA-10f.md` đang được
   sửa ở PR 129 (chưa gộp); lát này không đụng các tệp đó để tránh xung đột. Sau khi cả hai vào `main` cần một commit
@@ -52,9 +56,10 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
 
 - NO-624 — **Đóng khi PR này và AppFront PR 119 cùng vào nhánh chính** và `APPFRONT_SHA` đã trỏ tới commit có PR 119.
 - NO-619 — đóng cùng lúc: "Duyệt mái" đã chạy trên BE thật với một bộ hồ sơ thật có mái.
-- NO-633 — Mái bằng nhiều tấm mà người dùng gắn phụ kiện khoét mái (ống khói, cửa mái, cửa trời — có nút sẵn trong
-  bảng "Roof"), kể cả lúc phụ kiện mới là bản xem trước, quay về đường CSG và có thể làm trang 3D đứng hình. Suy ra
-  từ mã (phiên merge-review của AppFront PR 119), chưa tái hiện. Chủ: bộ dựng mái của trang 3D (AppFront). P2. Mở.
+- NO-633 — Mái bằng nhiều tấm mà người dùng gắn phụ kiện khoét mái (ống khói, cửa mái, cửa trời) quay về đường CSG
+  và làm trang 3D treo. **Đã tái hiện và có bản sửa ở AppFront PR 120** (xếp chồng lên PR 119): ca e2e đặt cửa trời
+  lên mái ba tấm của DS-267 làm trang ngừng trả lời khi chưa sửa, qua 12/12 lượt khi đã sửa. Đóng khi PR 120 vào
+  `master`. Nên gộp 119 → 120 → PR này.
 - NO-630 — còn mở cho mái dốc nhiều chữ nhật và mái bằng lệch trục hoặc khác độ dày.
 - Bản chép `roof_golden.json` phía AppFront chưa có `l_flat`/`u_flat`; không bài kiểm tự động nào so hai bản. Chủ:
   AppFront. P3. Mở.

@@ -626,7 +626,7 @@ cần phiên riêng), và **không merge gì**. Docker Desktop trên máy sập 
 | NHA-11a | Xanh, chờ chủ merge | BE 132 | Căn chồng tầng + luật X-01/02/03/06 (cảnh báo). NO-650…653 |
 | NHA-12 | Xanh (CI tay), chờ chủ merge | BE 134, xếp trên 132 | Mái sảnh/hiên/gara bằng, một chữ nhật. NO-660…665 |
 | NHA-13 | Xanh (CI tay), chờ chủ merge | BE 135, xếp trên 133 | Mã hình đo được; nét mái chỉ là tín hiệu nội bộ; liên kết ký hiệu cắt chưa làm. NO-670…676 |
-| NHA-11b | Đang sửa theo review | FE 122, BE 136 xếp trên 132 | BE 136 đỏ đúng một bước: `openapi.json` chưa xuất lại (cần Docker). NO-680…682 |
+| NHA-11b | Đã sửa review; FE xanh (trừ `test-pascal` như `master`), BE chờ `openapi.json` | FE 122, BE 136 xếp trên 132 | BE 136 đỏ đúng một bước: `openapi.json` chưa xuất lại (cần Docker); mypy và mọi job khác qua. NO-680…682 (681, 682 sửa một phần) |
 | (phụ thuộc) uv nhóm 24 gói | Đỏ, chờ Docker | BE 118 (dependabot) | FastAPI 0.142 → 0.165 làm `openapi.json` đổi; phải xuất lại và xem lệch hợp đồng FE |
 
 "CI tay" = workflow CI chỉ tự chạy cho PR vào `main`, nên lát xếp chồng được chạy bằng `workflow_dispatch` trên nhánh;

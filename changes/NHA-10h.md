@@ -170,7 +170,10 @@ dữ liệu thật chưa gặp.
   - lần 1: hỏng bước 3 `mypy --strict` (một dòng test còn dựng phán quyết ba phần tử); bốn bước kia đạt, 910 test;
   - lần 2 sau khi sửa: bước 3 hỏng mà **không in lỗi nào**, lúc chạy chung máy với lượt OCR dài; `mypy --strict` chạy
     riêng trên hai tệp của lát: không lỗi;
-  - lần 3, máy rảnh: KẾT_QUẢ_LẦN_3.
+  - lần 3, máy rảnh, cùng mã: **đạt** cả 5 bước — ruff format, ruff check, mypy --strict, lint-imports, pytest bị
+    ảnh hưởng (50 tệp test, 910 test đạt; độ phủ tập file bị chạm dòng 99,25 % · nhánh 97,22 %). Bước 6/7/8 không
+    chạy vì đầu vào không đổi. Cổng đầy đủ để CI chạy.
+- Tệp ghi chú này viết xong sau lần 3: không chạy lại cổng (chỉ tài liệu).
 
 ## Nợ và việc chưa làm
 

@@ -63,7 +63,8 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
 | `bash tools/verify/run.sh verify --fast` | chưa chạy (Docker tắt, không khởi động lại theo prompt) |
 | `bash tools/verify/run.sh verify` | chưa chạy (Docker tắt) — dựa vào CI (`gh workflow run ci.yml` trên nhánh) |
 | `py -3 -m py_compile` các tệp đổi (chỉ kiểm cú pháp, không phải cổng) | đạt (mã thoát 0) |
-| CI bước openapi | dự kiến hỏng tới khi người điều phối chạy `run.sh openapi` (không sửa tay `openapi.json`) |
+| CI lượt 46197687982 (`4c216157`…`docs`) | hỏng: `lint` (ruff PT018 ở test mới — đã sửa), `typecheck` chỉ vì bước 8 openapi lệch (mypy --strict đạt); unit, integration, ml, contract, coverage, perf, build: đạt |
+| CI bước openapi | hỏng tới khi người điều phối chạy `run.sh openapi` (không sửa tay `openapi.json`) |
 
 ## Nợ và việc chưa làm
 

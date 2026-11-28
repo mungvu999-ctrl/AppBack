@@ -380,7 +380,8 @@ async def test_unreadable_stacking_is_an_absent_key(
     stage, seeded = await _stacked(db_session, local_storage, stacking)
     with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
         wire = await _get(api_client, stage, seeded)
-    assert "stacking" not in wire and "proposal" in wire
+    assert "stacking" not in wire
+    assert "proposal" in wire
     assert [record.message for record in caplog.records] == ["set_stacking_unreadable"]
 
 

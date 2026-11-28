@@ -74,9 +74,30 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
   quan dựng `standardSceneOf` không có `stackShifts` nên tầng trên ở đó vẫn theo phép tự đoán (lệch hợp đồng "mọi đường
   vào một cảnh"). Nguyên nhân: các đường vào đó không đọc bộ hồ sơ. Chủ: AppFront (`screens/system/MobileViewer`,
   `screens/export/VersionHistory`). P3. Mở.
-- NO-681 — Không có `revisions` trên dây nên FE không biết độ dời đã cũ: người dùng sửa tầng thì tới lượt quét sau (chu
-  kỳ 60 s + lượt chạy tầng) cảnh vẫn áp độ dời tính trên tài liệu cũ; người dùng cũng chưa chỉnh/lưu được độ dời của
-  mình (NHA-11a "Để NHA-11b" mục 3, cần chỗ lưu + luật không ghi đè kiểu M-11). Chủ: lát sau (BE + FE). P3. Mở.
-- NO-682 — Trang 3D chờ đọc bộ hồ sơ trước khi dựng cảnh (song song với các lượt đọc khác): bộ `confirmed` không có bản
-  đóng băng thì route `building` tính lại đề xuất (tới `DEADLINE_S` 12 s) và trang mở chậm theo; chỉ đọc trang đầu N58
-  (20 bộ mới nhất). Chủ: AppFront `pascal-page/bridge/stackShifts.ts` (+ BE nếu cần route nhẹ chỉ trả `stacking`). P3. Mở.
+- NO-681 — ~~Không có `revisions` trên dây nên FE không biết độ dời đã cũ~~ — **phần độ dời cũ đã sửa** ở vòng review:
+  route đọc so `revisions`/tầng hiện tại (`stale_uppers`) và hạ mục cũ về `trusted: false`. Còn mở: người dùng chưa
+  chỉnh/lưu được độ dời của mình (NHA-11a "Để NHA-11b" mục 3, cần chỗ lưu + luật không ghi đè kiểu M-11). Chủ: lát sau
+  (BE + FE). P3. Mở một phần.
+- NO-682 — ~~Trang 3D chờ đọc bộ hồ sơ tới 12 s~~ — vòng review: lượt đọc bị cắt sau ngân sách ~2,5 s (quá hạn → không
+  căn, không áp muộn). Còn mở: chỉ đọc trang đầu N58 (20 bộ mới nhất); bộ cần tính lại đề xuất (> ngân sách) thì không
+  được căn ở lượt mở trang đó — cần route nhẹ chỉ trả `stacking`. Chủ: AppFront `pascal-page/bridge/stackShifts.ts` + BE.
+  P3. Mở một phần.
+
+## Vòng review (2026-11-29)
+
+Điều phối viên gửi 11 mục (8 FE, 3 BE). BE:
+
+1. **Đọc từng mục** (`building_read._stored_entries`): mục hỏng bị bỏ, log `set_stacking_unreadable` kèm `level_ref` và
+   `error` (tên loại lỗi); mục lành vẫn ra. Không mục nào đọc được (hay `stacking` không phải map) → khoá vắng.
+2. **Độ dời cũ** (NO-681): rẻ — một câu SQL dùng lại `_storeys` của lượt quét. `stacking.stale_uppers` áp đúng luật
+   `_stale`: khoá không còn là tầng trên, `lowerRef` khác tầng dưới hiện tại, hay `revisions` khác tài liệu hiện tại →
+   mục vẫn ra dây nhưng `trusted: false`. Chỉ chạy khi có mục đọc được.
+3. **Test**: một mục lành + một mục hỏng (mục lành cũ vì bộ thử không có tầng → `trusted: false`, `shiftMm` vẫn ra);
+   `set_building_out` thuần: X-06 có độ dời → `trusted: false` kèm `shiftMm`, mục đánh dấu hỏng → `trusted: false`
+   không `shiftMm`, mục cũ → `false`, mục lành mới → `true`; `stale_uppers` trên Postgres thật (khớp, khoá lạ, tầng
+   dưới cùng, `lowerRef` khác, `revision` đổi). Test hình dạng dây thay `stale_uppers` bằng hàm "mọi mục mới" (K23: fake
+   cho logic phía trên; đường chính có test DB thật).
+
+FE (AppFront PR 122): xem thân PR. Không có NO mới (≥ 683) — các khoảng còn lại nằm trong NO-680/681/682.
+
+Cổng vòng này: `run.sh verify --fast` chưa chạy (Docker tắt); `py -3 -m py_compile` các tệp đổi đạt; CI: xem báo cáo.

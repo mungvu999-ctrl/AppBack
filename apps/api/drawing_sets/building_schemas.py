@@ -160,14 +160,18 @@ BUILDING_DISABLED: Final = SetBuildingOut(enabled=False)
 """Phản hồi khi `DRAWING_SET_ENABLED` tắt."""
 
 
-def _stack_out(stack: FloorStack) -> dict[str, Any]:
-    """Một kết quả chồng tầng ra dây: bỏ `revisions`, `basis`, `conflict`, `supportBasis`, `error`; vi phạm còn mã."""
+def _stack_out(stack: FloorStack, fresh: bool) -> dict[str, Any]:
+    """Một kết quả chồng tầng ra dây: bỏ `revisions`, `basis`, `conflict`, `supportBasis`, `error`; vi phạm còn mã.
+
+    `trusted` = độ dời tin được (`FloorStack.trusted`) **và** còn khớp tầng hiện tại (`fresh`); `shiftMm` vẫn ra khi
+    có, FE chỉ xét `trusted`.
+    """
     shift = None if stack.shift_mm is None else dict(zip(("x", "y"), stack.shift_mm, strict=True))
     return {
         "lower_ref": stack.lower_ref,
         "shift_mm": shift,
         "confidence": stack.confidence,
-        "trusted": stack.trusted,
+        "trusted": stack.trusted and fresh,
         "hits": [hit.code for hit in stack.hits],
         "unchecked": list(stack.unchecked),
     }
@@ -176,9 +180,12 @@ def _stack_out(stack: FloorStack) -> dict[str, Any]:
 def set_building_out(
     proposal: BuildingProposal | None,
     decisions: Decisions | None = None,
-    stacking: Mapping[str, FloorStack] | None = None,
+    stacking: Mapping[str, tuple[FloorStack, bool]] | None = None,
 ) -> SetBuildingOut:
-    """Đề xuất, quyết định và kết quả chồng tầng của miền ra dây (`enabled=True`); `None` → khoá tương ứng vắng."""
+    """Đề xuất, quyết định và kết quả chồng tầng của miền ra dây (`enabled=True`); `None` → khoá tương ứng vắng.
+
+    Mỗi mục `stacking` là (kết quả, còn khớp tầng hiện tại) — xem `building_read.read_stacking`.
+    """
     if proposal is None:
         return SetBuildingOut(enabled=True)
     floors = house_proposal_out(HouseProposal(proposal.floors), ()).floors
@@ -191,6 +198,6 @@ def set_building_out(
                 "violations": [hit.model_dump() | {"key": hit_key(hit)} for hit in proposal.violations],
             },
             "decisions": None if decisions is None else decisions.model_dump(),
-            "stacking": None if stacking is None else {ref: _stack_out(stack) for ref, stack in stacking.items()},
+            "stacking": None if stacking is None else {ref: _stack_out(*item) for ref, item in stacking.items()},
         }
     )

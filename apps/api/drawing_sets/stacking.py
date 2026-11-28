@@ -15,7 +15,7 @@ Chạy ngay sau lượt ráp mái (`assembly.assemble_sets`), cùng hàm lịch.
 `revisions` lưu là `revision` của tài liệu **đã đọc**: người dùng ghi xen giữa bước 2 và 3 thì lượt sau thấy lệch và
 tính lại. Cặp mà phép tính hỏng được lưu một mục đánh dấu hỏng (`error`, X-06) với `revision` hiện tại, nên chỉ thử lại
 khi tài liệu đổi: cặp hỏng mãi không chiếm chỗ của cặp lành ở các lượt sau. Không ghi gì vào tài liệu tầng, không
-migration, không ra dây (NHA-11b); mái đã ráp xong trước bước này.
+migration, ra dây ở route `building` (NHA-11b, `stale_uppers`); mái đã ráp xong trước bước này.
 
 shortcut: mỗi chu kỳ đọc mọi bộ đã xác nhận tới `SET_CAP` (quá trần thì ghi cảnh báo, bộ sau trần không được chồng —
 NO-653); khi số bộ lên hàng nghìn thì chỉ quét bộ có tầng vừa đổi.
@@ -168,6 +168,19 @@ async def _storeys(
         seen.add((set_id, floor_pk))
         out.setdefault(set_id, []).append(_Storey(view_id, floor_pk, revision, status in FINAL_RUN_STATUSES))
     return out, cut
+
+
+async def stale_uppers(db: AsyncSession, set_id: str, stored: Mapping[str, Any]) -> frozenset[str]:
+    """Khoá của `stored` (`building.stacking` thô) không còn khớp tầng hiện tại của bộ — FE không được áp (NHA-11b).
+
+    Cùng luật `_stale` của lượt quét: hình không còn là tầng trên, tầng dưới khác, hay `revision` tài liệu một trong
+    hai tầng đã đổi (người dùng sửa tầng, lượt chạy mới) kể từ lúc tính. Một câu SQL (`_storeys`); bộ bị trần dòng cắt
+    thì coi mọi mục là cũ (thà không căn còn hơn căn sai).
+    """
+    storeys, _ = await _storeys(db, [set_id], ROW_CAP)
+    floors = storeys.get(set_id, [])
+    fresh = {upper.view_id for lower, upper in itertools.pairwise(floors) if not _stale(stored, lower, upper)}
+    return frozenset(stored) - fresh
 
 
 async def _plan(db: AsyncSession, batch: int, set_cap: int, row_cap: int) -> _Plan:

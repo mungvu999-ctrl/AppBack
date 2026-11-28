@@ -312,9 +312,13 @@ def test_text_layer_replaces_ocr(context: LocalDiskStorage) -> None:
     assert reader.calls == 1
 
 
-@pytest.mark.parametrize("body", [b"{rac", b'{"schema_version": 1}', b"x" * (ARTIFACT_JSON_MAX_BYTES + 1)])
+@pytest.mark.parametrize(
+    "body",
+    [b"{rac", b'{"schema_version": 1}', b'{"schema_version": 1, "items": []}', b"x" * (ARTIFACT_JSON_MAX_BYTES + 1)],
+)
 def test_corrupt_text_layer_falls_back_to_ocr(context: LocalDiskStorage, body: bytes) -> None:
-    """Lớp chữ hỏng, sai hợp đồng hay quá trần → bỏ qua (ghi log), trang đọc bằng OCR như không có lớp chữ."""
+    """Lớp chữ hỏng, sai hợp đồng, rỗng hay quá trần → bỏ qua, trang đọc bằng OCR như không có lớp chữ (lớp rỗng
+    không được làm trang thành `read=True` mà không có chữ)."""
     payload = _payload(pages=1)
     _store_pages(context, payload)
     _store_layer(context, payload, 0, body)

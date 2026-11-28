@@ -11,6 +11,7 @@ from collections.abc import Coroutine
 from typing import Any, Final
 
 import numpy as np
+import pypdfium2 as pdfium  # type: ignore[import-untyped]  # pypdfium2 5.14 không có py.typed
 import pytest
 from PIL import Image
 from pydantic import BaseModel
@@ -227,18 +228,36 @@ async def test_analyze_stores_text_layer_only_for_pdf_pages_with_text(
     assert await _object(local_storage, drawing_set_page_text(plain_project, plain_set, plain_pdf, 0)) is None
 
 
+async def test_reanalyze_without_text_layer_deletes_stale_layer(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, sent: Sent
+) -> None:
+    """Lượt phân tích lại mà trang không còn lớp chữ dùng được → `texts/{i}.json` cũ bị xoá: không bao giờ có lớp
+    chữ cũ đi cặp với ảnh trang mới."""
+    project_id, set_id, (pdf, _) = await _analyzing_set(db_sessionmaker, local_storage)
+    key = drawing_set_original(project_id, set_id, pdf, "pdf")
+    layer_key = drawing_set_page_text(project_id, set_id, pdf, 0)
+    vector = make_pdf(PDF_PAGES, ops=b"BT /F2 40 Tf 100 700 Td (WC) Tj ET\n")
+    for data, expected in ((vector, True), (pdf_bytes(PDF_PAGES), False)):
+        await local_storage.put(key, data, content_type="application/pdf", max_bytes=len(data))
+        assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
+        assert (await _object(local_storage, layer_key) is not None) is expected
+
+
+@pytest.mark.parametrize("error", [VisionError("FILE_CORRUPT"), pdfium.PdfiumError("textpage")])
 async def test_analyze_text_layer_failure_keeps_page_for_ocr(
     db_sessionmaker: Maker,
     local_storage: LocalDiskStorage,
     fake_clock: FakeClock,
     sent: Sent,
     monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
 ) -> None:
-    """Trích lớp chữ hỏng (lỗi có mã của PDFium) chỉ ghi log: trang vẫn có ảnh và vẫn vào lượt đọc (OCR)."""
+    """Trích lớp chữ hỏng (lỗi có mã, hay `PdfiumError` lọt ra) chỉ ghi log: trang vẫn có ảnh và vẫn vào lượt đọc
+    (OCR) — không làm hỏng cả tác vụ phân tích."""
 
     def broken(data: bytes, page_index: int, width_px: int, height_px: int) -> None:
         """Bộ trích luôn hỏng."""
-        raise VisionError("FILE_CORRUPT")
+        raise error
 
     monkeypatch.setattr(jobs, "pdf_page_texts", broken)
     project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
@@ -280,7 +299,7 @@ def test_render_page_downsamples_scan_over_decoder_default() -> None:
     scan.save(buffer, format="PNG")
     with pytest.raises(VisionError, match="IMAGE_TOO_LARGE"):
         load_raster(buffer.getvalue())
-    png, text_layer = jobs._render_page("png", buffer.getvalue(), 0)
+    png, text_layer = jobs._render_page("png", buffer.getvalue(), 0, "dwf")
     assert text_layer is None
     with Image.open(io.BytesIO(png)) as page:
         width, height = page.size
@@ -289,7 +308,7 @@ def test_render_page_downsamples_scan_over_decoder_default() -> None:
     assert abs(width / height - 5832 / 7027) < 0.001
     side = math.isqrt(jobs.PAGE_DECODE_MAX_PIXELS) + 1
     with pytest.raises(VisionError, match="IMAGE_TOO_LARGE"):
-        jobs._render_page("png", png_declaring(side, side), 0)
+        jobs._render_page("png", png_declaring(side, side), 0, "dwf")
 
 
 async def test_analyze_drawing_set__J03(

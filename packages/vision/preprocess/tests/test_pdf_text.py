@@ -28,17 +28,32 @@ def _ink_box(data: bytes) -> tuple[int, int, int, int]:
     return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
 
 
+_CROP = (100.0, 100.0, 600.0, 800.0)
+
+
 @pytest.mark.parametrize(
-    ("rotate", "size"),
-    [(0, synthetic.A4_PT), (90, synthetic.A4_PT), (270, (1190.0, 842.0)), (0, (2384.0, 1684.0)), (180, (700.0, 500.0))],
+    ("rotate", "size", "crop"),
+    [
+        (0, synthetic.A4_PT, None),
+        (90, synthetic.A4_PT, None),
+        (270, (1190.0, 842.0), None),
+        (0, (2384.0, 1684.0), None),
+        (180, (700.0, 500.0), None),
+        (0, synthetic.A4_PT, _CROP),
+        (90, synthetic.A4_PT, _CROP),
+    ],
 )
-def test_pdf_page_texts_box_matches_rendered_ink(rotate: int, size: tuple[float, float]) -> None:
-    """Hộp chữ ôm đúng vết mực của chính chữ đó trên PNG cùng trang, cả khi trang xoay và khổ không phải A4.
+def test_pdf_page_texts_box_matches_rendered_ink(
+    rotate: int, size: tuple[float, float], crop: tuple[float, float, float, float] | None
+) -> None:
+    """Hộp chữ ôm đúng vết mực của chính chữ đó trên PNG cùng trang, cả khi trang xoay, khổ không phải A4, và
+    `/CropBox` có gốc khác 0 (một mình hay cùng `/Rotate 90`).
 
     Hộp lấy theo phông (cao hơn nét chữ, có phần dưới dòng), nên phép kiểm là: mực nằm trong hộp (dung sai 2 px)
-    và hộp không quá ba lần diện tích mực — xoay sai hay tỉ lệ sai đều làm hộp lệch khỏi mực.
+    và hộp không quá ba lần diện tích mực — xoay sai, tỉ lệ sai hay quên gốc CropBox đều làm hộp lệch khỏi mực.
     """
-    data = synthetic.make_pdf(1, ops=b"BT /F2 40 Tf 150 300 Td (HHHH) Tj ET\n", rotate=rotate, size=size)
+    ops = b"BT /F2 40 Tf 150 300 Td (HHHH) Tj ET\n"
+    data = synthetic.make_pdf(1, ops=ops, rotate=rotate, size=size, crop=crop)
     image = render_pdf_page(data, 0, max_pixels=_MAX_PIXELS)
     texts = pdf_page_texts(data, 0, image.width_px, image.height_px)
     assert texts is not None
@@ -91,6 +106,31 @@ def test_pdf_page_texts_legacy_or_unmapped_text_is_none(ops: bytes) -> None:
     assert _texts(ops) is None
 
 
+@pytest.mark.parametrize(("clean", "expected"), [(99, None), (199, "\N{COPYRIGHT SIGN}")])
+def test_pdf_page_texts_junk_threshold_boundary(clean: int, expected: str | None) -> None:
+    """Đúng 1 % rác (99 ký tự sạch + 1) → `None`; dưới 1 % (199 + 1) → giữ trang, kể cả dòng có ký tự lạ."""
+    lines = [b"A" * 50] * (clean // 50) + [b"A" * (clean % 50)]
+    ops = b"".join(b"BT /F2 4 Tf 50 %d Td (%s) Tj ET\n" % (100 + 10 * i, line) for i, line in enumerate(lines))
+    texts = _texts(ops + b"BT /F2 10 Tf 300 50 Td (\\251) Tj ET\n")
+    assert (texts if texts is None else texts[-1].text) == expected
+
+
+def test_is_junk_marks_lone_surrogates() -> None:
+    """Nửa cặp thay thế UTF-16 (U+D800…U+DFFF, phông có bảng `ToUnicode` hỏng) là rác; chữ Việt, số thì không."""
+    assert pdf_text._is_junk("\ud800")
+    assert pdf_text._is_junk("\udfff")
+    assert not any(map(pdf_text._is_junk, "Ặ3ư°"))
+
+
+def test_pdf_page_texts_skip_invisible_text() -> None:
+    """Chữ ẩn (`3 Tr`, lớp OCR của PDF quét) không có trên PNG nên bị bỏ; trang chỉ có chữ ẩn → `None` (OCR)."""
+    hidden = b"BT 3 Tr /F2 10 Tf 100 700 Td (AN) Tj ET\n"
+    assert _texts(hidden) is None
+    texts = _texts(hidden + b"BT /F2 10 Tf 100 600 Td (HIEN) Tj ET\n")
+    assert texts is not None
+    assert [t.text for t in texts] == ["HIEN"]
+
+
 def test_pdf_page_texts_tolerates_a_rare_symbol() -> None:
     """Một ký hiệu lạ (`©` ở khung tên) giữa nhiều chữ sạch (dưới 1 %) không làm bỏ cả trang."""
     lines = b"".join(b"BT /F2 10 Tf 100 %d Td (3600 4200 3900) Tj ET\n" % (100 + 12 * i) for i in range(10))
@@ -110,20 +150,23 @@ def test_pdf_page_texts_drops_long_and_off_page_runs() -> None:
     assert texts is not None
     (edge,) = texts
     assert (edge.text, edge.box.x_min) == ("MEP", 0.0)
+    # Mọi dòng đều bị bỏ → `None`, không phải `()`: lớp chữ rỗng không được thay chỗ OCR.
+    assert _texts(b"BT /F2 4 Tf 50 700 Td (" + b"A" * 65 + b") Tj ET\n") is None
 
 
 def test_pdf_page_texts_caps_runs_and_chars(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tệp ác ý nhiều chữ: dừng ở trần số dòng (`MAX_TEXTS`) và trần số ký tự đọc (`_MAX_CHARS`, tính cả `\\r\\n`
-    PDFium chèn giữa hai đối tượng: 6 ký tự = `L0` `\\r\\n` `L1`)."""
+    """Tệp ác ý nhiều chữ: vượt trần số dòng (`MAX_TEXTS`) hay số ký tự (`_MAX_CHARS`, tính cả `\\r\\n` PDFium chèn
+    giữa hai đối tượng — 5 dòng `Ln` là ≥ 18 ký tự) → `None` (OCR cả trang), không cắt cụt; đúng trần thì giữ."""
     ops = b"".join(b"BT /F2 10 Tf 100 %d Td (L%d) Tj ET\n" % (100 + 12 * i, i) for i in range(5))
-    monkeypatch.setattr(pdf_text, "MAX_TEXTS", 3)
+    monkeypatch.setattr(pdf_text, "MAX_TEXTS", 5)
     texts = _texts(ops)
     assert texts is not None
-    assert [t.text for t in texts] == ["L0", "L1", "L2"]
-    monkeypatch.setattr(pdf_text, "_MAX_CHARS", 6)
-    texts = _texts(ops)
-    assert texts is not None
-    assert [t.text for t in texts] == ["L0", "L1"]
+    assert len(texts) == 5
+    monkeypatch.setattr(pdf_text, "MAX_TEXTS", 4)
+    assert _texts(ops) is None
+    monkeypatch.setattr(pdf_text, "MAX_TEXTS", 5)
+    monkeypatch.setattr(pdf_text, "_MAX_CHARS", 17)
+    assert _texts(ops) is None
 
 
 def test_pdf_page_texts_errors_follow_render_path() -> None:

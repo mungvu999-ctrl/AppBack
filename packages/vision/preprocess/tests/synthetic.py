@@ -129,6 +129,7 @@ def make_pdf(
     rects: Sequence[Rect] = (),
     ops: bytes = b"",
     forms: Sequence[bytes] = (),
+    crop: tuple[float, float, float, float] | None = None,
 ) -> bytes:
     """PDF tối giản `pages` trang cùng khổ `size` (point), cùng `/Rotate`, cùng nội dung.
 
@@ -140,6 +141,7 @@ def make_pdf(
     WinAnsi như PDF xuất từ CAD — byte `'` ra U+0027, byte 0xEB ra `ë` —, ảnh `BI … EI`).
     `forms` là chuỗi Form XObject (không mã hoá, `/BBox` bằng khổ trang): trang thấy `forms[0]`
     và `forms[i]` thấy `forms[i + 1]` dưới cùng tên `/Fn` — gọi bằng `/Fn Do` để lồng nhau.
+    `crop` là `/CropBox [x0 y0 x1 y1]` (gốc có thể khác 0 — PDF in một vùng của khổ lớn).
     """
     key, encrypt_dict = (None, b"") if encrypt == "none" else _standard_security(*_PASSWORDS[encrypt])
     content = _content_stream(rects) + ops
@@ -155,9 +157,10 @@ def make_pdf(
     width, height = size
     kids = b" ".join(b"%d 0 R" % (3 + i) for i in range(pages))
     objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[%s]/Count %d>>" % (kids, pages)]
+    crop_box = b"" if crop is None else b"/CropBox[%s]" % b" ".join(_number(v) for v in crop)
     objects += [
-        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %s %s]/Rotate %d/Contents %d 0 R/Resources%s>>"
-        % (_number(width), _number(height), rotate, 3 + pages + i, resources)
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %s %s]%s/Rotate %d/Contents %d 0 R/Resources%s>>"
+        % (_number(width), _number(height), crop_box, rotate, 3 + pages + i, resources)
         for i in range(pages)
     ]
     for i in range(pages):

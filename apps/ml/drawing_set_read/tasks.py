@@ -141,7 +141,7 @@ def _layer_too_large() -> Exception:
 async def _text_layer(
     storage: ObjectStorage, payload: DrawingSetReadPayload, page: PageRef
 ) -> tuple[TextPx, ...] | None:
-    """Chữ lớp PDF của trang; vắng → `None` (im lặng); hỏng, sai hợp đồng, quá trần → `None` kèm log (OCR thay).
+    """Chữ lớp PDF của trang; vắng hay rỗng → `None` (im lặng); hỏng, sai hợp đồng, quá trần → `None` kèm log.
 
     Lỗi kho tạm thời lan ra như khi đọc ảnh trang (hàng đợi thử lại chặng).
     """
@@ -150,7 +150,7 @@ async def _text_layer(
         data = await read_all_capped(
             storage, key, max_bytes=ARTIFACT_JSON_MAX_BYTES, too_large=_layer_too_large, on_missing=_no_text_layer
         )
-        return text_from_json(data).items
+        return text_from_json(data).items or None
     except _NoTextLayerError:
         return None
     except ValueError as exc:

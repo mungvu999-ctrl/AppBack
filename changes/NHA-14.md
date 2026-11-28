@@ -61,6 +61,28 @@ Pytest đích (`run.sh shell`; `apps/api/drawing_sets`, `apps/ml/drawing_set_rea
 tệp đó đạt 3/3 lần). Độ phủ dòng/nhánh: `pdf_text.py` 100/100 %, `drawing_set_read/tasks.py` 100/100 %,
 `drawing_sets/jobs.py` 96 % (dòng thiếu là hàm task mỏng có sẵn), `storage/keys.py` 97 %. Cổng đầy đủ: CI của PR.
 
+## Sửa theo review PR 133 (vòng 1)
+
+- CI `typecheck` (run 46189474287) đỏ: `tools/bench/muc3/readings.py` gọi `_read_one(_render_page(...))` theo chữ ký
+  cũ. Sửa caller (chủ file là lát bench NHA-10a; sửa tối thiểu cho khớp chữ ký mới).
+- Lớp chữ rỗng không còn thay chỗ OCR: `pdf_page_texts` trả `None` khi mọi dòng bị bỏ (không bao giờ `()`); task `ml`
+  coi `items` rỗng như không có lớp chữ.
+- Không cắt cụt im lặng: vượt `_MAX_CHARS` (đếm trước khi đọc) hay `MAX_TEXTS` → log + `None` (OCR).
+- Lớp chữ cũ: `_write_pages` xoá `texts/{i}.json` khi trang không còn lớp chữ, nên phân tích lại không bao giờ ghép JSON
+  cũ với PNG mới.
+- `jobs._text_layer` bắt thêm `pypdfium2.PdfiumError` (ngoài `VisionError`, `ValueError`), log kèm `exc_info` và
+  `file_id`. Lỗi pdfium trong khối `_open_page` vốn đã thành `FILE_CORRUPT`; nhánh này chặn phần lọt ra ngoài khối.
+- `_is_junk`: nửa cặp thay thế U+D800…U+DFFF là rác. `_item`: chuỗi rỗng → `None` (đúng docstring).
+- Chữ ẩn `3 Tr` (lớp OCR của PDF quét) bị bỏ qua `FPDFTextObj_GetTextRenderMode` — hàm công khai của `fpdf_edit.h`
+  trong PDFium mà pypdfium2 5.14 sinh binding. **Chưa chạy được trên máy** (Docker tắt), CI xác nhận.
+- Test thêm: ngưỡng rác đúng biên (99 sạch + 1 rác → `None`, 199 + 1 → giữ), `/CropBox [100 100 600 800]` so với
+  vết mực (một mình và cùng `/Rotate 90`), chữ ẩn, nửa cặp thay thế, mọi dòng bị bỏ → `None`, trần → `None`, lớp
+  chữ rỗng → OCR, xoá lớp chữ cũ khi phân tích lại, `PdfiumError` không làm hỏng tác vụ, và một test nối hai chặng
+  thật `tests/test_drawing_set_text_layer.py` (`analyze_set` trên PDF vector rồi `read_pages` với bộ đọc luôn ném →
+  `read=True`, chữ đúng). Test đặt ở `tests/` vì `.importlinter` cấm `apps.api` và `apps.ml` nhập nhau.
+- Cổng vòng này: Docker của máy đang tắt, người điều phối dặn không khởi động lại → mọi bước cổng trên máy **chưa
+  chạy**; kiểm bằng CI của PR.
+
 ## Đo trên PDF thật (`F:/runs/bench-3d`, 7 tệp, 8 trang)
 
 Chạy trong container verify, ảnh dựng đúng `PAGE_MAX_PIXELS` như tác vụ phân tích. Cột OCR là **RapidOCR mặc định
@@ -91,3 +113,13 @@ cũ không đổi: `git diff origin/main -- apps/worker/pipeline_orchestrate` r�
 - NO-640 — Chưa đo lớp chữ PDF trên bộ hồ sơ PDF thật xuất từ CAD (chỉ 1 trang có lớp chữ trong `F:/runs/bench-3d`,
   là tệp dựng tay không dấu); ngưỡng rác và cách tách dòng chưa hiệu chỉnh. Nguyên nhân gốc: chưa có bộ PDF vector có
   đáp án. Chủ: người điều phối (dữ liệu đo). Mức P2. Mở.
+- NO-641 — Ngưỡng rác 1 % tính trên cả trang: vài nhãn VNI (`PHOØNG NGUÛ`) giữa hàng trăm chữ số kích thước bị pha
+  loãng dưới 1 %, trang được nhận và các nhãn rác thay chỗ OCR. Nguyên nhân gốc: phán xét theo trang, không theo dòng
+  (đường sửa: bỏ dòng có ký tự rác, hay bỏ trang khi một dòng chữ có dấu là rác). Chủ: `packages/vision/preprocess/
+  pdf_text.py` (NHA-14). Mức P2. Mở (review PR 133).
+- NO-642 — PDF CAD có kích thước xuất thành đường cong (chữ SHX/outline) mà khung tên là chữ thật: lớp chữ được nhận
+  dù chỉ phủ khung tên, trang mất OCR cho phần kích thước. Nguyên nhân gốc: chưa đo độ phủ của lớp chữ so với mực trên
+  trang. Chủ: `pdf_text.py` + `apps/ml/drawing_set_read` (NHA-14). Mức P2. Mở (review PR 133).
+- NO-643 — `µ` đang được phép như ký hiệu bản vẽ nhưng cũng là chữ `à` của TCVN3; trang TCVN3 chỉ dùng `µ` (hiếm)
+  lọt qua bộ dò. Nguyên nhân gốc: danh sách ký hiệu cho phép chọn tay, chưa đối chiếu bảng TCVN3. Chủ: `pdf_text.py`
+  (NHA-14). Mức P3. Mở (review PR 133).

@@ -23,6 +23,7 @@ import logging
 from dataclasses import dataclass
 from typing import Final
 
+import pypdfium2 as pdfium  # type: ignore[import-untyped]  # pypdfium2 5.14 không có py.typed
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -121,29 +122,31 @@ async def _snapshot(sessionmaker: async_sessionmaker[AsyncSession], set_id: str)
     return project_id, [_File(*row) for row in rows]
 
 
-def _render_page(kind: str, data: bytes, index: int) -> tuple[bytes, bytes | None]:
+def _render_page(kind: str, data: bytes, index: int, file_id: str) -> tuple[bytes, bytes | None]:
     """`(PNG một trang ≤ PAGE_MAX_PIXELS, text.json lớp chữ PDF hay None)` (đồng bộ, PDFium/PIL — luồng phụ, R-23).
 
     Ảnh PNG/JPEG là một trang: nạp có giảm mẫu về trần trang (`load_raster_fit`, NO-567) — tờ quét lớn hơn trần
     trang, kể cả hơn 40 Mpx của #7 (DS-391 5832x7027), được co thay vì `IMAGE_TOO_LARGE`; chỉ tờ khai quá
-    `PAGE_DECODE_MAX_PIXELS` mới bị từ chối. Ảnh không có lớp chữ.
+    `PAGE_DECODE_MAX_PIXELS` mới bị từ chối. Ảnh không có lớp chữ. `file_id` chỉ để ghi log.
     """
     if kind != "pdf":
         image = load_raster_fit(data, max_pixels=PAGE_MAX_PIXELS, decode_max_pixels=PAGE_DECODE_MAX_PIXELS)
         return encode_png(image), None
     image = render_pdf_page(data, index, max_pixels=PAGE_MAX_PIXELS)
-    return encode_png(image), _text_layer(data, index, image.width_px, image.height_px)
+    return encode_png(image), _text_layer(data, index, image.width_px, image.height_px, file_id)
 
 
-def _text_layer(data: bytes, index: int, width_px: int, height_px: int) -> bytes | None:
+def _text_layer(data: bytes, index: int, width_px: int, height_px: int, file_id: str) -> bytes | None:
     """`text.json` lớp chữ của trang PDF theo khung ảnh vừa dựng (NHA-14); không có lớp chữ dùng được → `None`.
 
-    Trích hỏng không bao giờ làm hỏng trang: ghi log rồi `None`, worker `ml` đọc trang đó bằng OCR như trước.
+    Trích hỏng không bao giờ làm hỏng trang (ảnh đã dựng được): lỗi có mã, sai hợp đồng hay `PdfiumError` lọt khỏi
+    `_open_page` → ghi log kèm traceback rồi `None`, worker `ml` đọc trang đó bằng OCR như trước.
     """
     try:
         texts = pdf_page_texts(data, index, width_px, height_px)
-    except (VisionError, ValueError) as exc:
-        _log.warning("drawing_set_page_text_failed", extra={"page": index, "error": str(exc)})
+    except (VisionError, ValueError, pdfium.PdfiumError) as exc:
+        extra = {"file_id": file_id, "page": index, "error": str(exc)}
+        _log.warning("drawing_set_page_text_failed", extra=extra, exc_info=True)
         return None
     return None if texts is None else text_to_json(TextResult(items=texts))
 
@@ -166,14 +169,17 @@ async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, fil
     written: list[int] = []
     for index in range(file.page_count if file.sniffed_kind == "pdf" else 1):
         try:
-            png, text_layer = await asyncio.to_thread(_render_page, file.sniffed_kind, data, index)
+            png, text_layer = await asyncio.to_thread(_render_page, file.sniffed_kind, data, index, file.id)
         except VisionError as exc:
             _log.warning("drawing_set_page_unrenderable", extra={"file_id": file.id, "page": index, "code": exc.code})
             continue
         key = drawing_set_page(project_id, set_id, file.id, index)
         await storage.put(key, png, content_type="image/png", max_bytes=len(png))
-        if text_layer is not None:
-            text_key = drawing_set_page_text(project_id, set_id, file.id, index)
+        text_key = drawing_set_page_text(project_id, set_id, file.id, index)
+        if text_layer is None:
+            # Lượt phân tích lại: lớp chữ cũ không được đi cặp với ảnh mới (xoá vắng là no-op).
+            await storage.delete(text_key)
+        else:
             await storage.put(text_key, text_layer, content_type="application/json", max_bytes=len(text_layer))
         written.append(index)
     return written

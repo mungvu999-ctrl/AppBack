@@ -136,7 +136,8 @@ def make_pdf(
     bộ lọc Standard RC4-40: `owner_only` mở được bằng mật khẩu người dùng rỗng,
     `user_password` thì không. `rects` là `(x, y, rộng, cao, (r, g, b))` với màu
     trong `[0, 1]` và gốc toạ độ ở góc **dưới**-trái như PDF quy định. `ops` là lệnh
-    content stream thô nối sau `rects` (nét `m l S`, chữ `/F1` Helvetica, ảnh `BI … EI`).
+    content stream thô nối sau `rects` (nét `m l S`, chữ `/F1` Helvetica mã Standard, `/F2` Helvetica mã
+    WinAnsi như PDF xuất từ CAD — byte `'` ra U+0027, byte 0xEB ra `ë` —, ảnh `BI … EI`).
     `forms` là chuỗi Form XObject (không mã hoá, `/BBox` bằng khổ trang): trang thấy `forms[0]`
     và `forms[i]` thấy `forms[i + 1]` dưới cùng tên `/Fn` — gọi bằng `/Fn Do` để lồng nhau.
     """
@@ -148,7 +149,8 @@ def make_pdf(
         """Mục `/XObject` trỏ `forms[index]` dưới tên `/Fn`; hết chuỗi thì rỗng."""
         return b"/XObject<</Fn %d 0 R>>" % (first_form + index) if index < len(forms) else b""
 
-    font = b"/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>" if ops else b""
+    helvetica = b"/Type/Font/Subtype/Type1/BaseFont/Helvetica"
+    font = b"/Font<</F1<<%s>>/F2<<%s/Encoding/WinAnsiEncoding>>>>" % (helvetica, helvetica) if ops else b""
     resources = b"<<" + font + next_form(0) + b">>"
     width, height = size
     kids = b" ".join(b"%d 0 R" % (3 + i) for i in range(pages))

@@ -30,9 +30,9 @@ from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.domain.drawing_set.set_analysis import VIEW_MIN_AREA
 from packages.messaging import PermanentError
 from packages.messaging.payloads.drawing_sets import DrawingSetAnalyzePayload, DrawingSetPublishPayload
-from packages.ml_contracts.artifacts import BoxPx, TextPx
+from packages.ml_contracts.artifacts import BoxPx, TextPx, text_from_json
 from packages.ml_contracts.drawing_sets import READ_BUDGET_S, PageReadingDoc, ReadingBox, reading_to_json
-from packages.storage.keys import drawing_set_original, drawing_set_page, drawing_set_reading
+from packages.storage.keys import drawing_set_original, drawing_set_page, drawing_set_page_text, drawing_set_reading
 from packages.storage.local import LocalDiskStorage
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.drawing_sets import make_drawing_set, make_set_file
@@ -40,7 +40,7 @@ from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.clock import FakeClock
 from packages.testing.fixtures.messaging import queued_payloads
 from packages.vision.preprocess import RgbImage, VisionError, encode_png, load_raster
-from packages.vision.preprocess.tests.synthetic import png_declaring
+from packages.vision.preprocess.tests.synthetic import make_pdf, png_declaring
 
 Maker = async_sessionmaker[AsyncSession]
 Sent = list[tuple[str, dict[str, Any], float | None]]
@@ -193,6 +193,60 @@ async def test_analyze_skips_unrenderable_page(
     assert _read_pages(sent) == [(png, 0)]
 
 
+async def _object(storage: LocalDiskStorage, key: str) -> bytes | None:
+    """Bytes của object nhỏ `key`, `None` khi vắng."""
+    if await storage.stat(key) is None:
+        return None
+    return b"".join([chunk async for chunk in storage.open_read(key)])
+
+
+async def test_analyze_stores_text_layer_only_for_pdf_pages_with_text(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, sent: Sent
+) -> None:
+    """NHA-14: trang PDF có chữ thật → `texts/{i}.json` theo khung PNG của trang; PDF không chữ và ảnh PNG → không."""
+    project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
+    plain = await _analyzing_set(db_sessionmaker, local_storage)
+    vector = make_pdf(PDF_PAGES, ops=b"BT /F2 40 Tf 100 700 Td (+3.600) Tj ET\n")
+    key = drawing_set_original(project_id, set_id, pdf, "pdf")
+    await local_storage.put(key, vector, content_type="application/pdf", max_bytes=len(vector))
+    for current in (set_id, plain[1]):
+        assert await analyze_set(db_sessionmaker, local_storage, current, fake_clock) is True
+    for page in range(PDF_PAGES):
+        layer = await _object(local_storage, drawing_set_page_text(project_id, set_id, pdf, page))
+        image = await _object(local_storage, drawing_set_page(project_id, set_id, pdf, page))
+        assert layer is not None
+        assert image is not None
+        (item,) = text_from_json(layer).items
+        with Image.open(io.BytesIO(image)) as rendered:
+            width, height = rendered.size
+        assert (item.text, item.confidence) == ("+3.600", 1.0)
+        assert item.box.x_max <= width
+        assert item.box.y_max <= height
+    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, png, 0)) is None
+    plain_project, plain_set, (plain_pdf, _) = plain
+    assert await _object(local_storage, drawing_set_page_text(plain_project, plain_set, plain_pdf, 0)) is None
+
+
+async def test_analyze_text_layer_failure_keeps_page_for_ocr(
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    sent: Sent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Trích lớp chữ hỏng (lỗi có mã của PDFium) chỉ ghi log: trang vẫn có ảnh và vẫn vào lượt đọc (OCR)."""
+
+    def broken(data: bytes, page_index: int, width_px: int, height_px: int) -> None:
+        """Bộ trích luôn hỏng."""
+        raise VisionError("FILE_CORRUPT")
+
+    monkeypatch.setattr(jobs, "pdf_page_texts", broken)
+    project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
+    assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
+    assert _read_pages(sent) == [(pdf, 0), (pdf, 1), (png, 0)]
+    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, pdf, 0)) is None
+
+
 async def test_analyze_stops_when_set_changed_midway(
     db_sessionmaker: Maker,
     local_storage: LocalDiskStorage,
@@ -226,7 +280,9 @@ def test_render_page_downsamples_scan_over_decoder_default() -> None:
     scan.save(buffer, format="PNG")
     with pytest.raises(VisionError, match="IMAGE_TOO_LARGE"):
         load_raster(buffer.getvalue())
-    with Image.open(io.BytesIO(jobs._render_page("png", buffer.getvalue(), 0))) as page:
+    png, text_layer = jobs._render_page("png", buffer.getvalue(), 0)
+    assert text_layer is None
+    with Image.open(io.BytesIO(png)) as page:
         width, height = page.size
     assert width * height <= jobs.PAGE_MAX_PIXELS
     assert width * height > 0.99 * jobs.PAGE_MAX_PIXELS

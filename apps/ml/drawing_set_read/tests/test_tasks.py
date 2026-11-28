@@ -19,7 +19,7 @@ from apps.ml.runtime.tasks_util import InferContext
 from packages.core.clock import SystemClock
 from packages.core.ids import new_id
 from packages.messaging import PermanentError
-from packages.ml_contracts.artifacts import BoxPx, TextPx
+from packages.ml_contracts.artifacts import ARTIFACT_JSON_MAX_BYTES, BoxPx, TextPx, TextResult, text_to_json
 from packages.ml_contracts.drawing_sets import (
     BOXES_PER_PAGE_MAX,
     DRAWING_SET_READ_TASK,
@@ -28,7 +28,7 @@ from packages.ml_contracts.drawing_sets import (
     reading_from_json,
 )
 from packages.ml_contracts.payloads import ModelRef
-from packages.storage.keys import drawing_set_page, drawing_set_reading
+from packages.storage.keys import drawing_set_page, drawing_set_page_text, drawing_set_reading
 from packages.storage.local import LocalDiskStorage
 from packages.vision.preprocess import RgbImage, encode_png
 
@@ -284,3 +284,41 @@ def test_box_cap_keeps_largest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tasks, "split_views", lambda gray: many)
     kept = tasks._boxes(np.zeros((10, 10), np.uint8))
     assert [b.x0 for b in kept] == [i * 10 for i in range(2, BOXES_PER_PAGE_MAX + 2)]
+
+
+LAYER: Final = TextPx(text="+3.600", box=BoxPx(x_min=600, y_min=200, x_max=700, y_max=230), confidence=1.0)
+
+
+def _store_layer(storage: LocalDiskStorage, payload: DrawingSetReadPayload, index: int, body: bytes) -> None:
+    """Ghi lớp chữ PDF của trang `index` đúng khoá `drawing_set.analyze` ghi (NHA-14)."""
+    page = payload.pages[index]
+    key = drawing_set_page_text(payload.project_id, payload.set_id, page.file_id, page.page_index)
+    asyncio.run(storage.put(key, body, content_type="application/json", max_bytes=len(body)))
+
+
+def test_text_layer_replaces_ocr(context: LocalDiskStorage) -> None:
+    """NHA-14: trang có lớp chữ PDF lấy chữ từ đó (`read=True`), không gọi bộ đọc — kể cả trang sau hạn OCR;
+    trang không có lớp chữ vẫn OCR như cũ."""
+    payload = _payload(pages=3)
+    _store_pages(context, payload)
+    layer = text_to_json(TextResult(items=(LAYER,)))
+    _store_layer(context, payload, 0, layer)
+    _store_layer(context, payload, 2, layer)
+    reader = FixedReader()
+    ticks = iter([0.0, 0.0, 100.0])
+    assert asyncio.run(read_pages(context, payload, reader, deadline=10.0, clock=lambda: next(ticks))) == 3
+    docs = [reading_from_json(_reading(context, payload, i) or b"") for i in range(3)]
+    assert [(d.read, d.texts) for d in docs] == [(True, (LAYER,)), (True, (WORD,)), (True, (LAYER,))]
+    assert reader.calls == 1
+
+
+@pytest.mark.parametrize("body", [b"{rac", b'{"schema_version": 1}', b"x" * (ARTIFACT_JSON_MAX_BYTES + 1)])
+def test_corrupt_text_layer_falls_back_to_ocr(context: LocalDiskStorage, body: bytes) -> None:
+    """Lớp chữ hỏng, sai hợp đồng hay quá trần → bỏ qua (ghi log), trang đọc bằng OCR như không có lớp chữ."""
+    payload = _payload(pages=1)
+    _store_pages(context, payload)
+    _store_layer(context, payload, 0, body)
+    reader = FixedReader()
+    assert asyncio.run(read_pages(context, payload, reader)) == 1
+    assert reading_from_json(_reading(context, payload, 0) or b"").texts == (WORD,)
+    assert reader.calls == 1

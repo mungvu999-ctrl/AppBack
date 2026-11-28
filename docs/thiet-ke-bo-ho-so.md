@@ -187,7 +187,7 @@ Nét ridge/hip/valley, lỗ thoát nước, ô lấy sáng, ống khói, dormer:
 |---|---|---|
 | 1 | Mái bằng (kèm tum, sân thượng); dốc 1 mái (shed); 2 mái (gable); 4 mái (hip) trên đường bao gần chữ nhật | Một `roof-segment` là đủ; chiếm đa số nhà thấp tầng. |
 | 1 | Mái **hip/gable** giao nhau chữ L/T/U | Ghép chữ nhật chồng nhau, Pascal tự giải khe mái (Câu 5 bước 4). |
-| 1, có điều kiện | Mái **bằng** chữ L/T/U | Hai tấm `flat` chồng nhau cho hai tấm đồng phẳng đem cộng CSG; bộ test của vendor không có ca này (SA: `roof-system-intersection.test.ts`). Chỉ nhận vào đợt 1 khi lát NHA-02 có fixture dựng hình thật chạy đúng; chưa có thì coi là "hình phức tạp, hãy vẽ tay". |
+| 1, có điều kiện | Mái **bằng** chữ L/T/U | Hai tấm `flat` chồng nhau cho hai tấm đồng phẳng đem cộng CSG; bộ test của vendor không có ca này (SA: `roof-system-intersection.test.ts`). Chỉ nhận vào đợt 1 khi lát NHA-02 có fixture dựng hình thật chạy đúng; chưa có thì coi là "hình phức tạp, hãy vẽ tay". **Đã nhận từ NHA-10f:** trang 3D thật cộng CSG các tấm thành một tấm liền (ca `l_flat`, `u_flat` ở `e2e/nha10/house-roof.spec.ts` của AppFront, `changes/NHA-10f.md`). |
 | 1 | Tum trên sân thượng | Mái của tum + một tấm `flat` phủ tầng ngay dưới (Câu 3). |
 | Sau | Mái một dốc (shed) nhiều khối; mái nhiều cấp nói chung | Shed không che được mặt anh em và bỏ vỏ tường khi có nhiều mặt (SA: `roof-system.tsx:1063-1071,2001`). Mái nhiều cấp cần độ dời XY giữa các tầng (Câu 3). |
 | Sau | Mái Thái, mái Nhật | Về hình học là hip (đổi độ dốc, độ đua) hoặc `dutch`; cần nhận dạng riêng nên để sau khi có số đo hip. |

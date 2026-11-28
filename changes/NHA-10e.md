@@ -40,7 +40,8 @@ DS-571 và DS-264 còn mang `OPEN_ENVELOPE` nên bị M-15 từ chối trước 
 
 - NO-624 — Mái `flat`/một dốc trên đường bao nhiều chữ nhật (nhà chữ L) bị `build_roof` từ chối
   (`apps/api/drawing_sets/assembly.py`, nhánh `_SINGLE_FACE`). Trên dữ liệu thật đây là 2/8 tầng, và là chỗ gần có
-  mái nhất. Chủ: lát ráp mái kế tiếp. P2. Mở.
+  mái nhất. Chủ: lát ráp mái kế tiếp. P2. **Đóng** cho mái bằng ở NHA-10f (`changes/NHA-10f.md`); mái một dốc nhiều
+  chữ nhật vẫn bị từ chối theo thiết kế.
 - NO-625 — Phòng máy nhận ra không liền nhau (`split`) thì không có mái: 4/8 tầng. Cần quyết lấy đường bao từ tường
   bao thay cho hợp các phòng, hay nới ngưỡng nối. Chủ: lát ráp mái kế tiếp. P2. Mở.
 - NO-626 — Tầng mang mái hỏng `NOT_A_FLOOR_PLAN` (mặt bằng mái, tầng thượng ít tường): 2/8 tầng không có lớp để ráp.

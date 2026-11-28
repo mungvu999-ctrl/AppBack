@@ -47,8 +47,14 @@ Không có cách sắp thứ tự hay dời tấm nào ở phía BE đáng tin c
 
 - NO-624 — **Mở lại, đổi chủ.** BE không được phát mái bằng nhiều tấm cho tới khi trang 3D dựng mái bằng nhiều tấm
   không qua CSG đồng phẳng (ví dụ hợp 2D đường bao các tấm rồi đùn). Chủ: bộ dựng mái của trang 3D (AppFront). P2.
+  Bản sửa phía trang 3D đang ở AppFront PR 119 (chưa gộp); khi nó vào `master` thì áp lại mã của `f6c4b738` và chạy
+  lại DS-267 trên BE thật.
 - NO-625 — **Đóng, không sửa ở bộ dựng mái.** Gốc là khâu tách hình (một hình hai mặt bằng) và máy thiếu phòng; xem
-  `MULTIPLE_PLANS`. Việc còn lại thuộc khâu đọc bộ hồ sơ.
+  `MULTIPLE_PLANS`. Phần việc còn lại chuyển sang NO-632.
+- NO-632 — Bốn tầng mái thật (DS-466, DS-254, DS-571, DS-264; bảng của `changes/NHA-10e.md`) không có mái vì đường
+  bao phòng tách thành hai khối lớn: hình chứa hai mặt bằng (`MULTIPLE_PLANS`, thấy ở DS-466 và DS-571) hoặc máy thiếu
+  phòng ở giữa. Chưa có lát nào nhận việc tách một hình thành từng mặt bằng trước khi đọc tầng. Chủ: khâu đọc bộ hồ
+  sơ (tách hình). P2. Mở.
 - NO-630 — Trang 3D khoá luồng chính hàng chục giây khi cộng CSG các tấm mái, và treo với một số hình; chưa đo mái
   dốc nhiều chữ nhật (đã cho phát từ NHA-02) có ca tương tự hay không. Chủ: bộ dựng mái của trang 3D (AppFront). P2. Mở.
 - NO-631 — Trang 3D mở ở một tầng với "Tường: cắt", nên mái của tầng khác không hiện. Bài kiểm có đường dự phòng chọn

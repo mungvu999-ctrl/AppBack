@@ -570,11 +570,11 @@ async def test_assemble_floor_skips_work_that_vanished_after_selection(
     house = await _house(db_sessionmaker, fake_clock)
     running = await _house(db_sessionmaker, fake_clock, _Plan(run_status="running"))
     (floor,) = house.floors
-    due = assembly._Due(house.set_id, floor.view_id, floor.row.pk)
+    due = assembly.Due(house.set_id, floor.view_id, floor.row.pk)
     vanished = [
         replace(due, view_id="dsv_khong_co_mai"),
         replace(due, floor_pk=-1),
-        assembly._Due(running.set_id, running.floors[0].view_id, running.floors[0].row.pk),
+        assembly.Due(running.set_id, running.floors[0].view_id, running.floors[0].row.pk),
     ]
     async with db_sessionmaker() as db:
         for item in vanished:
@@ -741,7 +741,7 @@ def test_frozen_proposal_treats_an_unreadable_snapshot_as_absent(building: Any) 
 )
 def test_envelope_refusal_reads_the_quality_checks_of_the_run(summary: Any, expected: str | None) -> None:
     """M-15: hai mã kiểm bao che làm phòng không tin được; mọi thứ khác để hình học tự quyết."""
-    assert assembly._envelope_refusal(summary) == expected
+    assert assembly.envelope_refusal(summary) == expected
 
 
 def test_schedule_is_registered_once_a_minute() -> None:

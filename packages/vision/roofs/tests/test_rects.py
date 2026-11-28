@@ -292,7 +292,7 @@ def test_lower_outline_takes_every_upper_room_as_cover() -> None:
         ([_box(0, 0, 8000, 6000)], [_box(-1000, -1000, 9000, 8000)]),  # tầng trên nhô ra mọi phía
     ],
 )
-def test_lower_outline_is_none_when_no_part_is_deep_enough(lower: list[XY], upper: list[XY]) -> None:
+def test_lower_outline_is_none_when_no_part_is_deep_enough(lower: list[list[XY]], upper: list[list[XY]]) -> None:
     """Không phần hở nào rộng quá 1,5 m → không có mái tầng thấp."""
     assert lower_outline(lower, 100, upper, 100, (0, 0), 1500) is None
 
@@ -305,7 +305,7 @@ def test_lower_outline_is_none_when_no_part_is_deep_enough(lower: list[XY], uppe
         ([], "no_rooms"),
     ],
 )
-def test_lower_outline_refuses_what_one_roof_cannot_cover(upper: list[XY], expected: str) -> None:
+def test_lower_outline_refuses_what_one_roof_cannot_cover(upper: list[list[XY]], expected: str) -> None:
     """Phần hở rời nhiều khối, có lỗ, hay tầng trên không có phòng → mã từ chối, không đoán."""
     lower = [_box(0, 0, 8000, 10000)] if expected == "split" else [_box(0, 0, 12000, 12000)]
     assert lower_outline(lower, 100, upper, 100, (0, 0), 1500) == expected

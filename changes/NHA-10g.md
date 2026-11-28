@@ -1,0 +1,60 @@
+# NHA-10g — mái bằng trên đường bao nhiều chữ nhật (NO-624), áp lại sau khi trang 3D dựng được
+
+Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.C Câu 2, dòng "Mái bằng chữ L/T/U" (nhận có điều kiện: bộ dựng hình thật phải
+dựng đúng các tấm `flat` chồng nhau). NHA-10f đã thử đúng thay đổi này rồi rút lại vì trang 3D treo khi cộng CSG các
+tấm đồng phẳng. Điều kiện ấy nay được đáp ứng ở AppFront PR 119 (nhánh `fix/no-624-flat-roof-merge`): mái gồm toàn tấm
+bằng thẳng trục, cùng cao độ và độ dày được dựng thẳng từ hợp các hình chữ nhật, không qua CSG.
+
+**PR này phụ thuộc AppFront PR 119. Không gộp trước khi PR 119 vào `master` và `tools/contract/APPFRONT_SHA` (tệp được
+bảo vệ, do người điều phối đổi) trỏ tới một commit có nó:** `deploy.yml` dựng ảnh `web` từ ghim ấy, nên gộp sớm thì
+bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
+
+## Thay đổi
+
+- `packages/domain/spatial/roof_build.py`: `roof_nodes` phát mỗi chữ nhật một `roof-segment` `flat` cùng cao độ. Chỉ
+  còn mái một dốc (`shed`) bị từ chối trên nhiều chữ nhật.
+- `apps/api/drawing_sets/assembly.py`: `_SINGLE_FACE` chỉ còn `shed`, nên `build_roof` không trả `ROOF_SHAPE_COMPLEX`
+  cho mái bằng trên đường bao 2–n chữ nhật nữa.
+- Test viết trước ở NHA-10f, giữ nguyên: `test_flat_roof_spans_several_rects`,
+  `test_build_roof_puts_a_flat_roof_on_an_l_shaped_floor`, hai ca golden `l_flat` và `u_flat`
+  (`packages/vision/roofs/tests/data/roof_golden.json`).
+- Mã, test và golden lấy nguyên từ commit `f6c4b738` (nhánh của PR 129); chỉ sửa một câu docstring từng nói trang 3D
+  "cộng CSG" các tấm. Không đổi hợp đồng, OpenAPI hay migration.
+
+## Kiểm chứng
+
+- Cổng nhanh (`bash tools/verify/run.sh verify --fast`): **đạt** sáu bước đã chạy — ruff format, ruff check,
+  mypy --strict, lint-imports, pytest bị ảnh hưởng (205 tệp test; độ phủ tập file bị chạm dòng 100 % · nhánh 100 %),
+  openapi. Cổng đầy đủ để CI.
+- Chạy thật bộ DS-267 (chín trang) qua trình duyệt trên stack `nha10`, ML trên GPU, bằng bài
+  `e2e/fullstack/houseset.fullstack.ts` của AppFront (bản của AppFront PR 118): **đạt**, hai lượt (8,3 và 6,1
+  phút). Ở cả hai lượt, hai tầng mang mái đều có mái: một mái bằng 2 tấm và một mái bằng 3 tấm (chính mái từng làm trang 3D treo ở
+  NHA-10f). Bài kiểm mở trang 3D của dự án, thấy mái do máy dựng, bấm "Duyệt mái", tải lại vẫn "Bạn đã duyệt"; trong
+  DB mái 2 tấm là `source: human, reviewed: true`, mái 3 tấm còn `source: ai, reviewed: false` (bài chỉ duyệt một mái).
+- Cách đưa mã lên stack: ảnh `api`/`worker`/`beat` của `main` `5c7f7bd5`, chép đè hai tệp `.py` của lát này vào
+  container rồi khởi động lại; `web` nhận bản `pnpm build` của nhánh PR 119 (lượt 1 ở `1b0d555c`, lượt 2 ở
+  `b015276b`) chép vào thư mục nginx phục vụ. Không dựng lại ảnh Docker, nên đây không phải ảnh mà CI hay bản triển
+  khai sẽ dựng.
+
+## Giới hạn
+
+- Mới một bộ hồ sơ thật (DS-267) có mái bằng nhiều tấm; sáu bộ còn lại của NHA-10e không đổi kết quả vì chúng hỏng ở
+  khâu khác (NO-626, NO-632).
+- Trang 3D chỉ bỏ CSG khi mọi tấm của mái đều bằng, thẳng trục, cùng cao độ và độ dày, không phụ kiện khoét mái, không
+  mái khác cùng tầng chồng lên. Mái BE phát thoả các điều kiện này; người dùng sửa mái (thêm ống khói, cửa mái, xoay
+  một tấm) thì mái quay về đường CSG và có thể đứng hình trở lại (NO-633).
+- Không đo trên máy yếu hơn; thời gian mỗi lượt gồm cả pipeline ML của chín trang.
+- `docs/thiet-ke-bo-ho-so.md` dòng 190 và trạng thái NO-624 trong `changes/NHA-10e.md`, `changes/NHA-10f.md` đang được
+  sửa ở PR 129 (chưa gộp); lát này không đụng các tệp đó để tránh xung đột. Sau khi cả hai vào `main` cần một commit
+  ghi "đạt ở NHA-10g".
+
+## Nợ và việc chưa làm
+
+- NO-624 — **Đóng khi PR này và AppFront PR 119 cùng vào nhánh chính** và `APPFRONT_SHA` đã trỏ tới commit có PR 119.
+- NO-619 — đóng cùng lúc: "Duyệt mái" đã chạy trên BE thật với một bộ hồ sơ thật có mái.
+- NO-633 — Mái bằng nhiều tấm mà người dùng gắn phụ kiện khoét mái (ống khói, cửa mái, cửa trời — có nút sẵn trong
+  bảng "Roof"), kể cả lúc phụ kiện mới là bản xem trước, quay về đường CSG và có thể làm trang 3D đứng hình. Suy ra
+  từ mã (phiên merge-review của AppFront PR 119), chưa tái hiện. Chủ: bộ dựng mái của trang 3D (AppFront). P2. Mở.
+- NO-630 — còn mở cho mái dốc nhiều chữ nhật và mái bằng lệch trục hoặc khác độ dày.
+- Bản chép `roof_golden.json` phía AppFront chưa có `l_flat`/`u_flat`; không bài kiểm tự động nào so hai bản. Chủ:
+  AppFront. P3. Mở.

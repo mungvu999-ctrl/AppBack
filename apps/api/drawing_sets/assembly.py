@@ -33,6 +33,7 @@ from sqlalchemy import ColumnElement, Text, func, or_, select, true
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.selectable import LateralFromClause
 
 from apps.api.drawings.runs import FINAL_RUN_STATUSES
 from apps.api.spatial_read.codec import DocumentCorruptError
@@ -72,7 +73,7 @@ FROZEN_VERSION: Final = 1
 """`schemaVersion` của bản đề xuất đóng băng trong `building.confirmed` (N60 ghi; route đọc và tác vụ này kiểm)."""
 
 _ACTOR_NAME: Final = "hệ thống AI"  # tên hiển thị của pipeline (`apps.worker`; `apps.api` không được nhập worker)
-_FLOOR_MODES: Final = ("floor", "newFloor")
+FLOOR_MODES: Final = ("floor", "newFloor")
 _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân thượng/ban công nhận theo tên (`open_air_room`)
 _FORMS: Final = frozenset({"flat", "shed", "gable", "hip"})
 _SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
@@ -150,10 +151,24 @@ def _newer_set_on_floor() -> ColumnElement[bool]:
             other_set.status == "confirmed",
             other_set.deleted_at.is_(None),
             other_view.excluded.is_(False),
-            other_view.target_mode.in_(_FLOOR_MODES),
+            other_view.target_mode.in_(FLOOR_MODES),
             other_set.building.contains(_frozen_roof(other_view.id)),
         )
         .exists()
+    )
+
+
+def latest_run() -> LateralFromClause:
+    """Câu con LATERAL: lượt chạy mới nhất chưa bị thay của tầng `FloorRow` đang xét (cột `id`, `status`).
+
+    Dùng chung cho lô ráp mái (`_due`) và lô chồng tầng (`stacking`): cả hai coi tầng "xong" theo cùng một lượt chạy.
+    """
+    return (
+        select(PipelineRunRow.id, PipelineRunRow.status)
+        .where(PipelineRunRow.floor_pk == FloorRow.pk, PipelineRunRow.superseded_by.is_(None))
+        .order_by(PipelineRunRow.created_at.desc(), PipelineRunRow.id.desc())
+        .limit(1)
+        .lateral("run")
     )
 
 
@@ -164,13 +179,7 @@ async def _due(db: AsyncSession, batch: int) -> list[_Due]:
     bám theo tường mới. Điều kiện "bản đóng băng có mái cho hình này" là phép chứa JSONB, nên tầng không mang mái
     không bao giờ vào lô. Tầng mà một bộ mới hơn cũng mang mái thì thuộc về bộ đó (`_newer_set_on_floor`).
     """
-    run = (
-        select(PipelineRunRow.id, PipelineRunRow.status)
-        .where(PipelineRunRow.floor_pk == FloorRow.pk, PipelineRunRow.superseded_by.is_(None))
-        .order_by(PipelineRunRow.created_at.desc(), PipelineRunRow.id.desc())
-        .limit(1)
-        .lateral("run")
-    )
+    run = latest_run()
     stmt = (
         select(DrawingSetRow.id, DrawingSetViewRow.id, FloorRow.pk)
         .select_from(DrawingSetRow)
@@ -186,7 +195,7 @@ async def _due(db: AsyncSession, batch: int) -> list[_Due]:
             Project.deleted_at.is_(None),
             DrawingSetRow.building.contains(_frozen_roof(DrawingSetViewRow.id)),
             DrawingSetViewRow.excluded.is_(False),
-            DrawingSetViewRow.target_mode.in_(_FLOOR_MODES),
+            DrawingSetViewRow.target_mode.in_(FLOOR_MODES),
             FloorRow.deleted_at.is_(None),
             run.c.status.in_(FINAL_RUN_STATUSES),
             ~_newer_set_on_floor(),

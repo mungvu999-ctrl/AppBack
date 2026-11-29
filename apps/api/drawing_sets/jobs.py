@@ -16,6 +16,7 @@ Worker nhập module này (`discover_jobs`), nên chỉ nhập `packages.*` và 
 Máy chỉ đề xuất (loại, tên, tầng, câu hỏi); không hình nào có đích — người duyệt chọn ở N59 (K-32a §1).
 
 Thêm lịch `drawing_set.assemble` (NHA-07a): mỗi phút ráp mái AI cho tầng của bộ đã xác nhận; lõi ở `assembly.py`.
+Cùng lịch đó chồng các cặp tầng liền nhau và kiểm luật nhóm X (NHA-11a); lõi ở `stacking.py`.
 """
 
 import asyncio
@@ -31,6 +32,7 @@ from apps.api.admin_ml_registry.registry import active_versions
 from apps.api.drawing_sets.analysis import ORIGINAL_MAX_BYTES, publish_set
 from apps.api.drawing_sets.assembly import ASSEMBLE_EVERY, ASSEMBLE_TASK, assemble_sets
 from apps.api.drawing_sets.errors import ANALYSIS_FAILED
+from apps.api.drawing_sets.stacking import stack_sets
 from packages.core.clock import Clock, SystemClock
 from packages.db.engine import session_scope, worker_sessionmaker
 from packages.db.hooks import on_after_commit
@@ -287,7 +289,15 @@ async def publish_drawing_set(payload: DrawingSetPublishPayload) -> None:
 
 @periodic(ASSEMBLE_TASK, every=ASSEMBLE_EVERY)
 async def assemble_drawing_sets() -> None:
-    """Hàm lịch `drawing_set.assemble`: dựng tài nguyên thật rồi gọi lõi; chỉ ghi log khi có tầng được xét."""
-    done = await assemble_sets(worker_sessionmaker(), SystemClock())
+    """Hàm lịch `drawing_set.assemble`: ráp mái rồi chồng tầng (NHA-11a); chỉ ghi log khi có tầng/cặp được xét.
+
+    Chồng tầng chạy sau mái: lỗi của nó không chặn mái của chu kỳ này, và mái ghi xong trước nên `revision` nó lưu đã
+    tính cả lượt ghi mái.
+    """
+    sessionmaker = worker_sessionmaker()
+    done = await assemble_sets(sessionmaker, SystemClock())
     if done:
         _log.info("drawing_sets_assembled", extra={"floors": dict(done)})
+    stacked = await stack_sets(sessionmaker)
+    if stacked:
+        _log.info("drawing_sets_stacked", extra={"pairs": dict(stacked)})

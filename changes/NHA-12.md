@@ -72,6 +72,8 @@ tấm bằng. Ca `L_PORCH` của `test_set_lower_roofs.py` đã đổi từ từ
 - `verify --fast` bước 1–8: **chưa chạy** (cần container). Phép kiểm là CI của nhánh, chạy bằng `workflow_dispatch`
   (workflow `CI` chỉ tự chạy cho PR vào `main`): lượt 46193582789 trên `fd63f1cf` xanh mọi job; lượt sau vòng sửa
   review ghi ở bình luận PR.
+- Sau khi gộp `main` (2026-11-29, `96f49a3a`): `verify --fast` thoát 0 (bước 1–5 và 8 đạt); CI chạy tay 46258214649
+  trên đúng SHA đó xanh 20/20.
 - Đo trên bộ hồ sơ thật: **chưa đo** (cần stack và Docker).
 
 ## Vòng sửa sau review PR 134
@@ -101,7 +103,7 @@ M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_RE
 
 ## Nợ và việc chưa làm
 
-- NO-660 — Mỗi tầng tối đa một mái tầng thấp, mái bằng một chữ nhật: phần hở rời nhiều khối (hiên trước + gara sau),
+- NO-660 — Mỗi tầng tối đa một mái tầng thấp, mái bằng: phần hở rời nhiều khối (hiên trước + gara sau),
   hay có lỗ đều ra `ROOF_SHAPE_COMPLEX` + M-14 "hãy vẽ tay" (chữ L nay dựng được: PR 130 đã gộp). Gốc: `settle` và
   `roof_id` giữ một mái máy mỗi tầng cho mỗi loại. Chủ: lát sau của NHA-12. P3. Mở.
 - NO-661 — Dạng mái tầng thấp không đọc từ bản vẽ: luôn bằng, độ đua 0, độ tin 0,3 (chưa đo — cần duyệt); mái hiên
@@ -114,5 +116,10 @@ M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_RE
   "tầng có mái người thì máy không ghi" cho cả việc gỡ. Chủ: NHA-12 lát sau. P3. Mở.
 - NO-665 — Mỗi lượt đọc và kiểm `BuildingProposal` đóng băng của mọi bộ có mục chồng tầng (tới `SET_CAP`) để biết nhãn
   tầng và `RoofSpec`; chưa đo thời gian trên dữ liệu thật. Cùng gốc NO-652/NO-653. Chủ: lát riêng. P3. Mở.
+- NO-689 — Dọn mái tầng thấp (tầng không còn là tầng dưới của cặp nào) không kiểm lại `building.stacking` dưới khoá
+  (`_settle` → `_clean`), khác nhánh dựng (kiểm lại qua `_stack_of`): trong cửa sổ cỡ mili giây, một mái AI chưa duyệt
+  có thể bị gỡ nhầm; lượt sau dựng lại, mái người vẽ/sửa/duyệt và cờ người xoá vẫn được `settle` giữ. Sửa: đọc lại
+  `building.stacking` dưới khoá trong `_clean`, có cặp lại thì `SKIPPED`. Chủ: NHA-12 (`lower_roofs.py`). P3. Mở
+  (/merge-review PR 134).
 - NO-663 — Chưa đo trên bộ thật nào (Docker tắt); chưa biết bao nhiêu cặp tin được của DS-466 (độ tin 0,78–0,80) cho
   mái tầng thấp đúng. Chủ: lượt đo sau khi gộp NHA-11a/12. P3. Mở.

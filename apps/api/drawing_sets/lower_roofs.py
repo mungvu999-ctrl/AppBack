@@ -21,8 +21,8 @@ không chồng thêm. Tầng mà phép ráp hỏng được lưu một mục đ�
 chỉ thử lại khi khoá đổi, nên tầng hỏng không chiếm chỗ của tầng lành. Ghi mái làm tăng `revision` tầng dưới, nên bước
 chồng tầng tính lại cặp một lần và tầng tới lượt thêm một lần (mái như cũ, không ghi).
 
-shortcut: mỗi tầng một mái tầng thấp, mái bằng một chữ nhật; phần hở nhiều khối hay hình chữ L → gợi ý vẽ tay
-(NO-660). Mỗi chu kỳ đọc và kiểm bản đóng băng của mọi bộ đã xác nhận có mục chồng tầng tới `SET_CAP` (NO-653).
+shortcut: mỗi tầng một mái tầng thấp, mái bằng (chữ L thành nhiều tấm từ NHA-10g); phần hở nhiều khối hay có lỗ →
+gợi ý vẽ tay (NO-660). Mỗi chu kỳ đọc và kiểm bản đóng băng của mọi bộ đã xác nhận có mục chồng tầng tới `SET_CAP` (NO-653).
 """
 
 import logging

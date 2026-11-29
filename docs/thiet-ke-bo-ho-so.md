@@ -626,7 +626,7 @@ cần phiên riêng), và **không merge gì**. Docker Desktop trên máy sập 
 | NHA-11a | Xanh, chờ chủ merge | BE 132 | Căn chồng tầng + luật X-01/02/03/06 (cảnh báo). NO-650…653 |
 | NHA-12 | Xanh (CI tay), chờ chủ merge | BE 134, xếp trên 132 | Mái sảnh/hiên/gara bằng, một chữ nhật. NO-660…665 |
 | NHA-13 | Xanh (CI tay), chờ chủ merge | BE 135, xếp trên 133 | Mã hình đo được; nét mái chỉ là tín hiệu nội bộ; liên kết ký hiệu cắt chưa làm. NO-670…676 |
-| NHA-11b | Đã sửa review; FE xanh (trừ `test-pascal` như `master`), BE chờ `openapi.json` | FE 122, BE 136 xếp trên 132 | BE 136 đỏ đúng một bước: `openapi.json` chưa xuất lại (cần Docker); mypy và mọi job khác qua. NO-680…682 (681, 682 sửa một phần) |
+| NHA-11b | Đã sửa review; FE xanh (trừ `test-pascal` như `master`), BE xanh | FE 122, BE 136 xếp trên 132 | `openapi.json` của BE 136 vá tay khi Docker tắt (`db18861a`); CI chạy tay 46225970425 xuất lại và so từng byte: qua cả 20 job. NO-680…682 (681, 682 sửa một phần) |
 | (phụ thuộc) uv nhóm 24 gói | Đỏ, chờ Docker | BE 118 (dependabot) | FastAPI 0.142 → 0.165 làm `openapi.json` đổi; phải xuất lại và xem lệch hợp đồng FE |
 
 "CI tay" = workflow CI chỉ tự chạy cho PR vào `main`, nên lát xếp chồng được chạy bằng `workflow_dispatch` trên nhánh;
@@ -637,8 +637,8 @@ khi đổi đích sang `main` CI sẽ chạy lại.
 1. BE 129 → FE 119 → FE 120 → FE 121 → FE 118 → người điều phối cập nhật `tools/contract/APPFRONT_SHA` → BE 130.
 2. BE 131 (độc lập).
 3. BE 133 → đổi đích BE 135 sang `main`, CI xanh → BE 135.
-4. FE 122 → BE 132 → đổi đích BE 134, BE 136 sang `main` → BE 134 → người điều phối xuất lại `openapi.json` vào
-   BE 136 → BE 136 → cập nhật `APPFRONT_SHA`.
+4. FE 122 → BE 132 → đổi đích BE 134, BE 136 sang `main` → BE 134 → BE 136 (CI của PR chạy lại bước so
+   `openapi.json`; lệch thì người điều phối xuất lại) → cập nhật `APPFRONT_SHA`.
 5. BE 118 sau khi Docker chạy lại và `openapi.json` được xuất lại trên nó.
 
 Khi BE 130 vào nhánh chính, ca `L_PORCH` của NHA-12 phải đổi từ "từ chối" sang "dựng" (mái bằng chữ L được nhận).
@@ -666,7 +666,7 @@ tầng, trang 3D chờ đọc bộ). NO-624, NO-619, NO-633 đóng khi nhóm NHA
 **5. Câu hỏi cho chủ** (mỗi câu một khuyến nghị)
 
 1. *Docker Desktop:* khởi động lại bằng `F:\tools\docker-weekly\docker-run-cleanup.ps1`. Cần cho việc xuất
-   `openapi.json` (BE 118, BE 136) và cổng nhanh ở máy. **Khuyến nghị:** chạy ngay.
+   `openapi.json` của BE 118 và cổng nhanh ở máy. **Khuyến nghị:** chạy ngay.
 2. *Merge:* theo thứ tự mục 2, mỗi PR qua `/merge-review`. **Khuyến nghị:** đồng ý thứ tự; giao người điều phối
    cập nhật `APPFRONT_SHA` và `openapi.json` giữa các bước.
 3. *§6 câu 2 — nhãn mái:* vẫn chỉ có nhãn thô; mọi số mái ở trên chỉ để tham khảo. **Khuyến nghị:** gắn nhãn tối

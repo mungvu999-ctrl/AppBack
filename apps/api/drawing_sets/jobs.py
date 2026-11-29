@@ -28,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.admin_ml_registry.registry import active_versions
-from apps.api.drawing_sets.analysis import publish_set
+from apps.api.drawing_sets.analysis import ORIGINAL_MAX_BYTES, publish_set
 from apps.api.drawing_sets.assembly import ASSEMBLE_EVERY, ASSEMBLE_TASK, assemble_sets
 from apps.api.drawing_sets.errors import ANALYSIS_FAILED
 from packages.core.clock import Clock, SystemClock
@@ -51,8 +51,6 @@ from packages.vision.preprocess.pdf_text import pdf_page_texts
 
 _log: Final = logging.getLogger(__name__)
 
-ORIGINAL_MAX_BYTES: Final = 100 * 1024 * 1024
-"""Trần byte đọc một tệp gốc (= `UPLOAD_MAX_BYTES` mặc định; N54 đã chặn tệp lớn hơn)."""
 PAGE_MAX_PIXELS: Final = 24_000_000
 """Ảnh trang cho màn duyệt **và** OCR: 24 Mpx ≈ A1 ở 170 dpi. Đo trên 10 tờ DS- (khung đáp án): đúng loại 49/104 ở
 16 Mpx, 57/104 ở cả khổ gốc ~25 Mpx; OCR 4-32 s/tờ ở 24 Mpx (`changes/K-32a.md`). Nâng thì ảnh màn duyệt nặng hơn
@@ -245,7 +243,8 @@ async def publish(
         return False
     project_id, files = snapshot
     pages = [(f.id, i) for f in files for i in range(f.page_count if f.sniffed_kind == "pdf" else 1)]
-    return await publish_set(sessionmaker, storage, project_id, set_id, pages, clock)
+    pdf_keys = {f.id: f.original_key for f in files if f.sniffed_kind == "pdf"}
+    return await publish_set(sessionmaker, storage, project_id, set_id, pages, clock, pdf_keys)
 
 
 async def fail_analysis(sessionmaker: async_sessionmaker[AsyncSession], set_id: str) -> None:

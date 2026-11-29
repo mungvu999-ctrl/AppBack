@@ -137,6 +137,15 @@ def test_plan_titles_give_storeys() -> None:
     assert [g.page for g in guesses] == [0, 1, 2]
 
 
+def test_view_code_lands_in_machine_only_when_the_title_has_one() -> None:
+    """NHA-13: mã hình của tên (`A-A`, `TRỤC 1-5`) vào `machine.viewCode`; tên không có mã thì không có khoá."""
+    cut, axis, plain = guess_views(
+        [plan_page("MẶT CẮT A - A"), plan_page("MẶT ĐỨNG TRỤC 1-5"), plan_page("MẶT BẰNG TẦNG 1")]
+    )
+    assert (cut.machine["viewCode"], axis.machine["viewCode"]) == ("A-A", "TRỤC 1-5")
+    assert "viewCode" not in plain.machine
+
+
 def test_solve_set_returns_house_floors_of_plans_only() -> None:
     """`solve_set` trả đúng đề xuất của `guess_views`, kèm đề xuất cả nhà chỉ cho hình máy xếp mặt bằng."""
     pages = [plan_page("MẶT BẰNG TẦNG 1"), PageReading((800, 600)), plan_page("MẶT BẰNG TẦNG 2")]

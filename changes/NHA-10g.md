@@ -65,5 +65,10 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
   `roof-system.tsx` không có test (nhánh lùi về CSG, nhóm vật liệu), vì tệp đó chỉ chạy được ở job `test-pascal` đang đỏ
   trên `master`; test đơn vị chỉ đo diện tích, không đo hướng pháp tuyến hay khung bao; e2e không xác nhận đã đi đường
   không CSG. Nguyên nhân gốc: phần quyết định nằm trong tệp tsx nặng. Chủ: trang 3D (AppFront). P2. Mở.
+- NO-684 — Review gác cổng AppFront PR 120 (2026-11-29): P1 "mái có ván diềm cộng phụ kiện khoét thì biến mất" là
+  sai (ván diềm đã có `uv2` từ `createGeometryFromFaces`); thêm ca e2e ván diềm + cửa trời, qua. Còn lại: chưa test nào
+  khẳng định lỗ khoét có thật (diện tích mặt trên giảm, tia xuyên lỗ), chưa ca phụ kiện nằm trên đường nối hai tấm;
+  `carveFlatRoofUnionSolids` không giải phóng hình khi ném lỗi giữa chừng (rò nhỏ); tấm vành tường vẫn dựng và khoét
+  khi `withWalls=false`. Chủ: trang 3D (AppFront). P2. Mở.
 - Bản chép `roof_golden.json` phía AppFront chưa có `l_flat`/`u_flat`; không bài kiểm tự động nào so hai bản. Chủ:
   AppFront. P3. Mở.

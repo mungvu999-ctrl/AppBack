@@ -76,7 +76,7 @@ _ACTOR_NAME: Final = "hệ thống AI"  # tên hiển thị của pipeline (`app
 FLOOR_MODES: Final = ("floor", "newFloor")
 _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân thượng/ban công nhận theo tên (`open_air_room`)
 _FORMS: Final = frozenset({"flat", "shed", "gable", "hip"})
-_SINGLE_FACE: Final = frozenset({"flat", "shed"})  # `roof_nodes` chỉ dựng hai dạng này trên một chữ nhật
+_SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
 _BAD_ENVELOPE: Final = frozenset({"OPEN_ENVELOPE", "WALL_FRAGMENTS"})  # M-15: phòng của lượt này không tin được
 
 
@@ -272,7 +272,7 @@ def build_roof(
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI của một tầng từ tường/phòng hiện tại và `RoofSpec` đã duyệt, hoặc lý do không dựng (M-01, M-12, M-15).
 
-    Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường (`wall_thickness`). Không tường hay không phòng →
+    Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường bao (`wall_thickness`). Không tường hay không phòng →
     `NO_WALLS`. Phòng rời nhau hay có lỗ → `ROOF_SHAPE_COMPLEX`; phần còn lại ở `roof_from_outline`.
     Phần tính hình chạy đồng bộ: vài đa giác, cỡ mili giây (dưới ngưỡng cần `to_thread` của R-23).
     """
@@ -297,7 +297,7 @@ def roof_from_outline(
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI phủ một đường bao mái đã có (mái chính, hay mái tầng thấp của NHA-12), kèm vi phạm M-04.
 
-    Hình không phủ nổi bằng chữ nhật, mái bằng/một dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà
+    Hình không phủ nổi bằng chữ nhật, mái một dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà
     `roof_nodes`/`Roof` từ chối (kể cả trị số không đọc nổi thành số) → `ROOF_SHAPE_COMPLEX`.
     """
     rects = roof_rects(outline)

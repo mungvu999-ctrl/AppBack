@@ -124,3 +124,10 @@ Test thêm: chèn ngược thứ tự / cùng cốt, hình bị loại và tần
 - NO-653 — Quá 1 000 bộ đã xác nhận (hay 5 000 hình tầng) thì bộ sau trần không bao giờ được chồng: chỉ có cảnh báo
   log, chưa có con trỏ mang qua các chu kỳ hay lọc SQL theo cặp cũ (review PR 132, finding 5). Chủ: lát riêng, cùng
   NO-598/NO-652. P3. Mở.
+  /merge-review 2026-11-29 (P1, đã sửa): bộ bị trần dòng cắt ngang và mọi bộ sau nó từng bị coi "không có tầng" nên
+  mục `building.stacking` của chúng bị dọn sạch mỗi chu kỳ; nay `_storeys` trả các bộ đã đọc trọn và `_plan` bỏ qua
+  bộ chưa đọc trọn (test ba bộ, trần cắt bộ giữa).
+- NO-688 — Lượt quét chỉ bắt năm loại lỗi của phép tính một cặp (`_PAIR_ERRORS`); lỗi loại khác (`TypeError`,
+  `KeyError`…) nổi lên và dừng cả lượt ở cùng cặp đầu mỗi chu kỳ, nên các bộ sau không được chồng. Cố ý (R-16: lỗi lạ
+  không bị nuốt), chưa tìm được PDF nào gây ra. Hướng sửa: lưu mục hỏng rồi ném lại. Chủ: NHA-11a
+  (`apps/api/drawing_sets/stacking.py`). P3. Mở (review PR 132).

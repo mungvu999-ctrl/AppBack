@@ -12,6 +12,7 @@ from packages.domain.drawing_set.rules import (
     m06_rooftop,
     m07_flat_drain,
     m09_min_pitch,
+    m14_lower_roof,
     m17_consistent,
     m18_roof_plan,
     m19_ambiguous,
@@ -157,8 +158,8 @@ def test_t07_warns_for_assumed_values(source: str) -> None:
 
 
 def test_rule_table_lists_the_proposal_time_m_rules() -> None:
-    """Chín luật M kiểm lúc đề xuất và M-04 kiểm lúc ráp có trong bảng; M-17 chặn xác nhận, M-07 và M-09 chỉ gợi ý."""
-    codes = ["M-02", "M-03", "M-04", "M-05", "M-06", "M-07", "M-09", "M-17", "M-18", "M-19"]
+    """Chín luật M kiểm lúc đề xuất, M-04 và M-14 kiểm lúc ráp có trong bảng; M-17 chặn xác nhận, M-07/09/14 gợi ý."""
+    codes = ["M-02", "M-03", "M-04", "M-05", "M-06", "M-07", "M-09", "M-14", "M-17", "M-18", "M-19"]
     assert sorted(code for code in RULES if code.startswith("M-")) == codes
     assert (RULES["M-02"].tolerance, RULES["M-03"].tolerance, RULES["M-04"].tolerance) == (100, 3, 300)
     assert {code: RULES[code].level for code in ("M-07", "M-09", "M-17")} == {
@@ -300,6 +301,13 @@ def test_m18_warns_when_a_roof_plan_exists_but_the_form_is_assumed(source: str |
     """Có hình mặt bằng mái mà mái vắng hoặc dạng là giả định: cảnh báo kèm các hình mái."""
     hit = RuleHit(code="M-18", level="warning", floor_refs=("R1", "R2"), values=(shown,))
     assert m18_roof_plan(("R1", "R2"), source) == hit
+
+
+def test_m14_is_a_hint_to_draw_the_lower_roof_by_hand() -> None:
+    """M-14 (NHA-12): máy không dựng mái tầng thấp → gợi ý vẽ tay, kèm lý do; ngưỡng 1,5 m nằm ở bảng."""
+    assert (RULES["M-14"].level, RULES["M-14"].tolerance) == ("hint", 1500)
+    hit = RuleHit(code="M-14", level="hint", floor_refs=("V1", "V2"), values=("SHIFT_UNTRUSTED",))
+    assert m14_lower_roof(("V1", "V2"), "SHIFT_UNTRUSTED") == hit
 
 
 def test_m19_passes_for_a_clear_reading_and_warns_for_an_ambiguous_one() -> None:

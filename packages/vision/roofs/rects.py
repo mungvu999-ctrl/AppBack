@@ -12,6 +12,7 @@ from typing import Final, Literal
 
 import shapely
 from shapely import affinity
+from shapely.geometry.base import BaseGeometry
 
 from packages.domain.spatial.model import ROOF_NODES_MAX
 from packages.domain.spatial.roof_build import RoofRect, RoofRects
@@ -39,19 +40,73 @@ def roof_outline(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> tuple[XY, 
     khối, hoặc khi đường bao có lỗ (sân trong, giếng trời). Phòng tự cắt được sửa bằng `make_valid`, giữ đủ các múi.
     `grow_mm` âm là lỗi của nơi gọi.
     """
-    if grow_mm < 0:
-        raise ValueError(f"grow_mm phải không âm, nhận {grow_mm}")
-    rooms = [shapely.make_valid(shapely.Polygon(outline)) for outline in rooms_mm if len(outline) >= 3]
-    polygons = [room for room in rooms if room.area > 0]
-    if not polygons:
+    closed = _footprint(rooms_mm, grow_mm)
+    if closed is None:
         return "no_rooms"
-    grown = shapely.union_all(polygons).buffer(grow_mm + _CLOSE_MM, join_style="mitre")
-    closed = shapely.normalize(grown.buffer(-_CLOSE_MM, join_style="mitre")).simplify(_SIMPLIFY_MM)
     if not isinstance(closed, shapely.Polygon):
         return "split"
     if closed.interiors:
         return "hole"
     return tuple((float(x), float(y)) for x, y in closed.exterior.coords[:-1])
+
+
+def _footprint(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> BaseGeometry | None:
+    """Hợp các phòng nới ra `grow_mm`, khép khe giữa hai phòng, đơn giản hoá; `None` khi không phòng nào có diện tích.
+
+    Có thể là nhiều khối hay có lỗ: nơi gọi tự quyết. `grow_mm` âm là lỗi của nơi gọi (`ValueError`).
+    """
+    if grow_mm < 0:
+        raise ValueError(f"grow_mm phải không âm, nhận {grow_mm}")
+    rooms = [shapely.make_valid(shapely.Polygon(outline)) for outline in rooms_mm if len(outline) >= 3]
+    polygons = [room for room in rooms if room.area > 0]
+    if not polygons:
+        return None
+    grown = shapely.union_all(polygons).buffer(grow_mm + _CLOSE_MM, join_style="mitre")
+    return shapely.normalize(grown.buffer(-_CLOSE_MM, join_style="mitre")).simplify(_SIMPLIFY_MM)
+
+
+def lower_outline(
+    lower_mm: Sequence[Sequence[XY]],
+    lower_grow_mm: float,
+    upper_mm: Sequence[Sequence[XY]],
+    upper_grow_mm: float,
+    shift_mm: tuple[int, int],
+    min_depth_mm: float,
+) -> tuple[XY, ...] | RoofRefusal | None:
+    """Đường bao mái tầng thấp (NHA-12): phần tầng dưới không bị tầng trên phủ, sau khi dời tầng trên `shift_mm`.
+
+    Quy ước dời của `packages.vision.stacking`: "dưới = trên + dịch". Mọi chỗ hẹp hơn `min_depth_mm` (ngưỡng M-14)
+    bị bỏ bằng phép mở hình (buffer âm rồi dương, cắt lại trong phần hở), nên mép lệch vài cm giữa hai tầng không thành
+    mái. `None` = không còn phần hở nào. Từ chối: một trong hai tầng không có phòng (`no_rooms`), phần hở rời thành
+    nhiều khối (`split`, mỗi khối một mái — chưa làm), hay có lỗ (`hole`).
+    """
+    lower, upper = _footprint(lower_mm, lower_grow_mm), _footprint(upper_mm, upper_grow_mm)
+    if lower is None or upper is None:
+        return "no_rooms"
+    uncovered = lower.difference(affinity.translate(upper, *shift_mm))
+    half = min_depth_mm / 2
+    opened = uncovered.buffer(-half, join_style="mitre").buffer(half, join_style="mitre").intersection(uncovered)
+    pieces = shapely.get_parts(opened.simplify(_SIMPLIFY_MM))
+    parts = [part for part in pieces if isinstance(part, shapely.Polygon) and part.area > 0]
+    if not parts:
+        return None
+    if len(parts) > 1:
+        return "split"
+    if parts[0].interiors:
+        return "hole"
+    return tuple((float(x), float(y)) for x, y in shapely.normalize(parts[0]).exterior.coords[:-1])
+
+
+def lower_excess_mm(lower_mm: Sequence[Sequence[XY]], upper_mm: Sequence[Sequence[XY]]) -> int | None:
+    """Cạnh khung bao tầng dưới dài hơn cạnh cùng trục của tầng trên bao nhiêu mm (trục chênh nhất; âm = hẹp hơn).
+
+    Không cần độ dời, nên dùng được cho gợi ý M-14 khi độ dời chưa tin (X-06). `None` khi một tầng không có phòng.
+    """
+    lower, upper = _footprint(lower_mm, 0), _footprint(upper_mm, 0)
+    if lower is None or upper is None:
+        return None
+    (lx0, ly0, lx1, ly1), (ux0, uy0, ux1, uy1) = lower.bounds, upper.bounds
+    return round(max((lx1 - lx0) - (ux1 - ux0), (ly1 - ly0) - (uy1 - uy0)))
 
 
 def _main_axis_deg(outline: Sequence[XY]) -> float:

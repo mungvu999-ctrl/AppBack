@@ -57,7 +57,11 @@ Bước 2 ở trên ghi thêm khoá `roof` vào mỗi tệp dự đoán: bản n
 
 Mỗi trường in `đúng/trả lời/tổng` kèm khoảng Wilson 95 % của đúng/tổng, số sai trong câu trả lời chắc (>= 0,9 và
 >= 0,7), và hai mốc "trước" trên cùng tập bộ: không có mái, luôn đoán mái bằng. Mốc thứ ba (bộ đoán nghiên cứu cũ):
-trỏ `--pred` vào `<gốc>/pred_roof`. Luật chấm giữ nguyên của `score_roof.py` ngoài repo (dung sai cốt 0,2 m). Đáp án
+trỏ `--pred` vào `<gốc>/pred_roof`. Hai dòng cuối mỗi khối (NHA-10h): phân bố |dự đoán - đáp án| (m) của cốt chân và
+cốt đỉnh trên các câu đã trả lời (số câu, trung vị, P90 theo bậc gần nhất; khoá `error_m` trong `--json`), và recall
+mái dốc tách khỏi accuracy (khoá `pitched`: đáp án dốc hay hỗn hợp mà dự đoán cũng dốc hay hỗn hợp, đúng/tổng kèm
+Wilson) cạnh hai mốc "trước". Mọi dòng và khoá có từ NHA-10a giữ nguyên từng ký tự. Luật chấm giữ nguyên của
+`score_roof.py` ngoài repo (dung sai cốt 0,2 m). Đáp án
 không tách 2 mái / 4 mái / 1 mái và không có độ dốc, cốt diềm hay đường bao: các chỉ số đó chờ nhãn chi tiết (NHA-10b).
 
 ## Chưa làm

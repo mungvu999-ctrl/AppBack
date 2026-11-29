@@ -627,7 +627,7 @@ cần phiên riêng), và **không merge gì**. Docker Desktop trên máy sập 
 | NHA-12 | Xanh (CI tay), chờ chủ merge | BE 134, xếp trên 132 | Mái sảnh/hiên/gara bằng, một chữ nhật. NO-660…665 |
 | NHA-13 | Xanh (CI tay), chờ chủ merge | BE 135, xếp trên 133 | Mã hình đo được; nét mái chỉ là tín hiệu nội bộ; liên kết ký hiệu cắt chưa làm. NO-670…676 |
 | NHA-11b | Đã sửa review; FE xanh (trừ `test-pascal` như `master`), BE xanh | FE 122, BE 136 xếp trên 132 | `openapi.json` của BE 136 vá tay khi Docker tắt (`db18861a`); CI chạy tay 46225970425 xuất lại và so từng byte: qua cả 20 job. NO-680…682 (681, 682 sửa một phần) |
-| (phụ thuộc) uv nhóm 24 gói | Đỏ, chờ Docker | BE 118 (dependabot) | FastAPI 0.142 → 0.165 làm `openapi.json` đổi; phải xuất lại và xem lệch hợp đồng FE |
+| (phụ thuộc) uv nhóm 24 gói | Xanh, chờ merge | BE 118 (dependabot) | `openapi.json` xuất lại bằng Docker (`998c3f17`): chỉ mất `pattern` chuỗi số thập phân ở `Confidence`, `LayerScaleMmPerPx`, `ScaleMmPerPx`; kiểm lúc chạy không đổi; job `contract` qua |
 
 "CI tay" = workflow CI chỉ tự chạy cho PR vào `main`, nên lát xếp chồng được chạy bằng `workflow_dispatch` trên nhánh;
 khi đổi đích sang `main` CI sẽ chạy lại.
@@ -639,7 +639,7 @@ khi đổi đích sang `main` CI sẽ chạy lại.
 3. BE 133 → đổi đích BE 135 sang `main`, CI xanh → BE 135.
 4. FE 122 → BE 132 → đổi đích BE 134, BE 136 sang `main` → BE 134 → BE 136 (CI của PR chạy lại bước so
    `openapi.json`; lệch thì người điều phối xuất lại) → cập nhật `APPFRONT_SHA`.
-5. BE 118 sau khi Docker chạy lại và `openapi.json` được xuất lại trên nó.
+5. BE 118 (đã xuất lại `openapi.json`; nếu PR khác vào `main` trước làm lệch thì người điều phối xuất lại).
 
 Khi BE 130 vào nhánh chính, ca `L_PORCH` của NHA-12 phải đổi từ "từ chối" sang "dựng" (mái bằng chữ L được nhận).
 

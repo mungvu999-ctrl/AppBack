@@ -169,6 +169,20 @@ const BuildingDecisionsStrictSchema = z
   })
   .strict();
 
+/** Kết quả chồng tầng một cặp (NHA-11b): `trusted` thì phải có `shiftMm`; mã luật chỉ trong nhóm X. */
+const xCode = z.string().regex(/^X-0[1-6]$/);
+const FloorStackStrictSchema = z
+  .object({
+    lowerRef: z.string().min(1),
+    shiftMm: z.object({ x: z.number().int(), y: z.number().int() }).strict().optional(),
+    confidence: unit,
+    trusted: z.boolean(),
+    hits: z.array(xCode),
+    unchecked: z.array(xCode),
+  })
+  .strict()
+  .refine((stack) => !stack.trusted || stack.shiftMm !== undefined, { message: 'trusted thì phải có shiftMm' });
+
 export const SetBuildingStrictSchema = z
   .object({
     enabled: z.boolean(),
@@ -184,9 +198,10 @@ export const SetBuildingStrictSchema = z
       .strict()
       .optional(),
     decisions: BuildingDecisionsStrictSchema.optional(),
+    stacking: z.record(z.string().min(1), FloorStackStrictSchema).optional(),
   })
   .strict()
-  .refine((b) => b.enabled || (b.proposal === undefined && b.decisions === undefined), {
-    message: 'công tắc tắt thì không có proposal và decisions',
+  .refine((b) => b.enabled || (b.proposal === undefined && b.decisions === undefined && b.stacking === undefined), {
+    message: 'công tắc tắt thì không có proposal, decisions và stacking',
     path: ['proposal'],
   });

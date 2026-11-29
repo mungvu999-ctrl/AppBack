@@ -467,3 +467,21 @@ async def test_stack_sets_warns_when_the_set_cap_is_reached(
     assert "drawing_set_stack_sets_capped" in caplog.text
     assert list(await _stacking(db_sessionmaker, first)) == [first.view_ids[1]]
     assert await _stacking(db_sessionmaker, second) == {}
+
+
+async def test_stale_uppers_follows_revisions_and_current_views(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
+    """NHA-11b: mục khớp tầng hiện tại thì không cũ; khoá không còn là tầng trên, tầng dưới khác, hay tài liệu một tầng
+    đổi `revision` sau lúc tính → cũ (FE không được căn theo nó)."""
+    item = await _add_set(db_sessionmaker, fake_clock, _storey(1), _upper(2))
+    lower, upper = item.view_ids
+    stored = {
+        upper: {"lowerRef": lower, "revisions": [1, 1]},
+        lower: {"lowerRef": upper, "revisions": [1, 1]},  # tầng dưới cùng không bao giờ là tầng trên
+        "dsv_gone": {"lowerRef": lower, "revisions": [1, 1]},
+    }
+    async with db_sessionmaker() as db:
+        assert await stacking.stale_uppers(db, item.set_id, stored) == {lower, "dsv_gone"}
+        assert await stacking.stale_uppers(db, item.set_id, {upper: {"lowerRef": "x", "revisions": [1, 1]}}) == {upper}
+    await _bump(db_sessionmaker, item.floor_pks[0])
+    async with db_sessionmaker() as db:
+        assert await stacking.stale_uppers(db, item.set_id, stored) == {upper, lower, "dsv_gone"}

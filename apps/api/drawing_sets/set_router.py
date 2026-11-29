@@ -126,7 +126,8 @@ async def drawing_sets_list_sets(
 async def drawing_sets_read_building(
     project_id: str, set_id: str, db: DbSession, storage: Storage, settings: Settings
 ) -> SetBuildingOut:
-    """NHA-06a/b — đề xuất ngôi nhà của bộ (tầng, mái, mâu thuẫn, vi phạm) kèm quyết định đã lưu; không ghi gì.
+    """NHA-06a/b, NHA-11b — đề xuất ngôi nhà của bộ (tầng, mái, mâu thuẫn, vi phạm) kèm quyết định và kết quả chồng
+    tầng đã lưu; không ghi gì.
 
     Công tắc tắt → 200 `{"enabled": false}` (mẫu N52: "tắt" là trạng thái thường, service không được gọi). Tách khỏi
     N57 vì N57 được thăm dò mỗi 2 s, còn route này đọc lại kết quả của mọi trang từ kho.

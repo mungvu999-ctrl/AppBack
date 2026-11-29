@@ -82,6 +82,11 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
   căn, không áp muộn). Còn mở: chỉ đọc trang đầu N58 (20 bộ mới nhất); bộ cần tính lại đề xuất (> ngân sách) thì không
   được căn ở lượt mở trang đó — cần route nhẹ chỉ trả `stacking`. Chủ: AppFront `pascal-page/bridge/stackShifts.ts` + BE.
   P3. Mở một phần.
+- NO-687 — Review gác cổng AppFront PR 122 (2026-11-29, APPROVE WITH COMMENTS): đã sửa ở `cce31b1b` độ dời vượt
+  ±100 m bị bỏ từng mục và "bộ mới nhất thắng" sắp theo `createdAt`. Còn lại: `loadProject` chờ lượt đọc độ dời (tới
+  ~2,5 s) trước khi mở cảnh, dù độ dời chỉ là phần tuỳ chọn; mục `stacking` có khoá lạ bị bỏ cả mục (`.strict()`), nên
+  BE thêm trường là mất căn kèm một báo lỗi mỗi mục; chưa có test cảnh (`toPascalScene`) với số cụ thể; N58 vẫn được
+  gọi mỗi lần mở trang 3D khi cờ tắt (trả rỗng, rẻ). Chủ: AppFront `pascal-page/bridge`. P2. Mở.
 
 ## Vòng review (2026-11-29)
 

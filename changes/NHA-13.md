@@ -2,7 +2,8 @@
 
 Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.A mục 3, §2.C Câu 1 (dòng "Nét ridge/hip/valley … không trích ở đợt đầu"),
 Câu 8, §2.D "Cắt khỏi đợt đầu", §5 dòng NHA-13. Nhánh `feature/nha-13-vector-roof-lines` xếp chồng trên
-`feature/nha-14-pdf-text-layer` (PR 133, chưa gộp). Không thêm thư viện.
+`feature/nha-14-pdf-text-layer` (PR 133, đã gộp vào `main` 2026-11-29, `7e268918`; PR này đổi đích sang `main`). Không
+thêm thư viện.
 
 ## Kế hoạch (viết trước mã)
 
@@ -64,10 +65,13 @@ trên `title_raw` của `truth/` (tên lấy từ DXF, **không** phải tên OC
 | Phần | Tên | Recall đúng chuỗi | Precision | Nhận nhầm trên tên không mã |
 |---|---|---|---|---|
 | dev (đã lộ: regex viết sau khi đọc các tên này) | 68 | 44/44 [92–100 %] | 44/44 [92–100 %] | 0/24 [0–14 %] |
-| test (nhãn viết trước khi chạy, parser đã chốt) | 113 | 53/56 [85–98 %] | 53/53 [93–100 %] | 0/57 [0–6 %] |
+| test (nhãn viết trước khi chạy) | 113 | 53/56 [85–98 %] | 53/53 [93–100 %] | 0/57 [0–6 %] |
 
 Khoảng Wilson 95 %. Ba ca trượt ở test đều là dạng chưa có trong mẫu: `trôc a_c` (gạch dưới) và hai lần `trôc 1*-4`
 (trục phụ có dấu sao). Không sửa parser theo test (NO-674). Chưa đo trên tên OCR của đường sản phẩm (NO-676).
+Hai giới hạn của dòng test (review /merge-review 2026-11-29): (1) luật chặn `TL`/`NGÀY` thêm **sau** lượt đo test đầu
+(sửa theo review code, không theo tập test); đo lại sau sửa trùng từng dòng; (2) không tên âm nào của tập test có cặp
+`X-Y` — âm khó chỉ có `TL: 1/75`, `TL 1:50`, `TL1/100` — nên 0/57 gần như không thử luật chặn cặp.
 
 **Nét ridge/hip/valley — chưa đo / cần duyệt.** Không có đáp án: `roof_review.json` (30 bộ) chỉ có loại thô
 bằng/dốc/hỗn hợp, không có gable/hip/shed hay hình học đường mái; và dữ liệu đo là ảnh PNG, không bộ hồ sơ nào là PDF
@@ -111,7 +115,8 @@ Kết quả chỉ được giữ làm tín hiệu nội bộ `machine.roofLines`
    `NGÀY`, `DATE`) không phải mã. Chạy lại phép đo mã hình sau sửa: dev và test **trùng từng dòng** kết quả cũ
    (`nha-13-viewcode-r1.txt`).
 
-Cổng vòng này: Docker vẫn tắt, không khởi động lại → `verify --fast` **chưa chạy**; kiểm phụ trên máy: ruff format +
+Cổng sau khi gộp `main` (2026-11-29, `224bc284`): `verify --fast` thoát 0 (bước 1–5 và 8 đạt); CI lượt 4 trên
+`e4bce5fe` (run 46195348643) xanh. Cổng vòng trước: Docker tắt → `verify --fast` **chưa chạy**; kiểm phụ trên máy: ruff format +
 check đạt, pytest Python 3.13 của máy `test_view_code` + `test_set_analysis` 60 đạt, `test_lines` 15 ca không PDF đạt
 (5 ca PDF và `test_set_jobs` chỉ chạy trên CI). CI: lượt 3 (`8bd49b54`, run 46195053284) `typecheck` hỏng (6 lỗi mypy chỉ ở test: `RoofLines | None` chưa thu hẹp,
 `empty` thiếu chú thích, `analysis.pdf_page_vectors` không xuất tường minh); sửa ở commit sau, CI chạy lại.

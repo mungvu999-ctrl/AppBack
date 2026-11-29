@@ -124,9 +124,11 @@ async def _confirmed_sets(db: AsyncSession, set_cap: int) -> dict[str, Mapping[s
 
 async def _storeys(
     db: AsyncSession, set_ids: Sequence[str], row_cap: int
-) -> tuple[dict[str, list[_Storey]], str | None]:
-    """Tầng thật của các bộ, xếp theo cốt, mỗi tầng một lần (hình `ord` nhỏ nhất); kèm id bộ bị trần dòng cắt ngang.
+) -> tuple[dict[str, list[_Storey]], frozenset[str] | None]:
+    """Tầng thật của các bộ, xếp theo cốt, mỗi tầng một lần (hình `ord` nhỏ nhất); kèm các bộ đã đọc trọn.
 
+    Không chạm trần dòng → `None` (mọi bộ đã đọc trọn, kể cả bộ không có tầng nào). Chạm trần → chỉ các bộ có dòng trong
+    kết quả, trừ bộ bị cắt ngang: bộ sau chỗ cắt chưa được đọc, coi "không có tầng" thì xoá nhầm mục đã lưu của chúng.
     Tầng chưa có lượt chạy hay đang chạy vẫn giữ chỗ trong thứ tự (nó chỉ làm hai cặp kề nó chưa tới lượt), nên hai tầng
     cách nhau một tầng không bao giờ bị chồng lên nhau.
     """
@@ -167,7 +169,7 @@ async def _storeys(
             continue
         seen.add((set_id, floor_pk))
         out.setdefault(set_id, []).append(_Storey(view_id, floor_pk, revision, status in FINAL_RUN_STATUSES))
-    return out, cut
+    return out, None if cut is None else frozenset(out)
 
 
 async def stale_uppers(db: AsyncSession, set_id: str, stored: Mapping[str, Any]) -> frozenset[str]:
@@ -184,13 +186,16 @@ async def stale_uppers(db: AsyncSession, set_id: str, stored: Mapping[str, Any])
 
 
 async def _plan(db: AsyncSession, batch: int, set_cap: int, row_cap: int) -> _Plan:
-    """Việc của lượt này (bước 1 ở docstring module): hai câu SQL, ghép cặp bằng Python."""
+    """Việc của lượt này (bước 1 ở docstring module): hai câu SQL, ghép cặp bằng Python.
+
+    Bộ chưa đọc trọn (trần dòng) không ghép cặp và không dọn: để lượt sau, mục đã lưu giữ nguyên.
+    """
     sets = await _confirmed_sets(db, set_cap)
-    storeys, cut = await _storeys(db, list(sets), row_cap)
+    storeys, complete = await _storeys(db, list(sets), row_cap)
     pairs: list[_Pair] = []
     prunes: dict[str, frozenset[str]] = {}
     for set_id, stored in sets.items():
-        if set_id == cut:
+        if complete is not None and set_id not in complete:
             continue
         floors = storeys.get(set_id, [])
         pairs += _set_pairs(set_id, stored, floors)

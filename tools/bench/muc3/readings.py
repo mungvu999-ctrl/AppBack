@@ -94,7 +94,8 @@ def build(
         if not target.exists():
             # Ghi qua tệp tạm rồi đổi tên: lượt bị giết giữa chừng không để lại đệm cụt mà lượt sau tin là xong.
             part = target.with_suffix(".part")
-            part.write_bytes(reading_to_json(_read_one(_render_page("png", png, 0), reader, page)))
+            image, _ = _render_page("png", png, 0, stem)
+            part.write_bytes(reading_to_json(_read_one(image, reader, page, None)))
             part.replace(target)
         manifest[stem] = {"png_sha256": _sha(png), "reading_sha256": _sha(target.read_bytes())}
     text = json.dumps(manifest, indent=1, sort_keys=True)

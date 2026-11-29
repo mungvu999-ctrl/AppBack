@@ -294,6 +294,17 @@ async def test_stack_sets_respects_the_batch_and_the_row_cap(db_sessionmaker: Ma
     assert list(await _stacking(db_sessionmaker, first)) == [first.view_ids[1]]
 
 
+async def test_stack_sets_row_cap_keeps_entries_of_sets_it_did_not_read(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """Trần dòng cắt ngang một bộ: bộ đó và các bộ sau nó chưa được đọc, nên mục đã lưu của chúng giữ nguyên."""
+    items = [await _add_set(db_sessionmaker, fake_clock, _storey(1), _upper(2)) for _ in range(3)]
+    assert await stack_sets(db_sessionmaker) == Counter({"TRUSTED": 3})
+    assert await stack_sets(db_sessionmaker, row_cap=3) == Counter()
+    for item in items:
+        assert list(await _stacking(db_sessionmaker, item)) == [item.view_ids[1]]
+
+
 async def test_store_skips_a_set_that_left_confirmed(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
     """Bộ rời `confirmed` giữa lúc chọn và lúc ghi → `SKIPPED`, không ghi gì."""
     item = await _add_set(db_sessionmaker, fake_clock, _storey(1), _upper(2))

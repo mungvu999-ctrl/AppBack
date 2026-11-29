@@ -5,7 +5,8 @@ Worker nhập module này (`discover_jobs`), nên chỉ nhập `packages.*` và 
 
 1. `drawing_set.analyze`: đọc bộ `analyzing` chưa xoá và các tệp `complete` (vắng → no-op, J06); dựng từng trang
    thành PNG `…/files/{f}/pages/{i}.png` (ghi đè nên chạy lại an toàn); tệp gốc vắng hay một trang không dựng được
-   chỉ bỏ trang đó, mọi trang hỏng → `DRAWING_SET_ANALYSIS_FAILED`; xếp `ml.infer.drawing_set.read` sau commit
+   chỉ bỏ trang đó, mọi trang hỏng → `DRAWING_SET_ANALYSIS_FAILED`; trang PDF có chữ thật còn được ghi lớp chữ
+   `…/files/{f}/texts/{i}.json` (NHA-14) để worker `ml` khỏi OCR trang đó; xếp `ml.infer.drawing_set.read` sau commit
    (J09) với model đọc chữ đang kích hoạt, tiến độ 40 %, kèm một `drawing_set.publish` trễ `PUBLISH_SAFETY_DELAY_S`
    làm lưới an toàn (NO-565): lượt đọc mất hẳn (thông điệp mất, worker chết không qua `on_failed`) thì bộ vẫn ra
    màn duyệt không gợi ý thay vì nằm `analyzing` tới chốt treo 15 phút.
@@ -22,6 +23,7 @@ import logging
 from dataclasses import dataclass
 from typing import Final
 
+import pypdfium2 as pdfium  # type: ignore[import-untyped]  # pypdfium2 5.14 không có py.typed
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -40,10 +42,12 @@ from packages.messaging.payloads.drawing_sets import (
     DrawingSetAnalyzePayload,
     DrawingSetPublishPayload,
 )
+from packages.ml_contracts.artifacts import TextResult, text_to_json
 from packages.ml_contracts.drawing_sets import DRAWING_SET_READ_TASK, READ_BUDGET_S, DrawingSetReadPayload, PageRef
-from packages.storage.keys import drawing_set_page
+from packages.storage.keys import drawing_set_page, drawing_set_page_text
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import DEFAULT_MAX_PIXELS, VisionError, encode_png, load_raster_fit, render_pdf_page
+from packages.vision.preprocess.pdf_text import pdf_page_texts
 
 _log: Final = logging.getLogger(__name__)
 
@@ -118,16 +122,33 @@ async def _snapshot(sessionmaker: async_sessionmaker[AsyncSession], set_id: str)
     return project_id, [_File(*row) for row in rows]
 
 
-def _render_page(kind: str, data: bytes, index: int) -> bytes:
-    """PNG một trang ≤ `PAGE_MAX_PIXELS` (đồng bộ, PDFium/PIL — người gọi chạy trên luồng phụ, R-23).
+def _render_page(kind: str, data: bytes, index: int, file_id: str) -> tuple[bytes, bytes | None]:
+    """`(PNG một trang ≤ PAGE_MAX_PIXELS, text.json lớp chữ PDF hay None)` (đồng bộ, PDFium/PIL — luồng phụ, R-23).
 
     Ảnh PNG/JPEG là một trang: nạp có giảm mẫu về trần trang (`load_raster_fit`, NO-567) — tờ quét lớn hơn trần
     trang, kể cả hơn 40 Mpx của #7 (DS-391 5832x7027), được co thay vì `IMAGE_TOO_LARGE`; chỉ tờ khai quá
-    `PAGE_DECODE_MAX_PIXELS` mới bị từ chối.
+    `PAGE_DECODE_MAX_PIXELS` mới bị từ chối. Ảnh không có lớp chữ. `file_id` chỉ để ghi log.
     """
     if kind != "pdf":
-        return encode_png(load_raster_fit(data, max_pixels=PAGE_MAX_PIXELS, decode_max_pixels=PAGE_DECODE_MAX_PIXELS))
-    return encode_png(render_pdf_page(data, index, max_pixels=PAGE_MAX_PIXELS))
+        image = load_raster_fit(data, max_pixels=PAGE_MAX_PIXELS, decode_max_pixels=PAGE_DECODE_MAX_PIXELS)
+        return encode_png(image), None
+    image = render_pdf_page(data, index, max_pixels=PAGE_MAX_PIXELS)
+    return encode_png(image), _text_layer(data, index, image.width_px, image.height_px, file_id)
+
+
+def _text_layer(data: bytes, index: int, width_px: int, height_px: int, file_id: str) -> bytes | None:
+    """`text.json` lớp chữ của trang PDF theo khung ảnh vừa dựng (NHA-14); không có lớp chữ dùng được → `None`.
+
+    Trích hỏng không bao giờ làm hỏng trang (ảnh đã dựng được): lỗi có mã, sai hợp đồng hay `PdfiumError` lọt khỏi
+    `_open_page` → ghi log kèm traceback rồi `None`, worker `ml` đọc trang đó bằng OCR như trước.
+    """
+    try:
+        texts = pdf_page_texts(data, index, width_px, height_px)
+    except (VisionError, ValueError, pdfium.PdfiumError) as exc:
+        extra = {"file_id": file_id, "page": index, "error": str(exc)}
+        _log.warning("drawing_set_page_text_failed", extra=extra, exc_info=True)
+        return None
+    return None if texts is None else text_to_json(TextResult(items=texts))
 
 
 def _missing() -> Exception:
@@ -136,7 +157,8 @@ def _missing() -> Exception:
 
 
 async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, file: _File) -> list[int]:
-    """Dựng và ghi ảnh từng trang của một tệp; trả chỉ số các trang đã ghi (tệp gốc vắng → `[]`, trang hỏng bị bỏ)."""
+    """Dựng và ghi ảnh (và lớp chữ PDF nếu có) từng trang của một tệp; trả chỉ số các trang đã ghi (tệp gốc vắng
+    → `[]`, trang hỏng bị bỏ)."""
     try:
         data = await read_all_capped(
             storage, file.original_key, max_bytes=ORIGINAL_MAX_BYTES, too_large=_missing, on_missing=_missing
@@ -147,12 +169,18 @@ async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, fil
     written: list[int] = []
     for index in range(file.page_count if file.sniffed_kind == "pdf" else 1):
         try:
-            png = await asyncio.to_thread(_render_page, file.sniffed_kind, data, index)
+            png, text_layer = await asyncio.to_thread(_render_page, file.sniffed_kind, data, index, file.id)
         except VisionError as exc:
             _log.warning("drawing_set_page_unrenderable", extra={"file_id": file.id, "page": index, "code": exc.code})
             continue
         key = drawing_set_page(project_id, set_id, file.id, index)
         await storage.put(key, png, content_type="image/png", max_bytes=len(png))
+        text_key = drawing_set_page_text(project_id, set_id, file.id, index)
+        if text_layer is None:
+            # Lượt phân tích lại: lớp chữ cũ không được đi cặp với ảnh mới (xoá vắng là no-op).
+            await storage.delete(text_key)
+        else:
+            await storage.put(text_key, text_layer, content_type="application/json", max_bytes=len(text_layer))
         written.append(index)
     return written
 

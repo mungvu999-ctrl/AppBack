@@ -47,7 +47,7 @@ Không có cách sắp thứ tự hay dời tấm nào ở phía BE đáng tin c
 
 - NO-624 — **Mở lại, đổi chủ.** (Cập nhật: đã áp lại ở NHA-10g, đóng khi AppFront PR 119 và AppBack PR 130 vào nhánh chính — `changes/NHA-10g.md`.) BE không được phát mái bằng nhiều tấm cho tới khi trang 3D dựng mái bằng nhiều tấm
   không qua CSG đồng phẳng (ví dụ hợp 2D đường bao các tấm rồi đùn). Chủ: bộ dựng mái của trang 3D (AppFront). P2.
-  Bản sửa phía trang 3D đang ở AppFront PR 119 (chưa gộp); khi nó vào `master` thì áp lại mã của `f6c4b738` và chạy
+  Bản sửa phía trang 3D ở AppFront PR 119 (đã gộp 2026-11-29, `30ded945`); khi nó vào `master` thì áp lại mã của `f6c4b738` và chạy
   lại DS-267 trên BE thật.
 - NO-625 — **Đóng, không sửa ở bộ dựng mái.** Gốc là khâu tách hình (một hình hai mặt bằng) và máy thiếu phòng; xem
   `MULTIPLE_PLANS`. Phần việc còn lại chuyển sang NO-632.

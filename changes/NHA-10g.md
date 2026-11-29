@@ -5,9 +5,9 @@ dựng đúng các tấm `flat` chồng nhau). NHA-10f đã thử đúng thay đ
 tấm đồng phẳng. Điều kiện ấy nay được đáp ứng ở AppFront PR 119 (nhánh `fix/no-624-flat-roof-merge`): mái gồm toàn tấm
 bằng thẳng trục, cùng cao độ và độ dày được dựng thẳng từ hợp các hình chữ nhật, không qua CSG.
 
-**PR này phụ thuộc AppFront PR 119. Không gộp trước khi PR 119 vào `master` và `tools/contract/APPFRONT_SHA` (tệp được
-bảo vệ, do người điều phối đổi) trỏ tới một commit có nó:** `deploy.yml` dựng ảnh `web` từ ghim ấy, nên gộp sớm thì
-bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
+**PR này phụ thuộc AppFront PR 119.** Điều kiện đã đạt ngày 2026-11-29: AppFront PR 119, 120, 121 và 118 đã vào
+`master`, và `tools/contract/APPFRONT_SHA` (tệp được bảo vệ, người điều phối đổi ở `31d5920d`) trỏ tới `06055b56` có cả
+bốn PR. `deploy.yml` dựng ảnh `web` từ ghim ấy.
 
 ## Thay đổi
 
@@ -53,12 +53,14 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
 
 ## Nợ và việc chưa làm
 
-- NO-624 — **Đóng khi PR này và AppFront PR 119 cùng vào nhánh chính** và `APPFRONT_SHA` đã trỏ tới commit có PR 119.
-- NO-619 — đóng cùng lúc: "Duyệt mái" đã chạy trên BE thật với một bộ hồ sơ thật có mái.
+- NO-624 — Mái bằng trên đường bao nhiều chữ nhật bị từ chối. Chủ: lát này (BE) và bộ dựng mái trang 3D (AppFront).
+  P2. **Đóng khi PR này vào `main`** (phía AppFront đã gộp: PR 119 `30ded945`; ghim `06055b56`).
+- NO-619 — "Duyệt mái" chưa chạy trên BE thật với bộ hồ sơ thật có mái. Chủ: NHA-10b. P2. **Đóng cùng lúc với NO-624**:
+  đã chạy hai lượt với DS-267 (mục Kiểm chứng).
 - NO-633 — Mái bằng nhiều tấm mà người dùng gắn phụ kiện khoét mái (ống khói, cửa mái, cửa trời) quay về đường CSG
   và làm trang 3D treo. **Đã tái hiện và có bản sửa ở AppFront PR 120** (xếp chồng lên PR 119): ca e2e đặt cửa trời
-  lên mái ba tấm của DS-267 làm trang ngừng trả lời khi chưa sửa, qua 12/12 lượt khi đã sửa. Đóng khi PR 120 vào
-  `master`. Nên gộp 119 → 120 → PR này.
+  lên mái ba tấm của DS-267 làm trang ngừng trả lời khi chưa sửa, qua 12/12 lượt khi đã sửa. Chủ: trang 3D
+  (AppFront). P2. **Đóng** 2026-11-29: PR 120 vào `master` (`98ebef1f`).
 - NO-630 — còn mở cho mái dốc nhiều chữ nhật và mái bằng lệch trục hoặc khác độ dày.
 - NO-683 — Review gác cổng AppFront PR 119 (2026-11-29, APPROVE WITH COMMENTS): hai P2 đã sửa ở `1e5c2d7e` (phép
   kiểm mái chồng cộng phần đua; đường nhanh có chặn lỗi và hình hỏng). Còn lại: `buildFlatRoofUnionGeometry` trong
@@ -70,5 +72,6 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
   khẳng định lỗ khoét có thật (diện tích mặt trên giảm, tia xuyên lỗ), chưa ca phụ kiện nằm trên đường nối hai tấm;
   `carveFlatRoofUnionSolids` không giải phóng hình khi ném lỗi giữa chừng (rò nhỏ); tấm vành tường vẫn dựng và khoét
   khi `withWalls=false`. Chủ: trang 3D (AppFront). P2. Mở.
-- Bản chép `roof_golden.json` phía AppFront chưa có `l_flat`/`u_flat`; không bài kiểm tự động nào so hai bản. Chủ:
-  AppFront. P3. Mở.
+- NO-685 — Bản chép `roof_golden.json` phía AppFront từng thiếu `l_flat`/`u_flat`. Chủ: AppFront. P3. **Đóng**
+  2026-11-29: AppFront PR 121 (`9ccc9a52`) chép nguyên văn, hai tệp trùng từng byte (`cmp`). Vẫn không bài kiểm tự
+  động nào so hai bản; đổi golden một bên mà quên bên kia thì không cổng nào bắt.

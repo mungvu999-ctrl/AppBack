@@ -4,7 +4,8 @@ Nhóm T (tầng) kiểm lúc đề xuất, khi mới có chữ và cốt. Hàm k
 viết câu tiếng Việt theo mã. Mức `error` chặn xác nhận; `warning` chặn cho tới khi người duyệt chọn nguồn hoặc bấm
 "Đã xem"; `hint` chỉ hiển thị. Dung sai là số đề xuất của thiết kế, chưa hiệu chỉnh bằng số đo.
 
-Nhóm M (mái, NHA-05b) gồm các luật kiểm lúc đề xuất, cộng M-04 kiểm lúc ráp (NHA-07a, cần kích thước mái đã dựng).
+Nhóm M (mái, NHA-05b) gồm các luật kiểm lúc đề xuất, cộng M-04 kiểm lúc ráp (NHA-07a, cần kích thước mái đã dựng)
+và M-14 kiểm lúc ráp mái tầng thấp (NHA-12).
 Các luật M lúc ráp còn lại không có hàm ở đây: M-08 nằm trong `roof_rects`, M-11/M-16 trong `assembly.settle`.
 
 Nhóm X (chồng tầng, NHA-11a) kiểm lúc ráp trên số đo của `stacking.check_pair`. X-04, X-05 chưa có hàm: chưa kiểm được
@@ -65,6 +66,7 @@ RULES: Final[Mapping[str, Rule]] = {
         Rule("M-06", "warning"),
         Rule("M-07", "hint"),
         Rule("M-09", "hint"),
+        Rule("M-14", "hint", 1500),  # mm: phần tầng dưới hở rộng hơn mức này mới là mái tầng thấp (NHA-12)
         Rule("M-17", "error"),
         Rule("M-18", "warning"),
         Rule("M-19", "warning"),
@@ -212,6 +214,15 @@ def m18_roof_plan(roof_views: Sequence[str], form_source: str | None) -> RuleHit
 def m19_ambiguous(ref: str, text: str | None) -> RuleHit | None:
     """M-19: độ dốc ghi dạng `a:b` nhập nhằng phải được người duyệt chọn cách đọc. `text`: chữ gốc, rỗng = ghi rõ."""
     return None if text is None else _hit("M-19", (ref,), (text,))
+
+
+def m14_lower_roof(refs: Sequence[str], reason: str) -> RuleHit:
+    """M-14: tầng dưới rộng hơn tầng trên > 1,5 m mà máy không dựng mái tầng thấp → gợi ý vẽ tay.
+
+    `refs`: tầng dưới, tầng trên. `reason`: vì sao máy không dựng (`SHIFT_UNTRUSTED` khi cặp mang X-06, hay mã từ chối
+    hình học). Nơi gọi đã đo phần hở; hàm chỉ đóng gói vi phạm.
+    """
+    return _hit("M-14", refs, (reason,))
 
 
 def x01_overhang(refs: Sequence[str], depth_mm: int) -> RuleHit | None:

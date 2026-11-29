@@ -3587,6 +3587,57 @@
         "title": "FloorRevisionOut",
         "type": "object"
       },
+      "FloorStackOut": {
+        "additionalProperties": false,
+        "description": "Kết quả chồng tầng trên lên tầng dưới `lowerRef` (NHA-11b, thiết kế §3 nhóm X) — chỉ phần FE cần.\n\n`trusted` = có độ dời và không vi phạm X-06: FE chỉ áp `shiftMm` làm căn ban đầu khi `trusted`, không thì người dùng\ntự căn. `shiftMm` vắng khi máy không trả lời. `hits`/`unchecked`: mã luật nhóm X vi phạm / chưa kiểm được.",
+        "properties": {
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "hits": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "lowerRef": {
+            "title": "Lowerref",
+            "type": "string"
+          },
+          "shiftMm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShiftMmOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trusted": {
+            "title": "Trusted",
+            "type": "boolean"
+          },
+          "unchecked": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unchecked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "lowerRef",
+          "confidence",
+          "trusted",
+          "hits",
+          "unchecked"
+        ],
+        "title": "FloorStackOut",
+        "type": "object"
+      },
       "FloorTargetIn": {
         "additionalProperties": false,
         "description": "Đích \"tầng có sẵn\"; `replace: true` = người duyệt tick \"Thay bản vẽ cũ\" (chỉ nhận `true`, vắng = không thay).",
@@ -8502,7 +8553,7 @@
       },
       "SetBuildingOut": {
         "additionalProperties": false,
-        "description": "`GET …/drawing-sets/{setId}/building`: công tắc, đề xuất và quyết định đã lưu.\n\n`proposal` vắng khi công tắc tắt (`enabled: false`, mẫu N52) hoặc bộ chưa qua phân tích. `decisions` vắng khi\nchưa ai gửi quyết định (N60 khi đó xác nhận như trước NHA-06b).",
+        "description": "`GET …/drawing-sets/{setId}/building`: công tắc, đề xuất, quyết định đã lưu và kết quả chồng tầng.\n\n`proposal` vắng khi công tắc tắt (`enabled: false`, mẫu N52) hoặc bộ chưa qua phân tích. `decisions` vắng khi\nchưa ai gửi quyết định (N60 khi đó xác nhận như trước NHA-06b). `stacking` (khoá là `levelRef` tầng trên) vắng khi\nbộ chưa được chồng tầng — chỉ bộ `confirmed` mới có, sau lượt quét `drawing_set.assemble` (NHA-11a).",
         "properties": {
           "decisions": {
             "anyOf": [
@@ -8527,6 +8578,20 @@
                 "type": "null"
               }
             ]
+          },
+          "stacking": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/FloorStackOut"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stacking"
           }
         },
         "required": [
@@ -8776,6 +8841,26 @@
           "graph"
         ],
         "title": "SharedModelOut",
+        "type": "object"
+      },
+      "ShiftMmOut": {
+        "additionalProperties": false,
+        "description": "Độ dời mm của tầng trên: toạ độ tầng trên + độ dời = toạ độ tầng dưới (quy ước `packages.vision.stacking`).",
+        "properties": {
+          "x": {
+            "title": "X",
+            "type": "integer"
+          },
+          "y": {
+            "title": "Y",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "ShiftMmOut",
         "type": "object"
       },
       "SignInBody": {
@@ -12699,7 +12784,7 @@
     },
     "/api/projects/{project_id}/drawing-sets/{set_id}/building": {
       "get": {
-        "description": "NHA-06a/b — đề xuất ngôi nhà của bộ (tầng, mái, mâu thuẫn, vi phạm) kèm quyết định đã lưu; không ghi gì.\n\nCông tắc tắt → 200 `{\"enabled\": false}` (mẫu N52: \"tắt\" là trạng thái thường, service không được gọi). Tách khỏi\nN57 vì N57 được thăm dò mỗi 2 s, còn route này đọc lại kết quả của mọi trang từ kho.",
+        "description": "NHA-06a/b, NHA-11b — đề xuất ngôi nhà của bộ (tầng, mái, mâu thuẫn, vi phạm) kèm quyết định và kết quả chồng\ntầng đã lưu; không ghi gì.\n\nCông tắc tắt → 200 `{\"enabled\": false}` (mẫu N52: \"tắt\" là trạng thái thường, service không được gọi). Tách khỏi\nN57 vì N57 được thăm dò mỗi 2 s, còn route này đọc lại kết quả của mọi trang từ kho.",
         "operationId": "drawing_sets_read_building_api_projects__project_id__drawing_sets__set_id__building_get",
         "parameters": [
           {

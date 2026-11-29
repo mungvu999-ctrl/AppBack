@@ -11,6 +11,9 @@ các trang còn lại, cùng hạn) xuống **cuối** hàng `ml.infer` — khe 
 vì giữ tới 8 phút, việc ML khác chen vào được. Chặng cuối gửi `drawing_set.publish`. Không dùng chord/chain của
 Celery (K34): mỗi chặng tự gửi chặng kế bằng `send_task`.
 
+Lớp chữ PDF (NHA-14): trang có `…/files/{f}/texts/{i}.json` (`drawing_set.analyze` ghi khi trang PDF có chữ thật)
+lấy chữ từ đó, `read=True`, không OCR — kể cả sau hạn, vì không tốn gì; JSON hỏng/quá trần → OCR như trang quét.
+
 Không chạm DB (worker `ml` không được nhập `packages.db`). Giới hạn: OCR chỉ chạy trong `READ_BUDGET_S` kể từ
 lúc chặng đầu bắt đầu (đồng hồ tường, chuyền qua `deadline_epoch_s`, nên thời gian chờ hàng giữa các chặng cũng
 tính); trang sau hạn vẫn có khung, `read=False` (J05), và mọi trang còn lại làm luôn trong một chặng (không OCR
@@ -33,7 +36,7 @@ from apps.ml.runtime.tasks_util import PAGE_MAX_BYTES, infer_context
 from apps.ml.text.tasks import open_text_reader
 from packages.messaging import PermanentError, define_task, send_task
 from packages.messaging.payloads.drawing_sets import DRAWING_SET_PUBLISH_TASK, DrawingSetPublishPayload
-from packages.ml_contracts.artifacts import MASK_MAX_PIXELS, TextPx
+from packages.ml_contracts.artifacts import ARTIFACT_JSON_MAX_BYTES, MASK_MAX_PIXELS, TextPx, text_from_json
 from packages.ml_contracts.drawing_sets import (
     BOXES_PER_PAGE_MAX,
     DRAWING_SET_READ_TASK,
@@ -45,7 +48,7 @@ from packages.ml_contracts.drawing_sets import (
     reading_to_json,
 )
 from packages.ml_contracts.ports import TextReader
-from packages.storage.keys import drawing_set_page, drawing_set_reading
+from packages.storage.keys import drawing_set_page, drawing_set_page_text, drawing_set_reading
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import VisionError, load_raster
 from packages.vision.preprocess.views import split_views
@@ -60,6 +63,10 @@ READ_PAGES_PER_TASK: Final = 2
 
 class _MissingPageError(PermanentError):
     """Ảnh trang vắng hay quá trần: trang này không có kết quả, các trang khác vẫn đọc."""
+
+
+class _NoTextLayerError(Exception):
+    """Trang không có lớp chữ PDF (trang quét/ảnh, hay PDF không có chữ thật): đọc bằng OCR."""
 
 
 def _page_missing() -> Exception:
@@ -100,11 +107,18 @@ def _texts(reader: TextReader, rgb: np.ndarray, page: PageRef) -> tuple[TextPx, 
         return None
 
 
-def _read_one(data: bytes, reader: TextReader | None, page: PageRef) -> PageReadingDoc:
-    """Kết quả một trang từ bytes PNG (đồng bộ, chạy trên luồng phụ — R-23); `reader=None` → chỉ khung."""
+def _read_one(
+    data: bytes, reader: TextReader | None, page: PageRef, layer: tuple[TextPx, ...] | None
+) -> PageReadingDoc:
+    """Kết quả một trang từ bytes PNG (đồng bộ, chạy trên luồng phụ — R-23).
+
+    Có lớp chữ PDF (`layer`) → chữ lấy từ đó, không OCR; không có thì OCR bằng `reader`; `reader=None` → chỉ khung.
+    """
     rgb = load_raster(data, max_pixels=MASK_MAX_PIXELS).pixels
     height, width = int(rgb.shape[0]), int(rgb.shape[1])
-    texts = None if reader is None else _texts(reader, rgb, page)
+    texts = layer
+    if texts is None and reader is not None:
+        texts = _texts(reader, rgb, page)
     return PageReadingDoc(
         width_px=width,
         height_px=height,
@@ -112,6 +126,36 @@ def _read_one(data: bytes, reader: TextReader | None, page: PageRef) -> PageRead
         texts=() if texts is None else _inside(texts, width, height),
         read=texts is not None,
     )
+
+
+def _no_text_layer() -> Exception:
+    """Ngoại lệ của `read_all_capped` khi trang không có JSON lớp chữ (trường hợp thường của trang quét)."""
+    return _NoTextLayerError()
+
+
+def _layer_too_large() -> Exception:
+    """JSON lớp chữ vượt `ARTIFACT_JSON_MAX_BYTES`: coi như hỏng."""
+    return ValueError(f"lớp chữ vượt {ARTIFACT_JSON_MAX_BYTES} byte")
+
+
+async def _text_layer(
+    storage: ObjectStorage, payload: DrawingSetReadPayload, page: PageRef
+) -> tuple[TextPx, ...] | None:
+    """Chữ lớp PDF của trang; vắng hay rỗng → `None` (im lặng); hỏng, sai hợp đồng, quá trần → `None` kèm log.
+
+    Lỗi kho tạm thời lan ra như khi đọc ảnh trang (hàng đợi thử lại chặng).
+    """
+    key = drawing_set_page_text(payload.project_id, payload.set_id, page.file_id, page.page_index)
+    try:
+        data = await read_all_capped(
+            storage, key, max_bytes=ARTIFACT_JSON_MAX_BYTES, too_large=_layer_too_large, on_missing=_no_text_layer
+        )
+        return text_from_json(data).items or None
+    except _NoTextLayerError:
+        return None
+    except ValueError as exc:
+        _log.warning("drawing_set_page_text_corrupt", extra=_where(page, exc))
+        return None
 
 
 async def _read_page(
@@ -123,7 +167,8 @@ async def _read_page(
         data = await read_all_capped(
             storage, key, max_bytes=PAGE_MAX_BYTES, too_large=_page_missing, on_missing=_page_missing
         )
-        doc = await asyncio.to_thread(_read_one, data, reader, page)
+        layer = await _text_layer(storage, payload, page)
+        doc = await asyncio.to_thread(_read_one, data, reader, page, layer)
     except (_MissingPageError, VisionError) as exc:
         _log.warning("drawing_set_page_unreadable", extra=_where(page, exc))
         return False
@@ -143,7 +188,8 @@ async def read_pages(
 ) -> int:
     """Đọc từng trang của `payload.pages` theo thứ tự, trả số trang đã ghi kết quả.
 
-    Trang bắt đầu từ `deadline` (giây epoch theo `clock`) trở đi không chạy OCR (`read=False`) nhưng vẫn có khung.
+    Trang bắt đầu từ `deadline` (giây epoch theo `clock`) trở đi không chạy OCR (`read=False`, trừ trang có lớp chữ
+    PDF) nhưng vẫn có khung.
     Lặp tuần tự có chủ ý: OCR đã dùng hết luồng ORT của tiến trình, chạy song song chỉ tranh CPU.
     """
     written = 0

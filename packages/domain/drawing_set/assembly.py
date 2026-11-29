@@ -20,11 +20,27 @@ from packages.domain.drawing_set.rules import RuleHit
 from packages.domain.drawing_set.titles import fold
 from packages.domain.spatial.model import DomainModel, Roof
 
-type AssemblyCode = Literal["BUILT", "NO_WALLS", "ROOF_SHAPE_COMPLEX", "ROOF_KEPT", "ROOF_STALE", "USER_REMOVED"]
+type AssemblyCode = Literal[
+    "BUILT",
+    "NO_WALLS",
+    "ROOF_SHAPE_COMPLEX",
+    "ROOF_KEPT",
+    "ROOF_STALE",
+    "USER_REMOVED",
+    "SHIFT_UNTRUSTED",
+    "NO_LOWER_ROOF",
+    "MAIN_ROOF_PRESENT",
+    "OUT_OF_SCOPE",
+    "FAILED",
+]
 """`BUILT`: tầng mang mái máy dựng còn khớp tường. `NO_WALLS`: lượt chạy hỏng hoặc tầng chưa có phòng/tường.
 `ROOF_SHAPE_COMPLEX`: hình không dựng nổi, mời vẽ tay. `ROOF_KEPT`: tầng có mái của người nên máy không ghi (M-11).
-`ROOF_STALE`: mái máy dựng đã được sửa/duyệt mà tường đổi sau đó (M-16). `USER_REMOVED`: người đã xoá mái máy dựng."""
-type Refusal = Literal["NO_WALLS", "ROOF_SHAPE_COMPLEX"]
+`ROOF_STALE`: mái máy dựng đã được sửa/duyệt mà tường đổi sau đó (M-16). `USER_REMOVED`: người đã xoá mái máy dựng.
+Chỉ mái tầng thấp (NHA-12): `SHIFT_UNTRUSTED` — cặp tầng mang X-06; `NO_LOWER_ROOF` — tầng trên phủ hết tầng dưới;
+`MAIN_ROOF_PRESENT` — tầng đã có mái khác của máy; `OUT_OF_SCOPE` — mục cũ được dọn; `FAILED` — mục đánh dấu hỏng."""
+type Refusal = Literal[
+    "NO_WALLS", "ROOF_SHAPE_COMPLEX", "SHIFT_UNTRUSTED", "NO_LOWER_ROOF", "MAIN_ROOF_PRESENT", "OUT_OF_SCOPE"
+]
 
 _BASE36: Final = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _ID_CHARS: Final = 16
@@ -53,6 +69,21 @@ class FloorAssembly(DomainModel):
     hits: tuple[RuleHit, ...] = ()
 
 
+class LowerRoof(FloorAssembly):
+    """Kết quả ráp mái tầng thấp của một tầng (NHA-12), lưu ở `building.lowerRoofs[<levelRef tầng dưới>]`.
+
+    Ngoài bộ ba của `FloorAssembly` còn khoá của mục chồng tầng đã dùng: `upper_ref` (tầng trên che nó),
+    `stack_revisions` (`revisions` của mục đó) và `shift_mm`; đổi một trong số đó thì tầng tới lượt lại. `hits` mang
+    gợi ý M-14 khi máy không dựng (X-06, hình không dựng nổi), không chỉ khi `BUILT`. `error`: tên lỗi khi lượt ráp hỏng
+    (`code` `FAILED`) — mục đánh dấu hỏng chỉ được ráp lại khi khoá đổi.
+    """
+
+    upper_ref: str
+    stack_revisions: tuple[int, int]
+    shift_mm: tuple[int, int] | None
+    error: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class Settled:
     """Danh sách mái của tầng sau một lượt ráp (bằng đầu vào khi máy không được ghi) và phần kết quả để lưu."""
@@ -64,13 +95,15 @@ class Settled:
     user_removed: bool
 
 
-def roof_id(floor_pk: int) -> str:
+def roof_id(floor_pk: int, *, lower: bool = False) -> str:
     """Id mái máy dựng của một tầng: `RF-` + 16 ký tự base36 của băm, tất định theo **tầng** chứ không theo bộ.
 
     Nhờ vậy bộ mới thay được mái AI chưa sửa của bộ cũ trên cùng tầng thay vì chồng thêm mái, và mái vắng khỏi lớp
-    nhận ra được là "người đã xoá". Đợt đầu mỗi tầng một mái nên không có số thứ tự trong băm.
+    nhận ra được là "người đã xoá". Mỗi tầng một mái chính và tối đa một mái tầng thấp (`lower`, NHA-12, băm khác
+    tiền tố) nên không có số thứ tự trong băm.
     """
-    value = int.from_bytes(hashlib.sha256(f"drawing_set.assemble:{floor_pk}".encode()).digest()[:_ID_BYTES], "big")
+    salt = "drawing_set.lower_roof" if lower else "drawing_set.assemble"
+    value = int.from_bytes(hashlib.sha256(f"{salt}:{floor_pk}".encode()).digest()[:_ID_BYTES], "big")
     chars: list[str] = []
     for _ in range(_ID_CHARS):
         value, digit = divmod(value, 36)

@@ -570,11 +570,11 @@ async def test_assemble_floor_skips_work_that_vanished_after_selection(
     house = await _house(db_sessionmaker, fake_clock)
     running = await _house(db_sessionmaker, fake_clock, _Plan(run_status="running"))
     (floor,) = house.floors
-    due = assembly._Due(house.set_id, floor.view_id, floor.row.pk)
+    due = assembly.Due(house.set_id, floor.view_id, floor.row.pk)
     vanished = [
         replace(due, view_id="dsv_khong_co_mai"),
         replace(due, floor_pk=-1),
-        assembly._Due(running.set_id, running.floors[0].view_id, running.floors[0].row.pk),
+        assembly.Due(running.set_id, running.floors[0].view_id, running.floors[0].row.pk),
     ]
     async with db_sessionmaker() as db:
         for item in vanished:
@@ -630,7 +630,6 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
         (SpatialLayer(walls=(), openings=(), rooms=(_room(LEVEL, RECT),), furniture=()), _Plan(), "NO_WALLS"),
         (_layer(LEVEL), _Plan(), "NO_WALLS"),
         (_layer(LEVEL, _room(LEVEL, RECT, usage="loggia")), _Plan(), "NO_WALLS"),
-        (_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="flat"), "ROOF_SHAPE_COMPLEX"),
         (_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="shed"), "ROOF_SHAPE_COMPLEX"),
         (
             _layer(LEVEL, _room(LEVEL, RECT), _room(LEVEL, ((20000, 0), (24000, 0), (24000, 4000)), suffix="2")),
@@ -646,7 +645,6 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
         "khong-tuong",
         "khong-phong",
         "chi-loggia",
-        "mai-bang-chu-L",
         "mot-doc-chu-L",
         "phong-roi",
         "tam-giac",
@@ -658,6 +656,13 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
 def test_build_roof_refuses_floors_it_cannot_roof(layer: SpatialLayer, plan: _Plan, expected: str) -> None:
     """M-01/M-15: không tường, không phòng có mái che → `NO_WALLS`; hình hay thông số không dựng nổi → vẽ tay."""
     assert _built(layer, plan) == (expected, ())
+
+
+def test_build_roof_puts_a_flat_roof_on_an_l_shaped_floor() -> None:
+    """NO-624 (thiết kế §2.C Câu 2): mái bằng chữ L là mỗi chữ nhật một tấm `flat`; một dốc chữ L vẫn vẽ tay."""
+    roof, _ = _built(_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="flat"))
+    assert isinstance(roof, Roof)
+    assert [node["roofType"] for node in roof.nodes[1:]] == ["flat", "flat"]
 
 
 def test_build_roof_uses_the_envelope_wall_thickness_and_a_flat_roof_has_no_overhang() -> None:
@@ -741,7 +746,7 @@ def test_frozen_proposal_treats_an_unreadable_snapshot_as_absent(building: Any) 
 )
 def test_envelope_refusal_reads_the_quality_checks_of_the_run(summary: Any, expected: str | None) -> None:
     """M-15: hai mã kiểm bao che làm phòng không tin được; mọi thứ khác để hình học tự quyết."""
-    assert assembly._envelope_refusal(summary) == expected
+    assert assembly.envelope_refusal(summary) == expected
 
 
 def test_schedule_is_registered_once_a_minute() -> None:

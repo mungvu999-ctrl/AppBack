@@ -20,6 +20,7 @@ from apps.api.drawing_sets.tests._set_helpers import (
 from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stage
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.domain.drawing_set import building, heights, rules
+from packages.domain.drawing_set.stacking import FloorStack
 from packages.ml_contracts.artifacts import BoxPx, TextPx
 from packages.ml_contracts.drawing_sets import PageReadingDoc, reading_to_json
 from packages.storage.keys import drawing_set_reading
@@ -309,3 +310,138 @@ async def test_storage_failure_surfaces_as_the_first_error(
     response = await api_client.get(_path(stage, seeded.drawing_set.id), headers=stage.headers)
     assert (response.status_code, response.json()["code"]) == (503, "DEPENDENCY_UNAVAILABLE")
     assert response.headers["Retry-After"] == "3"
+
+
+GROUND, UPPER, TOP = "dsv_ground", "dsv_upper", "dsv_top"
+
+
+def _x(code: str, *values: int | float) -> rules.RuleHit:
+    """Một vi phạm nhóm X giữa `UPPER` và `TOP` (số liệu không ra dây)."""
+    return rules.RuleHit(code=code, level="warning", floor_refs=(UPPER, TOP), values=values)
+
+
+def _stack(shift: tuple[int, int] | None, *hits: rules.RuleHit, **overrides: Any) -> FloorStack:
+    """Một kết quả chồng tầng đã lưu, tầng dưới `GROUND`, `revisions` (3, 4)."""
+    fields: dict[str, Any] = {
+        "lower_ref": GROUND,
+        "revisions": (3, 4),
+        "shift_mm": shift,
+        "confidence": 0.79,
+        "basis": None if shift is None else "mask",
+        "hits": hits,
+        "unchecked": ("X-03", "X-04", "X-05"),
+    }
+    return FloorStack(**(fields | overrides))
+
+
+def _dumped(**entries: FloorStack) -> dict[str, Any]:
+    """`building.stacking` đúng như lượt quét ghi (JSON, camelCase)."""
+    return {ref: entry.model_dump(mode="json", by_alias=True) for ref, entry in entries.items()}
+
+
+async def _stacked(db: AsyncSession, storage: LocalDiskStorage, stacking: Any) -> tuple[Stage, ReviewSet]:
+    """Bộ `_house` đã xác nhận, `building.stacking` lưu đúng `stacking` (như lượt quét chồng tầng NHA-11a ghi)."""
+    stage, seeded = await _house(db, storage)
+    seeded.drawing_set.status, seeded.drawing_set.building = "confirmed", {"stacking": stacking}
+    await db.commit()
+    return stage, seeded
+
+
+async def _all_fresh(*_: object) -> frozenset[str]:
+    """Thay `stale_uppers`: mọi mục còn khớp tầng hiện tại (luật cũ/mới có test DB thật ở `test_set_stacking.py`)."""
+    return frozenset()
+
+
+async def test_stacking_goes_on_the_wire_trusted_or_not(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NHA-11b: cặp tin được ra kèm độ dời; mục đánh dấu hỏng (X-06, không độ dời) ra `trusted: false`, không
+    `shiftMm`. `revisions`, `basis`, `conflict`, `supportBasis`, `error` và số liệu của vi phạm không ra dây."""
+    monkeypatch.setattr(building_read, "stale_uppers", _all_fresh)
+    sure = _stack((0, 350), _x("X-01", 3128), support_basis="envelope")
+    failed = _stack(None, _x("X-06", 0.0, 0), lower_ref=UPPER, confidence=0.0, error="ValueError")
+    stage, seeded = await _stacked(db_session, local_storage, _dumped(dsv_upper=sure, dsv_top=failed))
+    assert (await _get(api_client, stage, seeded))["stacking"] == {
+        UPPER: {
+            "lowerRef": GROUND,
+            "shiftMm": {"x": 0, "y": 350},
+            "confidence": 0.79,
+            "trusted": True,
+            "hits": ["X-01"],
+            "unchecked": ["X-03", "X-04", "X-05"],
+        },
+        TOP: {
+            "lowerRef": UPPER,
+            "confidence": 0.0,
+            "trusted": False,
+            "hits": ["X-06"],
+            "unchecked": ["X-03", "X-04", "X-05"],
+        },
+    }
+
+
+async def test_bad_stacking_entry_is_dropped_and_stale_entry_is_untrusted(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Một mục lành + một mục hỏng: mục hỏng bị bỏ kèm log nêu `levelRef` và loại lỗi, mục lành vẫn ra. Hình của bộ
+    không còn là tầng thật (ở đây: không có tầng nào) → mục lành là cũ: `trusted: false`, `shiftMm` vẫn ra."""
+    stored = _dumped(dsv_upper=_stack((0, 350))) | {TOP: {"lowerRef": 1}}
+    stage, seeded = await _stacked(db_session, local_storage, stored)
+    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
+        wire = await _get(api_client, stage, seeded)
+    assert list(wire["stacking"]) == [UPPER]
+    assert (wire["stacking"][UPPER]["trusted"], wire["stacking"][UPPER]["shiftMm"]) == (False, {"x": 0, "y": 350})
+    (record,) = caplog.records
+    logged = vars(record)
+    assert (record.message, logged["level_ref"], logged["error"]) == ("set_stacking_unreadable", TOP, "ValidationError")
+
+
+@pytest.mark.parametrize("stacking", [{"dsv_upper": {"lowerRef": 1}}, ["dsv_upper"], "x"])
+async def test_unreadable_stacking_is_an_absent_key(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    caplog: pytest.LogCaptureFixture,
+    stacking: Any,
+) -> None:
+    """Không mục nào đọc được (mã mới đổi trường, hay `stacking` không phải map): khoá vắng kèm một dòng log, màn duyệt
+    vẫn đọc được đề xuất — không 500 vì một kết quả dẫn xuất."""
+    stage, seeded = await _stacked(db_session, local_storage, stacking)
+    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
+        wire = await _get(api_client, stage, seeded)
+    assert "stacking" not in wire
+    assert "proposal" in wire
+    assert [record.message for record in caplog.records] == ["set_stacking_unreadable"]
+
+
+async def test_set_without_stacking_has_no_stacking_key(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """Bộ chưa được chồng tầng (chưa xác nhận, hay lượt quét chưa tới) → khoá `stacking` vắng (W2)."""
+    stage, seeded = await _house(db_session, local_storage)
+    assert "stacking" not in await _get(api_client, stage, seeded)
+
+
+def test_trusted_needs_a_shift_no_x06_and_a_fresh_entry() -> None:
+    """`trusted` chỉ khi có độ dời, không X-06 và mục còn khớp tầng hiện tại; FE chỉ xét `trusted`, nên độ dời của cặp
+    X-06 vẫn ra (để hiển thị) mà không được áp."""
+    proposal = building.propose_building([])
+    stacking = {
+        "x06": (_stack((10, 20), _x("X-06", 0.5, 0)), True),
+        "marker": (_stack(None, _x("X-06", 0.0, 0), error="ValueError"), True),
+        "stale": (_stack((10, 20)), False),
+        "sure": (_stack((10, 20)), True),
+    }
+    wire = set_building_out(proposal, None, stacking).model_dump(by_alias=True, exclude_none=True)["stacking"]
+    assert {ref: (out["trusted"], out.get("shiftMm")) for ref, out in wire.items()} == {
+        "x06": (False, {"x": 10, "y": 20}),
+        "marker": (False, None),
+        "stale": (False, {"x": 10, "y": 20}),
+        "sure": (True, {"x": 10, "y": 20}),
+    }

@@ -17,6 +17,8 @@ ULID = "01ARZ3NDEKTSV4RRFFQ69G5FEZ"
 MODEL = "mdl_01ARZ3NDEKTSV4RRFFQ69G5FGA"
 DATASET_VERSION = "dsv_01ARZ3NDEKTSV4RRFFQ69G5FHB"
 BAKE = "bak_01ARZ3NDEKTSV4RRFFQ69G5FJC"
+SET = "dws_01ARZ3NDEKTSV4RRFFQ69G5FKD"
+FILE = "dwf_01ARZ3NDEKTSV4RRFFQ69G5FME"
 
 
 def test_keys_follow_charter_layout() -> None:
@@ -232,3 +234,17 @@ def test_lighting_bake_object__lives_under_its_prefix_inside_the_project() -> No
         keys.lighting_bake_object(UPLOAD, BAKE, "baked.glb")
     with pytest.raises(ValueError, match="tên object"):
         keys.lighting_bake_object(PROJECT, BAKE, "a/b.glb")
+
+
+def test_drawing_set_page_objects__share_one_layout_and_index_rule() -> None:
+    """Ảnh trang, lớp chữ PDF (NHA-14), kết quả đọc của một trang nằm cạnh nhau; số trang âm → `ValueError`."""
+    file_prefix = keys.drawing_set_file_prefix(PROJECT, SET, FILE)
+    builders = {
+        keys.drawing_set_page: "pages/2.png",
+        keys.drawing_set_page_text: "texts/2.json",
+        keys.drawing_set_reading: "readings/2.json",
+    }
+    for build, leaf in builders.items():
+        assert build(PROJECT, SET, FILE, 2) == f"{file_prefix}{leaf}"
+        with pytest.raises(ValueError, match="số trang"):
+            build(PROJECT, SET, FILE, -1)

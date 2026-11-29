@@ -22,7 +22,7 @@ sang chỉ quét bộ có tầng vừa đổi. Tầng lỗi lặp lại (tài li
 import logging
 import statistics
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
@@ -33,6 +33,7 @@ from sqlalchemy import ColumnElement, Text, func, or_, select, true
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.selectable import LateralFromClause
 
 from apps.api.drawings.runs import FINAL_RUN_STATUSES
 from apps.api.spatial_read.codec import DocumentCorruptError
@@ -57,9 +58,9 @@ from packages.domain.drawing_set.assembly import (
 )
 from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, RoofSpec
 from packages.domain.drawing_set.rules import RuleHit, m04_ridge
-from packages.domain.spatial.model import Roof, SpatialLayer
+from packages.domain.spatial.model import Roof, Room, SpatialLayer
 from packages.domain.spatial.roof_build import RoofForm, ridge_height_mm, roof_nodes
-from packages.vision.roofs import roof_outline, roof_rects
+from packages.vision.roofs import XY, roof_outline, roof_rects
 
 _log: Final = logging.getLogger(__name__)
 
@@ -72,15 +73,15 @@ FROZEN_VERSION: Final = 1
 """`schemaVersion` của bản đề xuất đóng băng trong `building.confirmed` (N60 ghi; route đọc và tác vụ này kiểm)."""
 
 _ACTOR_NAME: Final = "hệ thống AI"  # tên hiển thị của pipeline (`apps.worker`; `apps.api` không được nhập worker)
-_FLOOR_MODES: Final = ("floor", "newFloor")
+FLOOR_MODES: Final = ("floor", "newFloor")
 _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân thượng/ban công nhận theo tên (`open_air_room`)
 _FORMS: Final = frozenset({"flat", "shed", "gable", "hip"})
-_SINGLE_FACE: Final = frozenset({"flat", "shed"})  # `roof_nodes` chỉ dựng hai dạng này trên một chữ nhật
+_SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
 _BAD_ENVELOPE: Final = frozenset({"OPEN_ENVELOPE", "WALL_FRAGMENTS"})  # M-15: phòng của lượt này không tin được
 
 
 @dataclass(frozen=True, slots=True)
-class _Due:
+class Due:
     """Một tầng cần ráp: bộ, hình mặt bằng đại diện (`levelRef`) và tầng đích của nó."""
 
     set_id: str
@@ -150,27 +151,35 @@ def _newer_set_on_floor() -> ColumnElement[bool]:
             other_set.status == "confirmed",
             other_set.deleted_at.is_(None),
             other_view.excluded.is_(False),
-            other_view.target_mode.in_(_FLOOR_MODES),
+            other_view.target_mode.in_(FLOOR_MODES),
             other_set.building.contains(_frozen_roof(other_view.id)),
         )
         .exists()
     )
 
 
-async def _due(db: AsyncSession, batch: int) -> list[_Due]:
-    """Các tầng tới lượt ráp, tối đa `batch` (xem bước 1 ở docstring module).
+def latest_run() -> LateralFromClause:
+    """Câu con LATERAL: lượt chạy mới nhất chưa bị thay của tầng `FloorRow` đang xét (cột `id`, `status`).
 
-    Lượt chạy mới nhất tính theo **tầng** chứ không theo lượt tải của bộ: tầng được tải lại bản vẽ khác vẫn có mái
-    bám theo tường mới. Điều kiện "bản đóng băng có mái cho hình này" là phép chứa JSONB, nên tầng không mang mái
-    không bao giờ vào lô. Tầng mà một bộ mới hơn cũng mang mái thì thuộc về bộ đó (`_newer_set_on_floor`).
+    Dùng chung cho lô ráp mái (`_due`) và lô chồng tầng (`stacking`): cả hai coi tầng "xong" theo cùng một lượt chạy.
     """
-    run = (
+    return (
         select(PipelineRunRow.id, PipelineRunRow.status)
         .where(PipelineRunRow.floor_pk == FloorRow.pk, PipelineRunRow.superseded_by.is_(None))
         .order_by(PipelineRunRow.created_at.desc(), PipelineRunRow.id.desc())
         .limit(1)
         .lateral("run")
     )
+
+
+async def _due(db: AsyncSession, batch: int) -> list[Due]:
+    """Các tầng tới lượt ráp, tối đa `batch` (xem bước 1 ở docstring module).
+
+    Lượt chạy mới nhất tính theo **tầng** chứ không theo lượt tải của bộ: tầng được tải lại bản vẽ khác vẫn có mái
+    bám theo tường mới. Điều kiện "bản đóng băng có mái cho hình này" là phép chứa JSONB, nên tầng không mang mái
+    không bao giờ vào lô. Tầng mà một bộ mới hơn cũng mang mái thì thuộc về bộ đó (`_newer_set_on_floor`).
+    """
+    run = latest_run()
     stmt = (
         select(DrawingSetRow.id, DrawingSetViewRow.id, FloorRow.pk)
         .select_from(DrawingSetRow)
@@ -186,7 +195,7 @@ async def _due(db: AsyncSession, batch: int) -> list[_Due]:
             Project.deleted_at.is_(None),
             DrawingSetRow.building.contains(_frozen_roof(DrawingSetViewRow.id)),
             DrawingSetViewRow.excluded.is_(False),
-            DrawingSetViewRow.target_mode.in_(_FLOOR_MODES),
+            DrawingSetViewRow.target_mode.in_(FLOOR_MODES),
             FloorRow.deleted_at.is_(None),
             run.c.status.in_(FINAL_RUN_STATUSES),
             ~_newer_set_on_floor(),
@@ -199,10 +208,10 @@ async def _due(db: AsyncSession, batch: int) -> list[_Due]:
         .order_by(DrawingSetRow.id, DrawingSetViewRow.ord)
         .limit(batch)
     )
-    return [_Due(*row) for row in (await db.execute(stmt)).all()]
+    return [Due(*row) for row in (await db.execute(stmt)).all()]
 
 
-def _envelope_refusal(summary: Mapping[str, object] | None) -> Refusal | None:
+def envelope_refusal(summary: Mapping[str, object] | None) -> Refusal | None:
     """M-15: lượt chạy mang `OPEN_ENVELOPE`/`WALL_FRAGMENTS` → `ROOF_SHAPE_COMPLEX` (phòng của lượt đó không tin được).
 
     Lượt chạy **hỏng** không tự nó là lý do từ chối: nó không ghi lớp, nên tầng chưa từng có lớp ra `NO_WALLS` ở
@@ -241,26 +250,56 @@ def _ridge_hits(spec: RoofSpec, form: RoofForm, nodes: tuple[dict[str, JsonValue
     return () if hit is None else (hit,)
 
 
+def wall_thickness(layer: SpatialLayer) -> int | None:
+    """Bề dày tường để nới đường bao mái: trung vị tường bao (không có thì mọi tường); không tường → `None`."""
+    envelope = [wall.thickness_mm for wall in layer.walls if wall.kind == "envelope"]
+    thicknesses = envelope or [wall.thickness_mm for wall in layer.walls]
+    return statistics.median_low(thicknesses) if thicknesses else None
+
+
+def room_outlines(rooms: Sequence[Room]) -> Sequence[Sequence[XY]]:
+    """Đường bao (mm) của các phòng, dạng `packages.vision.roofs` nhận."""
+    return [[(point.x, point.y) for point in room.outline] for room in rooms]
+
+
+def roofed_rooms(layer: SpatialLayer) -> Sequence[Sequence[XY]]:
+    """Đường bao các phòng có mái che: bỏ loggia và phòng mang tên sân thượng/ban công (thiết kế §2.C Câu 5 bước 1)."""
+    return room_outlines([room for room in layer.rooms if room.usage not in _UNROOFED and not open_air_room(room.name)])
+
+
 def build_roof(
     layer: SpatialLayer, spec: RoofSpec, level: LevelSpec | None, *, own_id: str, level_id: str, height_mm: int
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI của một tầng từ tường/phòng hiện tại và `RoofSpec` đã duyệt, hoặc lý do không dựng (M-01, M-12, M-15).
 
-    Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường bao (trung vị; không có tường bao thì mọi tường).
-    Không tường hay không phòng → `NO_WALLS`. Phòng rời nhau, có lỗ, hình không phủ nổi bằng chữ nhật, mái bằng/một
-    dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà `roof_nodes`/`Roof` từ chối → `ROOF_SHAPE_COMPLEX`.
+    Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường bao (`wall_thickness`). Không tường hay không phòng →
+    `NO_WALLS`. Phòng rời nhau hay có lỗ → `ROOF_SHAPE_COMPLEX`; phần còn lại ở `roof_from_outline`.
     Phần tính hình chạy đồng bộ: vài đa giác, cỡ mili giây (dưới ngưỡng cần `to_thread` của R-23).
     """
-    envelope = [wall.thickness_mm for wall in layer.walls if wall.kind == "envelope"]
-    thicknesses = envelope or [wall.thickness_mm for wall in layer.walls]
-    if not thicknesses:
+    thickness = wall_thickness(layer)
+    if thickness is None:
         return "NO_WALLS", ()
-    thickness = statistics.median_low(thicknesses)
-    roofed = [room for room in layer.rooms if room.usage not in _UNROOFED and not open_air_room(room.name)]
-    rooms = [[(point.x, point.y) for point in room.outline] for room in roofed]
-    outline = roof_outline(rooms, thickness / 2)
+    outline = roof_outline(roofed_rooms(layer), thickness / 2)
     if isinstance(outline, str):
         return ("NO_WALLS" if outline == "no_rooms" else "ROOF_SHAPE_COMPLEX"), ()
+    return roof_from_outline(outline, thickness, spec, level, own_id=own_id, level_id=level_id, height_mm=height_mm)
+
+
+def roof_from_outline(
+    outline: Sequence[XY],
+    thickness: int,
+    spec: RoofSpec,
+    level: LevelSpec | None,
+    *,
+    own_id: str,
+    level_id: str,
+    height_mm: int,
+) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
+    """Mái AI phủ một đường bao mái đã có (mái chính, hay mái tầng thấp của NHA-12), kèm vi phạm M-04.
+
+    Hình không phủ nổi bằng chữ nhật, mái một dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà
+    `roof_nodes`/`Roof` từ chối (kể cả trị số không đọc nổi thành số) → `ROOF_SHAPE_COMPLEX`.
+    """
     rects = roof_rects(outline)
     form = str(spec.form.value)
     if isinstance(rects, str) or form not in _FORMS or (form in _SINGLE_FACE and len(rects.rects) > 1):
@@ -284,7 +323,7 @@ def build_roof(
     return roof, _ridge_hits(spec, cast("RoofForm", form), nodes)
 
 
-async def _latest_run(db: AsyncSession, floor_pk: int) -> tuple[str, str, Mapping[str, object] | None] | None:
+async def floor_run(db: AsyncSession, floor_pk: int) -> tuple[str, str, Mapping[str, object] | None] | None:
     """`(id, trạng thái, tóm tắt quality)` của lượt chạy mới nhất chưa bị thay của tầng; chưa có lượt nào → `None`."""
     stmt = (
         select(PipelineRunRow.id, PipelineRunRow.status, PipelineRunModelsRow.quality_summary)
@@ -297,7 +336,7 @@ async def _latest_run(db: AsyncSession, floor_pk: int) -> tuple[str, str, Mappin
     return None if row is None else (row[0], row[1], row[2])
 
 
-async def _locked(db: AsyncSession, due: _Due) -> tuple[DrawingSetRow, FloorRow] | None:
+async def lock_floor(db: AsyncSession, due: Due) -> tuple[DrawingSetRow, FloorRow] | None:
     """Dòng bộ (`FOR UPDATE`, cũng là khoá của `building`) rồi dòng tầng (`FOR SHARE`); `None` khi bộ không còn
     `confirmed`, đã xoá, hoặc tầng đã xoá."""
     drawing_set = (
@@ -321,7 +360,7 @@ async def _locked(db: AsyncSession, due: _Due) -> tuple[DrawingSetRow, FloorRow]
     return None if drawing_set is None or floor is None else (drawing_set, floor)
 
 
-async def _write_roofs(
+async def write_roofs(
     db: AsyncSession, floor_pk: int, document: FloorDocument, roofs: tuple[Roof, ...], clock: Clock
 ) -> int:
     """Ghi danh sách mái đã quyết lên lớp của tầng (đang giữ khoá tài liệu); trả `revision` sau lượt này.
@@ -350,15 +389,15 @@ async def _write_roofs(
     return written.revision
 
 
-async def _assemble_floor(db: AsyncSession, due: _Due, clock: Clock) -> str:
+async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     """Ráp một tầng trong giao dịch của `db`; trả mã kết quả, hoặc `SKIPPED` khi việc không còn (J06).
 
-    Mọi thứ đọc lại **dưới khoá**: bộ, tầng (`_locked`), lượt chạy mới nhất đã xong, tài liệu tầng (`FOR UPDATE`). Giữ
-    khoá tài liệu từ đây nên lớp mà `settle` xét cũng là lớp `_write_roofs` ghi lên: người dùng không ghi xen giữa được
-    (M-11).
+    Mọi thứ đọc lại **dưới khoá**: bộ, tầng (`lock_floor`), lượt chạy mới nhất đã xong, tài liệu tầng (`FOR UPDATE`).
+    Giữ khoá tài liệu từ đây nên lớp mà `settle` xét cũng là lớp `write_roofs` ghi lên: người dùng không ghi xen giữa
+    được (M-11).
     """
-    locked = await _locked(db, due)
-    run = await _latest_run(db, due.floor_pk)
+    locked = await lock_floor(db, due)
+    run = await floor_run(db, due.floor_pk)
     if locked is None or run is None or run[1] not in FINAL_RUN_STATUSES:
         return "SKIPPED"
     drawing_set, floor = locked
@@ -375,7 +414,7 @@ async def _assemble_floor(db: AsyncSession, due: _Due, clock: Clock) -> str:
     document = await load_document(db, floor.pk, for_update=True) or created
     own_id = roof_id(floor.pk)
     level = next((item for item in frozen.levels if item.level_ref == due.view_id), None)
-    refusal = _envelope_refusal(run[2])
+    refusal = envelope_refusal(run[2])
     built, hits = (
         build_roof(document.layer, spec, level, own_id=own_id, level_id=floor.level_id, height_mm=floor.height_mm)
         if refusal is None
@@ -385,7 +424,7 @@ async def _assemble_floor(db: AsyncSession, due: _Due, clock: Clock) -> str:
     entry = FloorAssembly(
         level_id=floor.level_id,
         run_id=run[0],
-        revision=await _write_roofs(db, floor.pk, document, settled.roofs, clock),
+        revision=await write_roofs(db, floor.pk, document, settled.roofs, clock),
         height_mm=floor.height_mm,
         code=settled.code,
         fingerprint=settled.fingerprint,

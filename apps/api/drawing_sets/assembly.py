@@ -75,7 +75,7 @@ _ACTOR_NAME: Final = "hệ thống AI"  # tên hiển thị của pipeline (`app
 _FLOOR_MODES: Final = ("floor", "newFloor")
 _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân thượng/ban công nhận theo tên (`open_air_room`)
 _FORMS: Final = frozenset({"flat", "shed", "gable", "hip"})
-_SINGLE_FACE: Final = frozenset({"flat", "shed"})  # `roof_nodes` chỉ dựng hai dạng này trên một chữ nhật
+_SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
 _BAD_ENVELOPE: Final = frozenset({"OPEN_ENVELOPE", "WALL_FRAGMENTS"})  # M-15: phòng của lượt này không tin được
 
 
@@ -247,7 +247,7 @@ def build_roof(
     """Mái AI của một tầng từ tường/phòng hiện tại và `RoofSpec` đã duyệt, hoặc lý do không dựng (M-01, M-12, M-15).
 
     Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường bao (trung vị; không có tường bao thì mọi tường).
-    Không tường hay không phòng → `NO_WALLS`. Phòng rời nhau, có lỗ, hình không phủ nổi bằng chữ nhật, mái bằng/một
+    Không tường hay không phòng → `NO_WALLS`. Phòng rời nhau, có lỗ, hình không phủ nổi bằng chữ nhật, mái một
     dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà `roof_nodes`/`Roof` từ chối → `ROOF_SHAPE_COMPLEX`.
     Phần tính hình chạy đồng bộ: vài đa giác, cỡ mili giây (dưới ngưỡng cần `to_thread` của R-23).
     """

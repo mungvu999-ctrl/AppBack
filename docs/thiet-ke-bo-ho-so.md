@@ -665,8 +665,8 @@ tầng, trang 3D chờ đọc bộ). NO-624, NO-619, NO-633 đóng khi nhóm NHA
 
 **5. Câu hỏi cho chủ** (mỗi câu một khuyến nghị)
 
-1. *Docker Desktop:* khởi động lại bằng `F:\tools\docker-weekly\docker-run-cleanup.ps1`. Cần cho việc xuất
-   `openapi.json` của BE 118 và cổng nhanh ở máy. **Khuyến nghị:** chạy ngay.
+1. *Docker Desktop:* chủ đã khởi động lại ngày 29/11; BE 118 đã xuất lại `openapi.json` và xanh. Không cần làm gì
+   thêm.
 2. *Merge:* theo thứ tự mục 2, mỗi PR qua `/merge-review`. **Khuyến nghị:** đồng ý thứ tự; giao người điều phối
    cập nhật `APPFRONT_SHA` và `openapi.json` giữa các bước.
 3. *§6 câu 2 — nhãn mái:* vẫn chỉ có nhãn thô; mọi số mái ở trên chỉ để tham khảo. **Khuyến nghị:** gắn nhãn tối

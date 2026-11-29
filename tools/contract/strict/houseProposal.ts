@@ -66,3 +66,142 @@ export const HouseProposalStrictSchema = z
     message: 'công tắc tắt thì floors và runIds rỗng',
     path: ['floors'],
   });
+
+/**
+ * Thân 200 của `GET /api/projects/{project_id}/drawing-sets/{set_id}/building` (NHA-06a).
+ *
+ * FE chưa có schema cho route này (NHA-06c); bản strict này là hợp đồng của cổng cho tới lúc đó. Tầng dùng lại
+ * `HouseFloorProposalStrictSchema` (`floorId` ở đây là mã hình của bộ). Mỗi trường mái là một giá trị kèm độ tin,
+ * nguồn và các hình nó được đọc ra; trường tuỳ chọn vắng chứ không `null` (W2). Công tắc tắt hoặc bộ chưa qua phân
+ * tích thì không có `proposal`.
+ */
+const BUILDING_SOURCES = [
+  'reviewer',
+  'plan+section',
+  'roofPlan',
+  'section',
+  'elevation',
+  'plan',
+  'convention',
+  'default',
+] as const;
+
+const MeasuredStrictSchema = z
+  .object({
+    value: z.union([z.number(), z.string().min(1)]),
+    confidence: unit,
+    source: z.enum(BUILDING_SOURCES),
+    viewIds: z.array(z.string().min(1)),
+  })
+  .strict();
+
+const RoofSpecStrictSchema = z
+  .object({
+    levelRef: z.string().min(1),
+    form: MeasuredStrictSchema,
+    pitchDeg: MeasuredStrictSchema,
+    quarterTurns: MeasuredStrictSchema,
+    eaveElevationMm: MeasuredStrictSchema.optional(),
+    overhangMm: MeasuredStrictSchema,
+    ridgeElevationMm: MeasuredStrictSchema.optional(),
+    parapetMm: MeasuredStrictSchema.optional(),
+    material: MeasuredStrictSchema.optional(),
+  })
+  .strict();
+
+const BuildingConflictStrictSchema = z
+  .object({
+    key: z.string().min(1),
+    field: z.enum(['elevationMm', 'pitchDeg']),
+    candidates: z.array(MeasuredStrictSchema).min(2),
+    chosenSource: z.enum(BUILDING_SOURCES).optional(),
+  })
+  .strict();
+
+const RuleHitStrictSchema = z
+  .object({
+    key: z.string().min(1).max(256),
+    code: z.string().regex(/^[TM]-\d{2}$/),
+    level: z.enum(['error', 'warning', 'hint']),
+    floorRefs: z.array(z.string().min(1)),
+    values: z.array(z.union([z.number(), z.string().min(1)])),
+  })
+  .strict();
+
+// NHA-06b: giá trị đang hiệu lực của từng tầng, và quyết định đã lưu của người duyệt (đúng dạng thân `building` N59).
+const LevelSpecStrictSchema = z
+  .object({
+    levelRef: z.string().min(1),
+    elevationMm: MeasuredStrictSchema.optional(),
+    heightMm: MeasuredStrictSchema.optional(),
+  })
+  .strict();
+
+const LevelDecisionStrictSchema = z
+  .object({
+    levelRef: z.string().min(1),
+    elevationMm: z.number().int().optional(),
+    heightMm: z.number().int().optional(),
+  })
+  .strict();
+
+const RoofDecisionStrictSchema = z
+  .object({
+    levelRef: z.string().min(1),
+    skip: z.boolean(),
+    form: z.enum(['flat', 'shed', 'gable', 'hip']).optional(),
+    pitchDeg: z.number().optional(),
+    quarterTurns: z.number().int().optional(),
+    eaveElevationMm: z.number().int().optional(),
+    ridgeElevationMm: z.number().int().optional(),
+    overhangMm: z.number().int().optional(),
+    parapetMm: z.number().int().optional(),
+    material: z.enum(['tile', 'metal', 'shingle']).optional(),
+  })
+  .strict();
+
+const BuildingDecisionsStrictSchema = z
+  .object({
+    levels: z.array(LevelDecisionStrictSchema),
+    roofs: z.array(RoofDecisionStrictSchema),
+    picks: z.record(z.string().min(1), z.enum(BUILDING_SOURCES)),
+    seen: z.array(z.string().min(1)),
+  })
+  .strict();
+
+/** Kết quả chồng tầng một cặp (NHA-11b): `trusted` thì phải có `shiftMm`; mã luật chỉ trong nhóm X. */
+const xCode = z.string().regex(/^X-0[1-6]$/);
+const FloorStackStrictSchema = z
+  .object({
+    lowerRef: z.string().min(1),
+    shiftMm: z.object({ x: z.number().int(), y: z.number().int() }).strict().optional(),
+    confidence: unit,
+    trusted: z.boolean(),
+    hits: z.array(xCode),
+    unchecked: z.array(xCode),
+  })
+  .strict()
+  .refine((stack) => !stack.trusted || stack.shiftMm !== undefined, { message: 'trusted thì phải có shiftMm' });
+
+export const SetBuildingStrictSchema = z
+  .object({
+    enabled: z.boolean(),
+    proposal: z
+      .object({
+        unitSystem: MeasuredStrictSchema,
+        floors: z.array(HouseFloorProposalStrictSchema),
+        levels: z.array(LevelSpecStrictSchema),
+        roofs: z.array(RoofSpecStrictSchema),
+        conflicts: z.array(BuildingConflictStrictSchema),
+        violations: z.array(RuleHitStrictSchema),
+      })
+      .strict()
+      .optional(),
+    decisions: BuildingDecisionsStrictSchema.optional(),
+    stacking: z.record(z.string().min(1), FloorStackStrictSchema).optional(),
+  })
+  .strict()
+  .refine((b) => b.enabled || (b.proposal === undefined && b.decisions === undefined && b.stacking === undefined), {
+    message: 'công tắc tắt thì không có proposal, decisions và stacking',
+    path: ['proposal'],
+  });

@@ -131,18 +131,27 @@ def drawing_set_original(project_id: str, set_id: str, file_id: str, ext: str) -
     return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}original.{_extension(ext)}")
 
 
-def drawing_set_page(project_id: str, set_id: str, file_id: str, index: int) -> str:
-    """Khoá ảnh PNG một trang đã dựng của tệp trong bộ (tác vụ phân tích ghi): `<tệp>pages/{i}.png`."""
+def _drawing_set_page_object(project_id: str, set_id: str, file_id: str, index: int, leaf: str) -> str:
+    """Khoá một object theo trang của tệp trong bộ: `<tệp>{leaf}` với `{i}` thay bằng số trang (không âm)."""
     if index < 0:
         raise ValueError(f"số trang không âm: {index}")
-    return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}pages/{index}.png")
+    return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}{leaf.format(i=index)}")
+
+
+def drawing_set_page(project_id: str, set_id: str, file_id: str, index: int) -> str:
+    """Khoá ảnh PNG một trang đã dựng của tệp trong bộ (tác vụ phân tích ghi): `<tệp>pages/{i}.png`."""
+    return _drawing_set_page_object(project_id, set_id, file_id, index, "pages/{i}.png")
+
+
+def drawing_set_page_text(project_id: str, set_id: str, file_id: str, index: int) -> str:
+    """Khoá lớp chữ PDF của một trang (`text.json`, tác vụ phân tích ghi khi trang có chữ thật — NHA-14):
+    `<tệp>texts/{i}.json`. Vắng là trang quét/ảnh: worker `ml` đọc bằng OCR."""
+    return _drawing_set_page_object(project_id, set_id, file_id, index, "texts/{i}.json")
 
 
 def drawing_set_reading(project_id: str, set_id: str, file_id: str, index: int) -> str:
     """Khoá kết quả đọc một trang (khung gợi ý + chữ OCR, worker `ml` ghi — K-32a PR(3)): `<tệp>readings/{i}.json`."""
-    if index < 0:
-        raise ValueError(f"số trang không âm: {index}")
-    return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}readings/{index}.json")
+    return _drawing_set_page_object(project_id, set_id, file_id, index, "readings/{i}.json")
 
 
 def library_object(item: str, name: str) -> str:

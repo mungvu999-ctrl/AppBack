@@ -25,7 +25,7 @@ from packages.core.clock import Clock
 from packages.core.errors import MISSING
 from packages.db.models.floors import FloorRow
 from packages.db.models.spatial import FloorChangeLogRow, FloorDocumentRow, FloorEntityIdRow
-from packages.domain.spatial import Dimension, FieldChange, SpatialLayer, sample_building, sample_layer
+from packages.domain.spatial import Axis, Dimension, FieldChange, SpatialLayer, sample_building, sample_layer
 
 MAX_ID_BODY: Final = 64
 """Thân id W4 tối đa 64 ký tự (`packages.core.ids.is_spatial_id`)."""
@@ -100,6 +100,7 @@ async def make_floor_document(
     *,
     floor_pk: int,
     layer: SpatialLayer | None = None,
+    axes: Sequence[Axis] = (),
     dimensions: Sequence[Dimension] = (),
     revision: int = 0,
     scale: Decimal | None = None,
@@ -119,7 +120,7 @@ async def make_floor_document(
         floor_pk=floor_pk,
         revision=revision,
         schema_version=DOCUMENT_SCHEMA_VERSION,
-        document=document_to_json(content, (), dimensions),
+        document=document_to_json(content, axes, dimensions),
         scale_mm_per_px=scale,
         scale_source=scale_source,
         scale_page_key=scale_page_key,

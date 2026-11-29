@@ -123,3 +123,8 @@ cũ không đổi: `git diff origin/main -- apps/worker/pipeline_orchestrate` r�
 - NO-643 — `µ` đang được phép như ký hiệu bản vẽ nhưng cũng là chữ `à` của TCVN3; trang TCVN3 chỉ dùng `µ` (hiếm)
   lọt qua bộ dò. Nguyên nhân gốc: danh sách ký hiệu cho phép chọn tay, chưa đối chiếu bảng TCVN3. Chủ: `pdf_text.py`
   (NHA-14). Mức P3. Mở (review PR 133).
+- NO-686 — Bộ dò chữ rác bỏ sót phần lớn chữ VNI: VNI ghi dấu bằng những ký tự cũng là chữ Việt Unicode hợp lệ, nên
+  `Taàng 2`, `Caàu thang` ra `Taàng 2`, `Caàu thang` (review /merge-review 2026-11-29 tái hiện qua `run.sh shell`):
+  chữ sai, độ tin 1,0, OCR bị bỏ qua. Mặc định "không chữ còn hơn chữ sai" chỉ đúng với nhãn VNI tình cờ có `ø ö ñ û`.
+  Nguyên nhân gốc: xét theo bảng ký tự thay vì theo phông (`VNI-*`, `.Vn*`). Khác gốc với NO-641, NO-643. Chủ:
+  `pdf_text.py` (NHA-14). Mức P2. Mở; phải sửa trước khi bật `DRAWING_SET_ENABLED` cho người dùng thật.

@@ -174,6 +174,17 @@ def test_l_shape_in_a_rotated_frame_matches_the_plan() -> None:
     assert plan_bounds_mm(nodes) == pytest.approx((min(xs), min(ys), max(xs), max(ys)), abs=0.01)
 
 
+def test_flat_roof_spans_several_rects() -> None:
+    """NO-624: mái bằng chữ L là mỗi chữ nhật một tấm `flat` cùng cao độ (Pascal cộng CSG các tấm khi dựng)."""
+    body = RoofRect(5000.0, 2000.0, 10000.0, 4000.0)
+    wing = RoofRect(2000.0, 4500.0, 4000.0, 9000.0)
+    roof, *segments = build(RoofRects(0.0, (body, wing)), form="flat", pitch_deg=0.0, overhang_mm=0.0)
+
+    assert roof["type"] == "roof"
+    assert [(s["roofType"], s["pitch"], s["position"][1]) for s in segments] == [("flat", 40.0, 0.0)] * 2
+    assert plan_bounds_mm([roof, *segments]) == pytest.approx((0.0, 0.0, 10000.0, 9000.0), abs=0.01)
+
+
 @pytest.mark.parametrize(
     ("rects", "changes"),
     [
@@ -183,7 +194,6 @@ def test_l_shape_in_a_rotated_frame_matches_the_plan() -> None:
         (ONE_RECT, {"quarter_turns": 4}),
         (ONE_RECT, {"quarter_turns": -1}),
         (RoofRects(0.0, (*ONE_RECT.rects, *ONE_RECT.rects)), {"form": "shed"}),  # shed không che được mặt anh em
-        (RoofRects(0.0, (*ONE_RECT.rects, *ONE_RECT.rects)), {"form": "flat"}),  # hai tấm đồng phẳng trùng khít nhau
         (RoofRects(0.0, (RoofRect(0.0, 0.0, 0.0, 6000.0),)), {}),  # Pascal thay cạnh 0 bằng mặc định 8 m
         (RoofRects(0.0, (RoofRect(0.0, 0.0, 8000.0, -6000.0),)), {}),
         (RoofRects(0.0, (RoofRect(0.0, 0.0, math.nan, 6000.0),)), {}),

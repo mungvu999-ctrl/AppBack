@@ -11,8 +11,8 @@ Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.B đoạn cuối, §2.C Câu 2 (d�
    ("dưới = trên + dịch"). Phần hiệu bỏ mọi chỗ hẹp hơn 1,5 m (ngưỡng của M-14, mở hình bằng buffer âm/dương).
 2. **Dạng:** luôn mái **bằng**, độ đua 0, diềm ở đỉnh tường tầng *n*; độ tin 0,3 (dạng chưa đo — mặc định, cần duyệt).
    Không dựng mái dốc tầng thấp: hướng dốc chưa đo được và mái dốc nhiều chữ nhật còn NO-630.
-3. **Một phần, một chữ nhật:** phần hiệu rời thành nhiều khối, có lỗ, hay cần nhiều chữ nhật (mái bằng nhiều tấm chưa
-   được dựng ở nhánh này — PR 130) → không dựng, `ROOF_SHAPE_COMPLEX` + gợi ý M-14 "hãy vẽ tay".
+3. **Một phần:** phần hiệu rời thành nhiều khối hay có lỗ → không dựng, `ROOF_SHAPE_COMPLEX` + gợi ý M-14 "hãy vẽ
+   tay". Phần hiệu cần nhiều chữ nhật (chữ L) → mái bằng nhiều tấm, từ khi PR 130 (NHA-10g) vào `main`.
 4. **Bỏ qua X-06:** cặp có X-06 (không độ dời, độ tin < 0,7, xung đột, mục đánh dấu hỏng) → không mái, mã
    `SHIFT_UNTRUSTED`, gợi ý M-14 khi khung bao tầng dưới rộng hơn tầng trên > 1,5 m (không cần độ dời).
 5. **Lưu:** mái `source: ai`, `reviewed: false` vào lớp tầng *n* bằng đúng đường của mái chính (khoá bộ → tầng → tài
@@ -51,9 +51,9 @@ tập test; FE.
 ## Chọn gì cho mái dốc nhiều chữ nhật (NO-630)
 
 Phương án nhỏ nhất đúng: mái tầng thấp **luôn bằng**, nên không bao giờ phát mái dốc nhiều chữ nhật. Mái bằng nhiều chữ
-nhật đi qua `roof_from_outline` dùng chung với mái chính, nên ở nhánh này (chưa có PR 130) nó ra `ROOF_SHAPE_COMPLEX`
-+ M-14; khi PR 130 vào `main`, `_SINGLE_FACE` chỉ còn `shed` và mái tầng thấp chữ L được dựng mà không sửa gì ở đây
-(chỉ phải đổi ca `L_PORCH` của `test_set_lower_roofs.py` từ từ chối sang dựng).
+nhật đi qua `roof_from_outline` dùng chung với mái chính. Lúc viết lát (chưa có PR 130) nó ra `ROOF_SHAPE_COMPLEX`
++ M-14; PR 130 vào `main` 2026-11-29, `_SINGLE_FACE` chỉ còn `shed`, nên mái tầng thấp chữ L nay được dựng thành hai
+tấm bằng. Ca `L_PORCH` của `test_set_lower_roofs.py` đã đổi từ từ chối sang dựng khi gộp `main` vào nhánh.
 
 ## Lệch khỏi prompt
 
@@ -102,7 +102,7 @@ M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_RE
 ## Nợ và việc chưa làm
 
 - NO-660 — Mỗi tầng tối đa một mái tầng thấp, mái bằng một chữ nhật: phần hở rời nhiều khối (hiên trước + gara sau),
-  có lỗ, hay chữ L (mái bằng nhiều tấm, chờ PR 130) đều ra `ROOF_SHAPE_COMPLEX` + M-14 "hãy vẽ tay". Gốc: `settle` và
+  hay có lỗ đều ra `ROOF_SHAPE_COMPLEX` + M-14 "hãy vẽ tay" (chữ L nay dựng được: PR 130 đã gộp). Gốc: `settle` và
   `roof_id` giữ một mái máy mỗi tầng cho mỗi loại. Chủ: lát sau của NHA-12. P3. Mở.
 - NO-661 — Dạng mái tầng thấp không đọc từ bản vẽ: luôn bằng, độ đua 0, độ tin 0,3 (chưa đo — cần duyệt); mái hiên
   dốc một mái hiện ra thành mái bằng tới khi người duyệt sửa. Gốc: chưa có nguồn đọc dạng mái phần nhà thấp; mái một dốc

@@ -266,19 +266,29 @@ async def test_lower_roof_follows_the_shift_and_the_floor_height(db_sessionmaker
     assert raised.nodes[0]["position"] == pytest.approx([4.0, 3.3, 1.4])
 
 
-@pytest.mark.parametrize(
-    ("lower", "shift", "reason"),
-    [(DEEP, (0, 3000), "split"), (L_PORCH, (0, 0), "ROOF_SHAPE_COMPLEX")],
-)
-async def test_lower_roof_refuses_shapes_one_flat_roof_cannot_cover(
-    db_sessionmaker: Maker, fake_clock: FakeClock, lower: Sequence[tuple[int, int]], shift: tuple[int, int], reason: str
+async def test_lower_roof_refuses_a_gap_one_flat_roof_cannot_cover(
+    db_sessionmaker: Maker, fake_clock: FakeClock
 ) -> None:
-    """Hở trước và sau (hai mái) hay hở hình chữ L (mái bằng hai tấm, chưa dựng ở nhánh này) → không mái, gợi ý M-14."""
-    house = await _lower_house(db_sessionmaker, fake_clock, lower)
-    await _set_stack(db_sessionmaker, house, shift=shift)
+    """Hở trước và sau tầng trên (hai mái rời) → không mái, gợi ý M-14."""
+    house = await _lower_house(db_sessionmaker, fake_clock, DEEP)
+    await _set_stack(db_sessionmaker, house, shift=(0, 3000))
     assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"ROOF_SHAPE_COMPLEX": 1})
     assert (await _document(db_sessionmaker, house.floors[0])).layer.roofs == ()
-    assert [hit["values"] for hit in (await _entry(db_sessionmaker, house))["hits"]] == [[reason]]
+    assert [hit["values"] for hit in (await _entry(db_sessionmaker, house))["hits"]] == [["split"]]
+
+
+async def test_lower_roof_covers_an_l_shaped_gap_with_two_flat_slabs(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """Hở hình chữ L → mái bằng hai tấm cùng cao độ (NHA-10g bỏ `flat` khỏi `_SINGLE_FACE`)."""
+    house = await _lower_house(db_sessionmaker, fake_clock, L_PORCH)
+    await _set_stack(db_sessionmaker, house, shift=(0, 0))
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+    (roof,) = (await _document(db_sessionmaker, house.floors[0])).layer.roofs
+    segments = [node for node in roof.nodes if node["type"] == "roof-segment"]
+    assert [segment["roofType"] for segment in segments] == ["flat", "flat"]
+    positions = [segment["position"] for segment in segments]
+    assert len({position[1] for position in positions if isinstance(position, list)}) == 1
 
 
 async def test_lower_roof_refuses_untrusted_rooms_and_missing_walls(

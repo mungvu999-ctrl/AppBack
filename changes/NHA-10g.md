@@ -60,5 +60,10 @@ bản triển khai phát mái bằng nhiều tấm cho một trang 3D còn treo.
   lên mái ba tấm của DS-267 làm trang ngừng trả lời khi chưa sửa, qua 12/12 lượt khi đã sửa. Đóng khi PR 120 vào
   `master`. Nên gộp 119 → 120 → PR này.
 - NO-630 — còn mở cho mái dốc nhiều chữ nhật và mái bằng lệch trục hoặc khác độ dày.
+- NO-683 — Review gác cổng AppFront PR 119 (2026-11-29, APPROVE WITH COMMENTS): hai P2 đã sửa ở `1e5c2d7e` (phép
+  kiểm mái chồng cộng phần đua; đường nhanh có chặn lỗi và hình hỏng). Còn lại: `buildFlatRoofUnionGeometry` trong
+  `roof-system.tsx` không có test (nhánh lùi về CSG, nhóm vật liệu), vì tệp đó chỉ chạy được ở job `test-pascal` đang đỏ
+  trên `master`; test đơn vị chỉ đo diện tích, không đo hướng pháp tuyến hay khung bao; e2e không xác nhận đã đi đường
+  không CSG. Nguyên nhân gốc: phần quyết định nằm trong tệp tsx nặng. Chủ: trang 3D (AppFront). P2. Mở.
 - Bản chép `roof_golden.json` phía AppFront chưa có `l_flat`/`u_flat`; không bài kiểm tự động nào so hai bản. Chủ:
   AppFront. P3. Mở.

@@ -678,6 +678,52 @@ tầng, trang 3D chờ đọc bộ). NO-624, NO-619, NO-633 đóng khi nhóm NHA
 6. *`bench.yml` đỏ sau 0 giây ở mọi lần đẩy nhánh feature* ("workflow file issue"), không do lát nào ở đây.
    **Khuyến nghị:** giao một lát nhỏ sửa tệp workflow.
 
+### Cập nhật cuối ngày 29/11/2026
+
+Chủ dự án đồng ý từng lượt merge trong phiên; mỗi PR qua `/merge-review` của một phiên riêng trước khi gộp (phán quyết
+lưu ngoài git ở `docs/reviews/2026-11-29-*.md` của bản sao chính, vì `main` đã xoá thư mục đó). Mọi PR gộp bằng squash
+trên đúng SHA đã duyệt.
+
+**1. Đã vào nhánh chính**
+
+| Thứ tự | PR | Lát | Commit gộp | Phán quyết; việc làm thêm trước khi gộp |
+|---|---|---|---|---|
+| 1 | BE 129 | NHA-10f | `43bc70c0` | APPROVE (lượt 3 hôm 28/11, xác nhận lại) |
+| 2 | FE 119 | NO-624 | `30ded945` | APPROVE WITH COMMENTS; sửa 2 P2 (phép chồng mái tính phần đua, chặn lỗi đường nhanh), NO-683 |
+| 3 | FE 120 | NO-633 | `98ebef1f` | APPROVE WITH COMMENTS; P1 "mái có ván diềm biến mất" bị bác bằng mã + e2e; NO-684 |
+| 4 | FE 121 | NHA-10g | `9ccc9a52` | APPROVE; golden trùng byte với AppBack |
+| 5 | FE 118 | NHA-10f | `06055b56` | APPROVE |
+| 6 | BE 130 | NHA-10g | `a752bbdd` | APPROVE; `APPFRONT_SHA` → `06055b56`; NO-624, NO-619, NO-633 đóng |
+| 7 | BE 131 | NHA-10h | `77e40bd2` | APPROVE; số đo tính lại độc lập khớp |
+| 8 | BE 133 | NHA-14 | `7e268918` | APPROVE; **NO-686** (chữ VNI ra sai, phải sửa trước khi bật cờ) |
+| 9 | BE 135 | NHA-13 | `41b129e5` | APPROVE (lượt 2 sau khi kích CI theo PR) |
+| 10 | FE 122 | NHA-11b | `0abcc48d` | APPROVE WITH COMMENTS; biên ±100 m, bộ mới nhất theo `createdAt`; NO-687 |
+| 11 | BE 132 | NHA-11a | `f7d9234f` | REQUEST CHANGES → sửa P1 (chạm trần dòng xoá nhầm `building.stacking`) → APPROVE; NO-688 |
+| 12 | BE 134 | NHA-12 | `d81d317d` | APPROVE; ca `L_PORCH` đổi sang dựng mái bằng hai tấm; NO-689 |
+| 13 | BE 136 | NHA-11b | `9d3b0574` | APPROVE; `openapi.json` vá tay khớp byte với bản xuất; NO-690 |
+| 14 | BE 118 | uv nhóm 24 gói | `f1206c51` | APPROVE; FastAPI 0.165, pydantic 2.14 (4 bản vá bảo mật); `openapi.json` xuất lại trùng byte |
+
+Còn mở: chỉ PR này (137), nó đổi `APPFRONT_SHA` sang `0abcc48d` (AppFront `master` có FE 122) và thêm
+biên ±100 m cho `shiftMm` ở `tools/contract/strict` (NO-690 phần 1).
+
+**2. Số trước / sau:** không đổi so với mục "Tiến độ 29/11/2026" ở trên (không lát nào hôm nay đo lại); mái tầng thấp
+và nét mái vẫn **chưa đo**.
+
+**3. Nợ mới hôm nay:** NO-683, NO-684, NO-687 (AppFront: test phần tích hợp mái, lỗ khoét, trang 3D chờ độ dời);
+NO-685 (đóng); NO-686 (P2, VNI — chặn bật cờ); NO-688, NO-689 (P3, lượt quét chồng tầng / dọn mái tầng thấp); NO-690
+(phần 2 mở: ghi chú NHA-11b cũ). Test chập chờn đã biết: `test_sweep_resends_remaining_families_when_walls_used`
+(`changes/AID-01.md`), K19 của màn tải tầng ở AppFront (chưa có dòng nợ).
+
+**4. Câu hỏi cho chủ** (thay mục 5 ở trên; câu 1 và 2 đã xong)
+
+1. *ML GPU:* ảnh cuda chạy onnxruntime-gpu 1.29 trong khi test chạy onnxruntime 1.32 (sau BE 118). **Khuyến
+   nghị:** giao chủ ảnh ML (B0-08) nâng ảnh GPU hoặc ghim bản CPU cho khớp.
+2. *§6 câu 2 — nhãn mái:* như trên. **Khuyến nghị:** gắn nhãn 30 bộ, ưu tiên 22 bộ `DN3-`.
+3. *§6 câu 11 — feet-inch:* **Khuyến nghị:** gửi 1–2 bộ Mỹ/Canada nếu có.
+4. *§6 câu 7 — cờ:* **Khuyến nghị:** giữ tắt; thêm điều kiện: NO-686 phải đóng trước.
+5. *`bench.yml`:* **Khuyến nghị:** một lát nhỏ sửa tệp workflow.
+6. *Lát kế:* **Khuyến nghị:** NO-686 (nhận VNI theo tên phông) trước, rồi NO-670 (đưa mã hình/nét mái lên dây).
+
 ---
 
 ## 6. Câu hỏi cần bạn quyết

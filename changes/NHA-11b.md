@@ -87,6 +87,10 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
   ~2,5 s) trước khi mở cảnh, dù độ dời chỉ là phần tuỳ chọn; mục `stacking` có khoá lạ bị bỏ cả mục (`.strict()`), nên
   BE thêm trường là mất căn kèm một báo lỗi mỗi mục; chưa có test cảnh (`toPascalScene`) với số cụ thể; N58 vẫn được
   gọi mỗi lần mở trang 3D khi cờ tắt (trả rỗng, rẻ). Chủ: AppFront `pascal-page/bridge`. P2. Mở.
+- NO-690 — /merge-review BE PR 136 (2026-11-29, APPROVE): (1) bản chặt `tools/contract/strict/houseProposal.ts` để
+  `shiftMm` là số nguyên không biên, trong khi AppFront bỏ mục vượt ±100 000 mm (PR 122) — **đã sửa** cùng lượt đổi
+  ghim `APPFRONT_SHA` sang `0abcc48d` (PR tài liệu 137). (2) Ghi chú này còn nhắc `stored_stacking` (không có), còn tả
+  bỏ cả khoá thay vì bỏ từng mục (mã bỏ từng mục), và bảng cổng cũ. Chủ: NHA-11b. P3. Mở phần (2).
 
 ## Vòng review (2026-11-29)
 

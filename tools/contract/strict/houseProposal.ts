@@ -171,10 +171,12 @@ const BuildingDecisionsStrictSchema = z
 
 /** Kết quả chồng tầng một cặp (NHA-11b): `trusted` thì phải có `shiftMm`; mã luật chỉ trong nhóm X. */
 const xCode = z.string().regex(/^X-0[1-6]$/);
+const shiftAxis = z.number().int().min(-100_000).max(100_000);
 const FloorStackStrictSchema = z
   .object({
     lowerRef: z.string().min(1),
-    shiftMm: z.object({ x: z.number().int(), y: z.number().int() }).strict().optional(),
+    // ±100 m như `FloorStackSchema` của AppFront: vượt thì FE bỏ mục, nên dây không được phát.
+    shiftMm: z.object({ x: shiftAxis, y: shiftAxis }).strict().optional(),
     confidence: unit,
     trusted: z.boolean(),
     hits: z.array(xCode),

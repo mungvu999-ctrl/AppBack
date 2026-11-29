@@ -139,7 +139,7 @@ def test_run_and_model_layout_comes_from_core(
 @pytest.mark.parametrize(
     ("alias", "prefix"), [(RunId, "run"), (ModelVersionId, "mdl"), (JobId, "job"), (DatasetVersionId, "dsv")]
 )
-def test_id_rules_come_from_core(monkeypatch: pytest.MonkeyPatch, alias: object, prefix: IdPrefix) -> None:
+def test_id_rules_come_from_core(monkeypatch: pytest.MonkeyPatch, alias: Any, prefix: IdPrefix) -> None:
     """Id của payload kiểm bằng `check_id` của lõi (review `fix/b0-04-key-layout-debts` Nit #5).
 
     Đột biến `packages.core.ids.is_id` thì id đúng bị từ chối, và thông báo là của `check_id` (nêu giá trị).

@@ -2447,7 +2447,7 @@
       },
       "DrawingSetViewOut": {
         "additionalProperties": false,
-        "description": "Một hình của bộ; `imageUrl` = ảnh trang ký sẵn (W23), `sheetNo` = số hiệu theo khung tên, `uploadId` sau N60.",
+        "description": "Một hình của bộ; `imageUrl` = ảnh trang ký sẵn (W23), `sheetNo` = số hiệu theo khung tên, `uploadId` sau N60.\n\n`viewCode` (mã `1-1`, `A-A` đọc từ tên hình) chỉ ở `section`/`elevation`; `roofLines` chỉ ở `roof` (NO-670).",
         "properties": {
           "crop": {
             "$ref": "#/components/schemas/CropOut"
@@ -2494,6 +2494,16 @@
             },
             "title": "Questions",
             "type": "array"
+          },
+          "roofLines": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoofLinesOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "sheetNo": {
             "anyOf": [
@@ -2574,6 +2584,17 @@
               }
             ],
             "title": "Uploadid"
+          },
+          "viewCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Viewcode"
           }
         },
         "required": [
@@ -7603,6 +7624,102 @@
           "skip"
         ],
         "title": "RoofDecisionOut",
+        "type": "object"
+      },
+      "RoofLineOut": {
+        "additionalProperties": false,
+        "description": "Một đường mái (NHA-13): loại và hai đầu mút theo tỉ lệ khung hình, gốc trên-trái, đã kẹp vào [0, 1].",
+        "properties": {
+          "kind": {
+            "enum": [
+              "hip",
+              "valley",
+              "ridge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "x1": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X1",
+            "type": "number"
+          },
+          "x2": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X2",
+            "type": "number"
+          },
+          "y1": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y1",
+            "type": "number"
+          },
+          "y2": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y2",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "x1",
+          "y1",
+          "x2",
+          "y2"
+        ],
+        "title": "RoofLineOut",
+        "type": "object"
+      },
+      "RoofLinesOut": {
+        "additionalProperties": false,
+        "description": "Nét mái đọc từ PDF vector của một hình mái (NO-670): chỉ là bằng chứng, chưa đo, không quyết dạng mái.\n\n`hint` vắng trừ khi có ≥ 2 hip; số đếm là tổng thật, `lines` chỉ ≤ 64 đường đầu (`MAX_EVIDENCE`).",
+        "properties": {
+          "hint": {
+            "anyOf": [
+              {
+                "const": "hip",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "hips": {
+            "minimum": 0.0,
+            "title": "Hips",
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/RoofLineOut"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "ridges": {
+            "minimum": 0.0,
+            "title": "Ridges",
+            "type": "integer"
+          },
+          "valleys": {
+            "minimum": 0.0,
+            "title": "Valleys",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hips",
+          "valleys",
+          "ridges",
+          "lines"
+        ],
+        "title": "RoofLinesOut",
         "type": "object"
       },
       "RoofOut": {

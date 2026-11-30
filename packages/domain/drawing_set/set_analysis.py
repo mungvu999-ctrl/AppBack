@@ -220,7 +220,7 @@ def _guess(view: _View, page_size: tuple[int, int], block: dict[str, Any]) -> Vi
         "questions": _questions(kind, confidence),
     }
     if code := view_code(picked.text):
-        machine["viewCode"] = code  # nội bộ: chưa lên dây (NO-670)
+        machine["viewCode"] = code  # ra dây N57 chỉ ở mặt cắt/mặt đứng (NO-670)
     return ViewGuess(view.page, crop, kind, confidence, title_text=picked.text or None, machine=machine)
 
 

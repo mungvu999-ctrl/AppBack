@@ -68,9 +68,11 @@ Phạm vi kiểm: fast + CI — xem PR. Chỉ chạm `packages/vision/preprocess
   (`Cửa âm` → `aâ`). Đo trong container: khoảng trắng tự chèn ở kerning trong một `TJ` mang đối tượng chữ nên được giữ
   (`Ca âm`), hai `Tj` là hai dòng — không tái hiện qua hai đường đó; còn khả năng kerning hẹp dưới ngưỡng chèn khoảng
   trắng của PDFium (chưa có PDF thật, NO-640). Chủ: `pdf_text.py`. P3. **Đã sửa** phần tái hiện được: test ghim + sửa
-  docstring `_chars`; phần kerning hẹp chưa đo.
+  docstring `_chars`. Phần kerning hẹp chưa đo đã chuyển sang NO-744 (NHA-31, nit review NHA-27).
 - NO-744 — Chữ Latin ngoài phạm vi vẫn làm bỏ trang (về OCR, không lọt chữ sai): `ä ö ü` sau phụ âm (`Häfele`,
   `Müller`, `König`), rác đầu từ trước chữ cái (`µF`, `ØBOLT`), `º ï ë` (`Nº`, `naïve`, `Noël`). Ngược lại, ngoại lệ
   NO-742 để lọt vài chữ TCVN3 hiếm: `Ñ` = ẹ sau `o`/`u` (`ngoÑo`, `quÑo`), byte cuối từ dính chữ số (`Ngñ2`).
   Nguyên nhân gốc: `ọ ử ỹ` TCVN3/`ư` VNI nằm đúng vị trí của umlaut tiếng Đức; cần luật âm tiết tiếng Việt (phụ âm đầu
-  + vần + phụ âm cuối: `fele` không phải vần Việt) hay bộ PDF thật để đo (NO-640). Chủ: `pdf_text.py`. P3. Mở.
+  + vần + phụ âm cuối: `fele` không phải vần Việt) hay bộ PDF thật để đo (NO-640). Thêm từ NO-743 (NHA-31): bigram
+  có thể bắt qua ranh giới hai từ khi kerning hẹp dưới ngưỡng PDFium chèn khoảng trắng (`Cửa âm` → `aâ`), chưa đo vì
+  chưa có PDF thật (NO-640). Chủ: `pdf_text.py`. P3. Mở.

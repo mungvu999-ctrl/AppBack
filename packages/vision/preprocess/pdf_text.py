@@ -59,11 +59,13 @@ _LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI[-_ ]?[A-Za-z]|\.?Vn[A-Z
 `VnArial`), có thể sau tiền tố tập con
 `ABCDEF+`. VNI vẽ dấu bằng mã Latin-1 trùng chữ Việt Unicode (`Taàng`), nên chỉ tên phông mới bắt được (NO-686).
 Phân biệt hoa thường: phông Unicode `VNF-*`, `VNM-*`, `Vnpro` không khớp (chúng có lớp chữ đúng)."""
-_VNI_MARKS: Final = {"a": "àáâãèéêùúõ", "e": "àáâãèéêùúõ", "o": "âùõ", "u": "ùõ"}
-"""Byte dấu VNI (chữ thường) trùng chữ Việt Unicode mà không bao giờ đứng sau nguyên âm ASCII đó trong tiếng Việt
-Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn ở nguyên âm đầu, không có `oâ uù uõ`. Bỏ có chủ
-ý `o` + `à á ã` (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i`/`y` (`giùm`, `già`, `giây`, `yên`): VNI ghi
-`ồ ố ỗ` bằng đúng các cặp đó nên chữ VNI chỉ gồm chúng còn lọt (NO-741)."""
+_VNI_MARKS: Final = {"a": "àáâãèéêùúõ", "e": "àáâãèéêùúõ", "o": "âùõ", "u": "ùõ", "ô": "ùõ", "y": "ùõ"}
+"""Byte dấu VNI (chữ thường) trùng chữ Việt Unicode mà không bao giờ đứng sau nguyên âm đó trong tiếng Việt
+Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn ở nguyên âm đầu, không có `oâ uù uõ`. VNI ghi
+`ơ` bằng `ô` nên `ớ ỡ` = `ôù ôõ` (`Lôùp` = Lớp), `ý ỹ` = `yù yõ` (`Kyù` = Ký); tiếng Việt Unicode không có vần
+`ôu ôo yu yo` (vần `uyu` đặt dấu ở `y`: `khuỷu`) nên hai cặp này không va chữ thật (NO-770). Bỏ có chủ ý `o` + `à á ã`
+(`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i` (`giùm`, `già`, `giây`): VNI ghi `ồ ố ỗ` bằng đúng các cặp đó nên
+chữ VNI chỉ gồm chúng còn lọt (NO-741)."""
 _LEGIT_AFTER: Final = {
     "®": string.ascii_letters,
     "§": string.ascii_letters,

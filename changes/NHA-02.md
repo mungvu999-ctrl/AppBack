@@ -67,9 +67,11 @@ K-33 / NHA-00 / NHA-01 / NHA-04. Phần test AppFront của lát này làm sau, 
   khi nhánh ấy gộp. Fixture ở AppFront là bản chép tay: BE đổi cách phát thì phải chép lại. Chủ: NHA-02 phần
   AppFront. P1. Mở: nhánh ấy nằm trong AppFront PR 113 (`fix/no-579-roof-aligned-roundtrip`), chưa gộp ngày
   2026-11-26; đóng khi PR 113 vào `master`.
+  **Đóng 30/11/2026** (NHA-22): AppFront PR 113 đã gộp (`c0551473`), `src/pascal-page/__tests__/roofGolden.test.ts` có trên `master`.
 - NO-579 — Tầng được căn hiển thị (dời hoặc xoay, `AppFront/src/lib/pascal/floorAlignment.ts`) làm toạ độ và góc
   quay của node mái lệch một đơn vị số thực cuối khi đọc ngược (`(x + t) - t`, `(r - π/2) + π/2`), nên mái AI trên
   tầng ấy bị coi là đã sửa ngay lần mở đầu. Lỗi sẵn có của AppFront với mọi mái, không do node BE. Thấy ở ca
   `rect_gable_turned`; các ca toạ độ tròn không lệch. Chủ: AppFront (`floorAlignment.ts` / phép so mái lúc đọc
   ngược). Phải sửa trước NHA-07a. P1. Mở: phần sửa ở AppFront PR 113, chưa gộp ngày 2026-11-26; đóng khi PR 113 vào
   `master`. PR 121 (NHA-07a) không gộp trước PR đó.
+  **Đóng 30/11/2026** (NHA-22): đã sửa ở AppFront `0d7b73fb` (PR 113, `c0551473`).

@@ -42,6 +42,7 @@ DS-571 và DS-264 còn mang `OPEN_ENVELOPE` nên bị M-15 từ chối trước 
   (`apps/api/drawing_sets/assembly.py`, nhánh `_SINGLE_FACE`). Trên dữ liệu thật đây là 2/8 tầng, và là chỗ gần có
   mái nhất. Chủ: lát ráp mái kế tiếp. P2. Mở. NHA-10f đã thử và rút lại: trang 3D treo khi cộng CSG các tấm bằng
   đồng phẳng của mái thật; chủ chuyển sang bộ dựng mái của trang 3D (`changes/NHA-10f.md`).
+  **Đóng 30/11/2026** (NHA-22): đã đóng ở `changes/NHA-10g.md` khi BE 130 gộp (`a752bbdd`).
 - NO-625 — Phòng máy nhận ra không liền nhau (`split`) thì không có mái: 4/8 tầng. Cần quyết lấy đường bao từ tường
   bao thay cho hợp các phòng, hay nới ngưỡng nối. Chủ: lát ráp mái kế tiếp. P2. Mở.
 - NO-626 — Tầng mang mái hỏng `NOT_A_FLOOR_PLAN` (mặt bằng mái, tầng thượng ít tường): 2/8 tầng không có lớp để ráp.

@@ -11,7 +11,7 @@ Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.B, §3 nhóm X (X-06 → "Người
    `trusted` = có độ dời và không vi phạm X-06 — thuộc tính `FloorStack.trusted` dùng chung với `_store` (R-07).
    Không ra dây: `revisions`, `basis`, `conflict`, `support_basis`, `error`, số liệu của vi phạm.
 2. **Đọc**: `building_read.read_building` trả thêm `building.stacking` đã lưu (đọc thô từ dòng bộ, mọi trạng thái;
-   chỉ bộ `confirmed` mới có). Mục lưu không còn khớp `FloorStack` → bỏ cả khoá kèm một dòng log (mẫu `frozen_proposal`),
+   chỉ bộ `confirmed` mới có). Mục lưu không còn khớp `FloorStack` → bỏ riêng mục đó kèm một dòng log (mẫu `frozen_proposal`),
    không 500 cho cả màn duyệt.
 3. **Test route** `test_set_building_routes.py`: một cặp tin được + một cặp X-06 ra đúng hình dạng; mục hỏng → khoá vắng
    + log; không lưu gì → khoá vắng (đã có `test_no_proposal_is_an_absent_key`).
@@ -35,7 +35,7 @@ Thiết kế: `docs/thiet-ke-bo-ho-so.md` §2.B, §3 nhóm X (X-06 → "Người
 ```
 
 Tệp: `apps/api/drawing_sets/building_schemas.py` (`ShiftMmOut`, `FloorStackOut`, `SetBuildingOut.stacking`,
-`set_building_out(…, stacking)`), `building_read.py` (`stored_stacking`, `read_building` trả bộ ba), `set_router.py`
+`set_building_out(…, stacking)`), `building_read.py` (`_stored_entries`, `read_stacking`, `read_building` trả bộ ba), `set_router.py`
 (docstring), `stacking.py` (`_store` dùng `FloorStack.trusted`), `packages/domain/drawing_set/stacking.py`
 (`FloorStack.trusted`), `tools/contract/strict/houseProposal.ts` (bản ghim chặt cho cổng H1 nhận `stacking`, công tắc tắt
 thì không có), test `apps/api/drawing_sets/tests/test_set_building_routes.py` (3 test mới, 1 tham số hoá 3 trường hợp).
@@ -91,6 +91,7 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
   `shiftMm` là số nguyên không biên, trong khi AppFront bỏ mục vượt ±100 000 mm (PR 122) — **đã sửa** cùng lượt đổi
   ghim `APPFRONT_SHA` sang `0abcc48d` (PR tài liệu 137). (2) Ghi chú này còn nhắc `stored_stacking` (không có), còn tả
   bỏ cả khoá thay vì bỏ từng mục (mã bỏ từng mục), và bảng cổng cũ. Chủ: NHA-11b. P3. Mở phần (2).
+  **Đóng 30/11/2026** (NHA-22): phần (2) sửa ở NHA-22: ghi chú trên nay tả đúng `_stored_entries` và bỏ từng mục.
 
 ## Vòng review (2026-11-29)
 

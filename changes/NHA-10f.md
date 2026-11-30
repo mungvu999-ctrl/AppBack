@@ -49,6 +49,7 @@ Không có cách sắp thứ tự hay dời tấm nào ở phía BE đáng tin c
   không qua CSG đồng phẳng (ví dụ hợp 2D đường bao các tấm rồi đùn). Chủ: bộ dựng mái của trang 3D (AppFront). P2.
   Bản sửa phía trang 3D ở AppFront PR 119 (đã gộp 2026-11-29, `30ded945`); khi nó vào `master` thì áp lại mã của `f6c4b738` và chạy
   lại DS-267 trên BE thật.
+  **Đóng 30/11/2026** (NHA-22): đã đóng ở `changes/NHA-10g.md` khi BE 130 gộp (`a752bbdd`).
 - NO-625 — **Đóng, không sửa ở bộ dựng mái.** Gốc là khâu tách hình (một hình hai mặt bằng) và máy thiếu phòng; xem
   `MULTIPLE_PLANS`. Phần việc còn lại chuyển sang NO-632.
 - NO-632 — Bốn tầng mái thật (DS-466, DS-254, DS-571, DS-264; bảng của `changes/NHA-10e.md`) không có mái vì đường
@@ -60,6 +61,7 @@ Không có cách sắp thứ tự hay dời tấm nào ở phía BE đáng tin c
 - NO-631 — Trang 3D mở ở một tầng với "Tường: cắt", nên mái của tầng khác không hiện. Bài kiểm có đường dự phòng chọn
   mái qua đầu dò; chưa kiểm người dùng tìm mái để bấm "Duyệt mái" ra sao. Chủ: trang 3D (AppFront). P2. Mở.
 - NO-619 — vẫn mở một phần: trên mã của `main` chưa bộ hồ sơ thật nào có mái.
+  **Đóng 30/11/2026** (NHA-22): đã đóng ở `changes/NHA-10g.md` khi BE 130 gộp (`a752bbdd`).
 
 ## Kiểm chứng và giới hạn
 

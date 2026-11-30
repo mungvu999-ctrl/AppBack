@@ -59,7 +59,7 @@ RULES: Final[Mapping[str, Rule]] = {
         Rule("T-05", "warning", 250),
         Rule("T-06", "warning"),
         Rule("T-07", "warning"),
-        Rule("M-02", "warning", 100),
+        Rule("M-02", "warning", 100),  # diềm không cao hơn sàn là lỗi
         Rule("M-03", "warning", 3),  # độ
         Rule("M-04", "warning", 300),
         Rule("M-05", "warning"),
@@ -141,10 +141,15 @@ def t07_assumed(ref: str, field: str, source: str | None) -> RuleHit | None:
     return _hit("T-07", (ref,), (field, source))
 
 
-def m02_eave(ref: str, eave_mm: int, wall_top_mm: int) -> RuleHit | None:
-    """M-02: cốt diềm mái = đỉnh tường của tầng nó che (± 100 mm). Vi phạm kèm cốt diềm rồi đỉnh tường."""
+def m02_eave(ref: str, eave_mm: int, wall_top_mm: int, *, floor_mm: int) -> RuleHit | None:
+    """M-02: cốt diềm mái = đỉnh tường của tầng nó che (± 100 mm). Vi phạm kèm cốt diềm rồi đỉnh tường.
+
+    Lệch là cảnh báo; diềm không cao hơn cốt sàn `floor_mm` của tầng đó là lỗi, vì mái sẽ nằm dưới sàn (NO-604).
+    """
     tolerance = RULES["M-02"].tolerance or 0
-    return None if abs(eave_mm - wall_top_mm) <= tolerance else _hit("M-02", (ref,), (eave_mm, wall_top_mm))
+    if abs(eave_mm - wall_top_mm) <= tolerance:
+        return None
+    return _hit("M-02", (ref,), (eave_mm, wall_top_mm), "error" if eave_mm <= floor_mm else None)
 
 
 def m03_pitch(ref: str, degs: Sequence[float]) -> RuleHit | None:

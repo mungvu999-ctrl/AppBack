@@ -172,13 +172,21 @@ def test_rule_table_lists_the_proposal_time_m_rules() -> None:
 @pytest.mark.parametrize("eave_mm", [6500, 6600, 6700])
 def test_m02_passes_when_the_eave_sits_on_the_wall_top(eave_mm: int) -> None:
     """Cốt diềm cách đỉnh tường không quá 100 mm."""
-    assert m02_eave("V2", eave_mm, 6600) is None
+    assert m02_eave("V2", eave_mm, 6600, floor_mm=3300) is None
 
 
-def test_m02_warns_with_both_levels() -> None:
-    """Lệch 101 mm: cảnh báo kèm cốt diềm rồi đỉnh tường."""
-    hit = RuleHit(code="M-02", level="warning", floor_refs=("V2",), values=(6701, 6600))
-    assert m02_eave("V2", 6701, 6600) == hit
+@pytest.mark.parametrize("eave_mm", [6701, 3301, 6499])
+def test_m02_warns_with_both_levels(eave_mm: int) -> None:
+    """Lệch quá 100 mm mà diềm vẫn cao hơn sàn: cảnh báo kèm cốt diềm rồi đỉnh tường."""
+    hit = RuleHit(code="M-02", level="warning", floor_refs=("V2",), values=(eave_mm, 6600))
+    assert m02_eave("V2", eave_mm, 6600, floor_mm=3300) == hit
+
+
+@pytest.mark.parametrize("eave_mm", [3300, 3299, -500])
+def test_m02_eave_on_or_below_the_floor_is_an_error(eave_mm: int) -> None:
+    """NO-604: diềm không cao hơn cốt sàn của tầng nó che thì mái nằm dưới sàn: lỗi, chặn xác nhận."""
+    hit = RuleHit(code="M-02", level="error", floor_refs=("V2",), values=(eave_mm, 6600))
+    assert m02_eave("V2", eave_mm, 6600, floor_mm=3300) == hit
 
 
 @pytest.mark.parametrize("degs", [(), (30.0,), (30.0, 33.0), (31.5, 30.0, 28.5)])

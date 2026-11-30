@@ -148,3 +148,30 @@ def test_open_conflicts_errors_and_stale_decisions_block() -> None:
 
     stale = Decisions(levels=(LevelDecision(level_ref="gone", height_mm=3000),), roofs=(RoofDecision(level_ref="zz"),))
     assert blockers(_decided(stale), stale)[:2] == ["decision:gone", "decision:zz"]
+
+
+def test_roof_numbers_for_a_view_without_a_roof_block() -> None:
+    """NO-603: số mái người duyệt nhập cho hình không được đề xuất mái (không phải tầng trên cùng) không bị bỏ im lặng
+    mà chặn xác nhận; `skip` hay quyết định không có số nào thì không mất gì nên không chặn."""
+    lost = Decisions(roofs=(RoofDecision(level_ref="f0", form="hip"),))
+    assert blockers(_decided(lost), lost)[:1] == ["decision:f0"]
+    for harmless in (RoofDecision(level_ref="f0", skip=True), RoofDecision(level_ref="f0")):
+        chosen = Decisions(roofs=(harmless,))
+        assert not [found for found in blockers(_decided(chosen), chosen) if found.startswith("decision:")]
+
+
+def test_typed_eave_on_a_floor_without_a_level_blocks() -> None:
+    """NO-604: tầng chưa có cốt thì cốt diềm nhập không đặt được so với sàn (lúc ráp bị thay bằng chiều cao tầng):
+    chặn cho tới khi người duyệt nhập cốt tầng; nhập rồi thì hết chặn."""
+    views = _stack("±0.000", "")
+    eave = RoofDecision(level_ref="f1", eave_elevation_mm=6600)
+    lost = Decisions(roofs=(eave,))
+    assert blockers(decide(lost, views), lost)[:1] == ["decision:f1"]
+    placed = Decisions(levels=(LevelDecision(level_ref="f1", elevation_mm=3300),), roofs=(eave,))
+    assert not [found for found in blockers(decide(placed, views), placed) if found.startswith("decision:")]
+
+
+def test_typed_eave_below_the_floor_is_an_error() -> None:
+    """NO-604: cốt diềm nhập thấp hơn cốt tầng nó che (mái nằm dưới sàn) là lỗi M-02, không chỉ cảnh báo."""
+    low = Decisions(roofs=(RoofDecision(level_ref="f1", eave_elevation_mm=3000),))
+    assert "error:M-02|f1|3000|6600" in blockers(_decided(low), low)

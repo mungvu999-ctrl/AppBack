@@ -107,9 +107,25 @@ def hit_key(hit: RuleHit) -> str:
     return key if len(key) <= KEY_MAX else f"{hit.code}|sha256:{hashlib.sha256(key.encode()).hexdigest()}"
 
 
+def _unapplied(roof: RoofDecision, proposal: BuildingProposal) -> bool:
+    """Quyết định mái có số mà đề xuất không dùng được, nên không được bỏ qua im lặng (NO-603, NO-604).
+
+    Hình không được đề xuất mái (không phải tầng trên cùng, hay người duyệt nhập cốt làm tầng đại diện đổi): số nhập
+    mất. Cốt diềm nhập mà tầng không có cốt: lúc ráp không đặt được diềm so với sàn và bị thay bằng chiều cao tầng.
+    `skip` và quyết định không có số nào thì không mất gì.
+    """
+    if roof.skip or not any(getattr(roof, name) is not None for name in ROOF_FIELDS):
+        return False
+    if roof.level_ref not in {spec.level_ref for spec in proposal.roofs}:
+        return True
+    level = next((level for level in proposal.levels if level.level_ref == roof.level_ref), None)
+    return roof.eave_elevation_mm is not None and (level is None or level.elevation_mm is None)
+
+
 def blockers(proposal: BuildingProposal, decisions: Decisions | None) -> list[str]:
-    """Những gì còn chặn xác nhận, theo thứ tự: quyết định trỏ tới hình không còn (`decision:<hình>`), mâu thuẫn chưa
-    chọn nguồn (`conflict:<khoá>`), vi phạm mức lỗi (`error:<khoá>`), cảnh báo chưa xem (`warning:<khoá>`).
+    """Những gì còn chặn xác nhận, theo thứ tự: quyết định trỏ tới hình không còn hay không áp được (`decision:<hình>`,
+    `_unapplied`), mâu thuẫn chưa chọn nguồn (`conflict:<khoá>`), vi phạm mức lỗi (`error:<khoá>`), cảnh báo chưa xem
+    (`warning:<khoá>`).
 
     `proposal` phải là kết quả của `decide` với chính `decisions` này. Gợi ý (`hint`) không bao giờ chặn.
     """
@@ -118,6 +134,9 @@ def blockers(proposal: BuildingProposal, decisions: Decisions | None) -> list[st
     seen = set(chosen.seen)
     refs = [level.level_ref for level in chosen.levels] + [roof.level_ref for roof in chosen.roofs]
     found = [f"decision:{ref}" for ref in refs if ref not in views]
+    found += [
+        f"decision:{roof.level_ref}" for roof in chosen.roofs if roof.level_ref in views and _unapplied(roof, proposal)
+    ]
     found += [f"conflict:{conflict.key}" for conflict in proposal.conflicts if conflict.chosen_source is None]
     found += [f"error:{hit_key(hit)}" for hit in proposal.violations if hit.level == "error"]
     found += [

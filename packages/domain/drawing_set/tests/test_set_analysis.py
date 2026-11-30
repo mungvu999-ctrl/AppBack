@@ -299,3 +299,18 @@ def test_view_guess_defaults() -> None:
     guess = ViewGuess(0, (0.0, 0.0, 1.0, 1.0), "other", 0.0)
     assert guess.storey_no is None
     assert guess.machine == {}
+
+
+def test_imperial_set_does_not_read_thousands_as_levels() -> None:
+    """NHA-17: bảng số `1,200`…`4,800` xếp dọc trên mặt bằng Mỹ không là cốt cho loại hình hay số tầng: đề xuất y như
+    khi bảng vắng mặt. Bộ hệ mét (không chữ feet-inch) vẫn đọc chúng là cốt như trước."""
+    page = plan_page("FIRST FLOOR PLAN")
+    column = [line(f"{n},{n * 2 % 10}00", (1700, 100 + 250 * n, 1800, 130 + 250 * n)) for n in range(1, 5)]
+    feet = line("10'-6\"", (900, 500, 1000, 530))
+
+    def guessed(*extra: Text) -> list[ViewGuess]:
+        """Đề xuất cho trang mặt bằng kèm các dòng chữ thêm."""
+        return guess_views([PageReading(page.size, (), [*page.texts, *extra])])
+
+    assert guessed(feet, *column) == guessed(feet)
+    assert guessed(*column) != guessed()

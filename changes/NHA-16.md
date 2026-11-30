@@ -21,7 +21,9 @@ trang) **không đổi**.
 
 Lỗi thứ hai của bản chạy thử ("hoà thì chọn mét", `building.py` dòng `value = …`) **không sửa**: hoà số lượng là mơ hồ
 thật, sản phẩm cho thị trường Việt Nam nên mặc định mét, và T-06 đã hỏi người duyệt với độ tin 0,5. Ca lật bộ trong bản
-chạy thử là hệ quả của lỗi thứ nhất (một `1,500` bị đếm là mét); sửa gốc thì ca đó ra imperial 0,9. Test
+chạy thử là hệ quả của lỗi thứ nhất (một `1,500` bị đếm là mét); sửa gốc thì ca tối thiểu đó ra imperial 0,9. Hai bộ
+Carpinteria thật **chưa chạy lại** sau sửa: còn chuỗi `4.303` (dấu chấm) được đếm là mét nên nhiều khả năng vẫn ra
+imperial kèm T-06 ở độ tin 0,5 (suy từ `SMOKE.md`, chưa đo; review PR 143 P3 #2). Test
 `test_metric_level_marks_still_count` ghi lại hành vi hoà.
 
 ## Test (viết trước mã)

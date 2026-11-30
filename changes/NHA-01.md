@@ -48,3 +48,4 @@ K-33 / NHA-00 / NHA-04.
   (K-33/NHA-10). P2. Mở.
 - NO-576 — Ba parser chưa có nơi dùng trong mã sản phẩm (lệch R-10 theo thiết kế §5: lát tách riêng để NHA-05a/05b
   nhỏ lại). Nếu NHA-05a/05b đổi hướng thì xoá. Chủ: NHA-05a/05b. P3. Mở.
+  **Đóng 30/11/2026** (NHA-22): đã có nơi dùng: `building.py` nhập `parse_feet_inch`, `roof_reading.py` nhập `level_role`, `parse_slope`.

@@ -63,10 +63,12 @@ hợp đồng đọc bảng thao tác từ `docs/charter/BE-BIND.md` (tệp bả
 
 - NO-580 (từ NHA-05a) **đóng một phần**: `propose_building` đã có nơi dùng trong mã sản phẩm (route này). `rules.m02_eave`,
   `rules.m17_consistent`, `rules.t04_one_plan_per_storey` vẫn chưa có nơi gọi (NO-582).
+  **Đóng 30/11/2026** (NHA-22): phần còn lại chỉ là `rules.t04_one_plan_per_storey` chưa có nơi gọi; chuyển cho NHA-18. Mã NO-580/NO-581 cũng trùng với `changes/MAIN-RED.md` (nghĩa khác).
 - NO-584 — Đề xuất chưa dùng số tầng người duyệt đã sửa và chưa coi thứ tự hình là thứ tự tầng. Chủ: NHA-06b. P2. Mở.
 - NO-585 — Route mới chưa có schema zod và client phía AppFront; cổng đang giải bằng bản strict trong
   `tools/contract/strict/houseProposal.ts`. Khi FE có schema thì cân nhắc trỏ `schema-map.ts` sang đó. Chủ: NHA-06c.
   P2. Mở.
+  **Đóng 30/11/2026** (NHA-22): FE đã có `src/api/schemas/setBuilding.ts`, `houseProposal.ts` và client trong `drawingSetClient.ts` (`f381f117`).
 - NO-591 — Route đọc `building` không có hạn mức: mỗi lượt đọc lại kết quả của mọi trang từ kho rồi giải trong nhóm
   2 luồng; một thành viên gọi dồn làm người khác nhận 503 sau 12 s. Chủ: `apps/api/drawing_sets` (thêm `rate_limit`
   theo người dùng, hoặc đệm theo `revision`). P3. Mở.

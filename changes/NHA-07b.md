@@ -38,5 +38,6 @@ FE giải `readiness.reasons` bằng enum chặt: BE gửi lý do FE chưa biế
   (tệp chỉ người điều phối sửa). Bản ghim chưa có `roofUnreviewed`; các mẫu hiện có không chứa lý do mới nên cổng vẫn
   qua, nhưng nó chưa chứng minh FE giải được lý do mới. Chủ: người điều phối (cập nhật bản ghim sau khi phần FE vào
   `master`). P2. Mở.
+  **Đóng 30/11/2026** (NHA-22): `APPFRONT_SHA` nay ghim `a0a279ad`, có `roofUnreviewed` (`spatialLayer.ts:84`).
 - Chưa làm: hành động "Duyệt mái" trong 3D (NHA-09); cho tới đó người dùng chưa có cách đưa mái AI về trạng thái đã
   duyệt, nhưng cũng chưa có mái AI nào (NHA-07a).

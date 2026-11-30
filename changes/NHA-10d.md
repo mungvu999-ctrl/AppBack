@@ -56,5 +56,6 @@ ngày 2026-11-27 ("tự tạo 1 sub agent review, nếu ko thể quyết đượ
   vào `master`. Chủ: NHA-10b. P2. **Mở một phần**: NHA-10e đã chạy bảy bộ thật tới bước ráp (`changes/NHA-10e.md`),
   không bộ nào có mái nên bước "Duyệt mái" trên BE thật còn chờ NO-624. NHA-10f: "Duyệt mái" đã chạy một lần trên BE
   thật với mã thử (sau đó rút lại); trên mã của `main` vẫn chưa bộ thật nào có mái (`changes/NHA-10f.md`).
+  **Đóng 30/11/2026** (NHA-22): đã đóng ở `changes/NHA-10g.md` khi BE 130 gộp (`a752bbdd`).
 - NO-620 — Màn duyệt bộ hồ sơ của AppFront không có chỗ sửa khung cắt của hình, dù N59 nhận `crop`. Khi máy tách hình
   sai, người duyệt chỉ đổi được loại/tầng hoặc loại bỏ hình. Chủ: lát màn duyệt (AppFront). P3. Mở.

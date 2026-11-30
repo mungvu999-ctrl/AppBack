@@ -266,8 +266,9 @@ async def _create_floors(
 
     Cốt và chiều cao của tầng mặt bằng lấy từ `levels` (giá trị đang hiệu lực của bản đóng băng, NHA-06b: số
     người duyệt nhập, nguồn họ chọn, hoặc giá trị máy mà họ không sửa); hình không có thì xếp chồng nối tiếp đỉnh
-    tầng trước với chiều cao `NEW_FLOOR_HEIGHT_MM` như trước. Cốt là cốt tuyệt đối của bản vẽ: chưa so với tầng
-    có sẵn của dự án (NO-593)."""
+    tầng trước với chiều cao `NEW_FLOOR_HEIGHT_MM` như trước. Cốt là cốt tuyệt đối của bản vẽ. Tầng có sẵn được gán
+    hình không đổi cốt; lệch quá 250 mm so với bản vẽ là cảnh báo T-05 phải xem trước khi tới đây (NHA-32). Tầng mới
+    chưa được so với các tầng có sẵn khác của dự án (NO-780)."""
     order, elevation = await _stack_start(db, access.project_id)
     fresh = [placement for placement in placements if placement.mode in {"newFloor", "section"}]
     fresh.sort(key=lambda p: (p.mode == "section", p.storey_no is None, p.storey_no or 0, p.ord))

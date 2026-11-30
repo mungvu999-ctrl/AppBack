@@ -16,7 +16,7 @@ import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from pydantic import BaseModel, ValidationError
@@ -31,6 +31,7 @@ from apps.api.drawing_sets.set_review import USER_CONFIDENCE
 from apps.api.drawing_sets.stacking import stale_uppers
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
+from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set import HouseView, SectionView
 from packages.domain.drawing_set.assembly import FloorAssembly, LowerRoof
 from packages.domain.drawing_set.building import BuildingProposal
@@ -85,10 +86,12 @@ class BuildingSource:
 
 @dataclass(frozen=True)
 class BuildingInputs:
-    """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord` và quyết định của người duyệt (nếu có)."""
+    """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord`, quyết định của người duyệt (nếu có), và cốt
+    đang lưu của tầng có sẵn mà từng hình được gán (luật T-05 với tầng có sẵn, NHA-32)."""
 
     sources: tuple[BuildingSource, ...]
     decisions: Decisions | None
+    existing: Mapping[str, int] = field(default_factory=dict)
 
 
 async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
@@ -114,6 +117,23 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
         )
         for row in rows
     ]
+
+
+async def _existing_levels(db: AsyncSession, set_id: str) -> dict[str, int]:
+    """Hình chưa bị loại có đích "tầng có sẵn" → cốt đang lưu của tầng đó. Tầng đã xoá hay là mặt cắt thì bỏ: N60 từ
+    chối đích đó (422) trước khi tới luật này."""
+    rows = await db.execute(
+        select(DrawingSetViewRow.id, FloorRow.elevation_mm)
+        .join(FloorRow, FloorRow.pk == DrawingSetViewRow.target_floor_pk)
+        .where(
+            DrawingSetViewRow.set_id == set_id,
+            DrawingSetViewRow.excluded.is_(False),
+            DrawingSetViewRow.target_mode == "floor",
+            FloorRow.deleted_at.is_(None),
+            FloorRow.is_section.is_(False),
+        )
+    )
+    return {view_id: int(elevation) for view_id, elevation in rows}
 
 
 async def _read_pages(
@@ -169,6 +189,7 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
         ],
         roofs=[HouseView(source.view_id, *drawn[source.view_id], 0) for source in sure if source.kind == "roof"],
         storey_nos={source.view_id: source.reviewed_storey for source in plans if source.reviewed_storey is not None},
+        existing=inputs.existing,
     )
 
 
@@ -201,8 +222,10 @@ def _frozen(drawing_set: DrawingSetRow) -> BuildingProposal | None:
 
 
 async def load_inputs(db: AsyncSession, drawing_set: DrawingSetRow) -> BuildingInputs:
-    """Mọi thứ của DB mà đề xuất cần (hình chưa bị loại, quyết định đã lưu), chép ra trước khi trả kết nối."""
-    return BuildingInputs(tuple(await _load_views(db, drawing_set.id)), stored_decisions(drawing_set))
+    """Mọi thứ của DB mà đề xuất cần (hình chưa bị loại, quyết định đã lưu, cốt tầng có sẵn được gán), chép ra trước
+    khi trả kết nối."""
+    views = tuple(await _load_views(db, drawing_set.id))
+    return BuildingInputs(views, stored_decisions(drawing_set), await _existing_levels(db, drawing_set.id))
 
 
 async def propose(storage: ObjectStorage, project_id: str, set_id: str, inputs: BuildingInputs) -> BuildingProposal:

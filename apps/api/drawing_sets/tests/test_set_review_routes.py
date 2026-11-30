@@ -2,7 +2,7 @@
 
 import asyncio
 import unicodedata
-from typing import Final
+from typing import Any, Final
 
 import httpx
 import pytest
@@ -516,11 +516,11 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     stage, seeded = await _pdf_review_set(db_session, local_storage)
     path = views_path(stage.project_id, seeded.drawing_set.id)
 
-    async def save(version: int, *edits: dict[str, object]) -> list[dict[str, object]]:
+    async def save(version: int, *edits: dict[str, Any]) -> list[dict[str, Any]]:
         """Một lượt lưu phải 200; trả danh sách hình trên dây."""
         response = await api_client.put(path, json=views_body(version, *edits), headers=stage.headers)
         assert response.status_code == 200, response.text
-        views: list[dict[str, object]] = response.json()["views"]
+        views: list[dict[str, Any]] = response.json()["views"]
         return views
 
     roof = edit_of(seeded.views[0], kind="roof")
@@ -528,18 +528,24 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     wire = await save(0, roof, drawn)
     drawn["id"] = wire[1]["id"]
     assert pages == [0, 1]
+    assert _hips(wire) == [4, 4, None]  # hình máy thứ hai vắng khỏi bản duyệt: giữ ở cuối, không phải mái
     await save(1, roof | {"crop": NOISY_FULL}, drawn | {"excluded": True})
     assert pages == [0, 1]
     wire = await save(2, roof | {"crop": HALF}, drawn | {"pageIndex": 0})
     assert pages[2:] == [0]
-    assert all("roofLines" in view for view in wire)
+    assert _hips(wire) == [0, 4, None]  # nửa trang không còn đường hồi: nét theo khung mới
     monkeypatch.setattr(analysis, "read_all_capped", _storage_down)
     wire = await save(3, roof | {"kind": "other"}, drawn | {"pageIndex": 1})
     assert pages[2:] == [0]
-    assert [view.get("roofLines") for view in wire] == [None, None]
+    assert [view.get("roofLines") for view in wire] == [None, None, None]
     rows = await _views(db_sessionmaker, seeded.drawing_set.id)
-    assert ["roofLines" in (row.machine or {}) for row in rows] == [False, False]
+    assert ["roofLines" in (row.machine or {}) for row in rows] == [False, False, False]
     assert rows[0].machine["questions"] == ["NO_TEXT", "UNKNOWN_CODE"]
+
+
+def _hips(wire: list[dict[str, Any]]) -> list[object]:
+    """Số đường hồi trong `roofLines` trên dây của từng hình (`None` khi vắng)."""
+    return [(view.get("roofLines") or {}).get("hips") for view in wire]
 
 
 def _stored_roof(crop: object, machine: object = None) -> DrawingSetViewRow:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 from deploy.tests.compose_reader import resolve_all_services
 from deploy.tests.support import require_path
@@ -117,6 +118,8 @@ _DISTINCT_SECRET_VARS = (
     "S3_ML_SECRET_KEY",
     "POSTGRES_PASSWORD",
     "SECRET_KEY",
+    "REDIS_APP_PASSWORD",
+    "REDIS_ML_PASSWORD",
 )
 
 
@@ -133,6 +136,17 @@ def test_env_example_secrets_use_distinct_placeholders() -> None:
         collision = seen.get(value)
         assert collision is None, f"{name} và {collision} dùng chung placeholder {value!r} — phải khác nhau"
         seen[value] = name
+
+
+def test_env_example_redis_urls_embed_their_acl_passwords() -> None:
+    """NHA-47: `REDIS_BROKER_URL` đăng nhập `default` bằng `REDIS_APP_PASSWORD`, `REDIS_ML_BROKER_URL` đăng nhập
+    `ml` bằng `REDIS_ML_PASSWORD` — lệch là api/worker hay ml bị redis-broker từ chối ngay lần nối đầu."""
+    values = _load_env_lines()
+    app = urlsplit(values["REDIS_BROKER_URL"])
+    ml = urlsplit(values["REDIS_ML_BROKER_URL"])
+    assert (app.username or "", app.password) == ("", values["REDIS_APP_PASSWORD"])
+    assert (ml.username, ml.password) == ("ml", values["REDIS_ML_PASSWORD"])
+    assert (app.hostname, app.path) == (ml.hostname, ml.path) == ("redis-broker", "/0")
 
 
 def test_env_example_worker_and_ml_default_sizes() -> None:

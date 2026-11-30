@@ -65,12 +65,22 @@ services:
     logging: *logging
     # `--databases 128` (PERF-10): cổng test dùng chung Redis của stack dev/QA, mỗi tiến trình xdist một khối DB
     # sau các DB app dùng (`packages/testing/fixtures/services.py`); DB rỗng gần như không tốn bộ nhớ.
-    command: ["redis-server", "--maxmemory-policy", "noeviction", "--appendonly", "yes", "--databases", "128"]
+    # NHA-47: `ml` (mạng ml-internal, nạp trọng số ngoài) nối bằng người dùng ACL `ml` — chỉ khoá Celery và khoá
+    # an toàn của chính nó, không FLUSH*/KEYS/CONFIG SET (`deploy/redis/ml.acl`); `default` cần REDIS_APP_PASSWORD.
+    entrypoint: ["sh", "/deploy/redis/broker.sh"]
+    command: ["--maxmemory-policy", "noeviction", "--appendonly", "yes", "--databases", "128"]
+    environment:
+      APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:?bắt buộc — mật khẩu Redis của api/worker, khớp REDIS_BROKER_URL}
+      REDIS_ML_PASSWORD: ${REDIS_ML_PASSWORD:?bắt buộc — mật khẩu Redis của ml, khớp REDIS_ML_BROKER_URL}
+    volumes:
+      - ../redis/broker.sh:/deploy/redis/broker.sh:ro
+      - ../redis/ml.acl:/deploy/redis/ml.acl:ro
     networks:
       - appback
       - ml-internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_APP_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -264,7 +274,8 @@ services:
       # thắng) nhưng thiếu ở dev/ci trước đây — review 2026-09-22 #17.
       <<: *celery-task-env
       APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
-      REDIS_BROKER_URL: ${REDIS_BROKER_URL}
+      # NHA-47: người dùng ACL `ml` (deploy/redis/ml.acl), không phải URL `default` của api/worker.
+      REDIS_BROKER_URL: ${REDIS_ML_BROKER_URL:?bắt buộc — URL redis-broker với người dùng ml}
       STORAGE_BACKEND: s3
       S3_ENDPOINT: ${S3_ENDPOINT}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}
@@ -299,7 +310,7 @@ services:
     environment:
       <<: *celery-task-env
       APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
-      REDIS_BROKER_URL: ${REDIS_BROKER_URL}
+      REDIS_BROKER_URL: ${REDIS_ML_BROKER_URL:?bắt buộc — URL redis-broker với người dùng ml}
       STORAGE_BACKEND: s3
       S3_ENDPOINT: ${S3_ENDPOINT}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}

@@ -61,7 +61,19 @@ Cổng nhanh `bash tools/verify/run.sh verify --fast`, chạy nền, mã thoát 
 | 3 (`8db4c89a`) | 1 | mypy hỏng: test vá `analysis.pdf_page_vectors`/`read_all_capped` qua thuộc tính không xuất; pytest 3731 đạt |
 | 4 (`3c5dd6cb`) | **0** | ruff format, ruff check, mypy --strict, lint-imports, pytest 129 tệp (3731 đạt, độ phủ `apps/api/drawing_sets`, `apps/api/spatial_read`, `packages/domain`), openapi: **đạt** cả sáu bước |
 
-Bước openapi đạt: `openapi.json` không đổi. Tệp ghi chú này viết xong sau lượt 4 (chỉ tài liệu, không chạy lại cổng).
+**Đính chính:** "openapi đạt" ở cổng nhanh trên máy **không** chứng minh dây không đổi — ngoài `VERIFY_BRANCH=integration`
+bước 8 chỉ xuất, không so (`tools/verify/steps.py` `step_openapi`; NO-752). CI của PR 152 (job `typecheck`, run
+46402733385) bắt lệch thật do lát này: (1) bọc phần tử `seen` bằng `NfcStr` làm mất `pattern` khỏi schema; (2) sửa
+docstring `BuildingDecisionsIn` đổi `description` trên schema. Sửa: NFC thành `AfterValidator` đặt **sau** `Field`
+(mẫu còn trên schema), trả docstring về như cũ, ghi lý do bằng comment. Kiểm bằng
+`python -m apps.api.core.openapi --out /tmp/o.json --compare docs/contracts/openapi.json` qua `run.sh shell`: mã thoát
+**0** (trước khi sửa: 1, hai chỗ lệch như trên). Nhánh đã rebase lên `origin/main` (`16f5478d`, gồm PR 146–149, 151).
+
+| Lượt | Mã thoát | Kết quả |
+|---|---|---|
+| 5 (`512bc240`, sau rebase + sửa openapi) | **0** | ruff format, ruff check, mypy --strict, lint-imports, pytest 129 tệp (3755 đạt), openapi (chỉ xuất, xem đính chính): đạt |
+
+Phần đính chính, NO-752 và dòng lượt 5 viết sau lượt 5 (chỉ tài liệu, không chạy lại cổng).
 
 ## Nợ và việc chưa làm
 
@@ -73,3 +85,7 @@ Bước openapi đạt: `openapi.json` không đổi. Tệp ghi chú này viết
 - NO-751 — Đọc nét mái ở N59 nằm trên đường request: tệp gốc tới `ORIGINAL_MAX_BYTES` (100 MB) vào RAM và một lần
   PDFium cho mỗi trang có hình mới thành mái, trong lúc giao dịch DB mở (chưa giữ khoá dòng bộ). Chỉ xảy ra một lần mỗi
   hình; chưa đo độ trễ trên PDF CAD thật. Đường nâng cấp: việc nền sau commit. Chủ: `apps/api/drawing_sets`. P3. Mở.
+- NO-752 — Cổng nhanh trên máy báo bước 8 `openapi` "đạt" mà không so với `docs/contracts/openapi.json` (chỉ so khi
+  `VERIFY_BRANCH=integration`, `tools/verify/steps.py` `step_openapi`), nên lệch dây chỉ lộ ở CI. Nguyên nhân gốc: so
+  sánh gắn với nhánh tích hợp từ NO-105. Cần: cổng nhanh cũng `--compare` khi đầu vào bước 8 đổi (hay in "chỉ xuất,
+  chưa so" thay vì "đạt"). Chủ: `tools/verify/*` (B0-01, người điều phối). P2. Mở.

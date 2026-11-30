@@ -426,7 +426,9 @@ async def write_roofs(
     return written.revision
 
 
-async def forget_restored[T: FloorAssembly](db: AsyncSession, floor_pk: int, own_id: str, previous: T | None) -> T | None:
+async def forget_restored[T: FloorAssembly](
+    db: AsyncSession, floor_pk: int, own_id: str, previous: T | None
+) -> T | None:
     """Lịch sử M-11 của tầng sau một lần phục hồi phiên bản (N19) kể từ lượt ráp trước (NO-601).
 
     Mái vắng chỉ là "người đã xoá" khi chính người xoá nó; phục hồi về ảnh chụp trước khi có mái cũng làm mái vắng.

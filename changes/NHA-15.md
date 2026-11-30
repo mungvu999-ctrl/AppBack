@@ -77,6 +77,12 @@ giữa `98de23f0` và `a0a279ad` nên hình dạng dây đã soát không đổi
   `viewCode` hay hình mái `status: ok`. Nguyên nhân gốc: lệnh gộp PR 123 bị auto mode chặn. Sửa: gộp PR 123, ghim lại commit
   gộp trên `master`. Chủ: người điều phối. P2. **Đã sửa** 2026-11-30: PR 123 gộp (`a0a279ad`), ghim lại.
 
+- NO-694 — Hai lần gộp ngày 30/11 lệch R-37 (review PR 140, P2): BE 138 gộp ở `b4ca4674`, sau commit sửa regex mà
+  phán quyết (ở `de1ad3ac`) chưa soát lại, chỉ CI kiểm; FE 123 (AppFront) gộp không có phiên `/merge-review` riêng, chỉ
+  review BE 139 so hình dạng dây với schema FE. Nguyên nhân gốc: người điều phối gộp/nhờ gộp ngay khi CI xanh mà chưa chạy
+  lại review cho đúng SHA cuối. Sửa: chạy `/merge-review` hậu kiểm trên `de1ad3ac..b4ca4674` và trên FE 123 (`a0a279ad`);
+  từ nay mọi PR (cả AppFront) có phán quyết trên đúng SHA gộp. Chủ: người điều phối. P2. Mở.
+
 ## Vòng review 1 (2026-11-30)
 
 Phán quyết `docs/reviews/2026-11-30-feature-nha-15-wire-roof-lines.md`: REQUEST CHANGES 4,68 (không P0/P1; chặn bởi CI đỏ

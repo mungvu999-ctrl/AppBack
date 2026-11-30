@@ -1,7 +1,7 @@
 """Đệm đọc trang → dự đoán của **đường sản phẩm** cho thước Mức 3 (NHA-00).
 
 `readings.py` dựng đệm một lần (tách khung + OCR từng tờ, chậm). Ở đây chỉ còn phần thuần, chạy lại bao nhiêu lần
-cũng ra cùng số: `analysis._to_domain` → `set_analysis.solve_set` → JSON theo `SCHEMA.md`, mỗi bộ một tệp.
+cũng ra cùng số: `analysis.reading_to_domain` → `set_analysis.solve_set` → JSON theo `SCHEMA.md`, mỗi bộ một tệp.
 Khung dự đoán được gán mã hình đáp án bằng chính luật ghép của bộ chấm (`sheets.match_boxes`, IoU >= 0,5): nhãn
 tờ chỉ dùng để **đặt tên** hình, loại và tầng vẫn là của máy.
 
@@ -21,8 +21,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final
 
-from apps.api.drawing_sets.analysis import _to_domain
-from apps.api.drawing_sets.building_read import BuildingInputs, _propose, _ViewSource
+from apps.api.drawing_sets.analysis import reading_to_domain
+from apps.api.drawing_sets.building_read import BuildingInputs, BuildingSource, propose_from_readings
 from packages.domain.drawing_set.building import BuildingProposal
 from packages.domain.drawing_set.proposal import FloorProposal
 from packages.domain.drawing_set.set_analysis import PageReading, ViewGuess, solve_set
@@ -69,17 +69,22 @@ def _box(guess: ViewGuess, size: Sequence[float]) -> list[float]:
     return [x * size[0], y * size[1], (x + w) * size[0], (y + h) * size[1]]
 
 
-def _heights(floors: Mapping[int, FloorProposal]) -> list[Json]:
-    """Chiều cao giữa hai số tầng liền nhau có đề xuất.
-
-    Hai mặt bằng trùng số tầng: lấy hình **có chiều cao** (đại diện `solve_house` chọn; hình cốt lệch đại diện
-    không mang chiều cao), rồi mới tới hình đứng trước.
-    shortcut: chiều cao tầng trên cùng bị bỏ vì thước chỉ chấm cặp `(from, to)`; cần thì chấm theo cốt chân mái.
-    """
+def _by_storey(floors: Mapping[int, FloorProposal]) -> dict[int, FloorProposal]:
+    """Một mặt bằng đại diện mỗi số tầng: hình **có chiều cao** (đại diện `solve_house` chọn; hình cốt lệch đại
+    diện không mang chiều cao) thắng, rồi tới hình đứng trước. Tầng không số bị bỏ."""
     by_no: dict[int, FloorProposal] = {}
     for _, floor in sorted(floors.items(), key=lambda item: (item[1].height_mm is None, item[0])):
         if floor.storey_no is not None:
             by_no.setdefault(floor.storey_no, floor)
+    return by_no
+
+
+def _heights(floors: Mapping[int, FloorProposal]) -> list[Json]:
+    """Chiều cao giữa hai số tầng liền nhau có đề xuất (đại diện theo `_by_storey`).
+
+    Tầng trên cùng không có cặp `(from, to)`: chiều cao của nó ra khoá riêng `top_storey` (`_top_storey`).
+    """
+    by_no = _by_storey(floors)
     return [
         {
             "from": low,
@@ -91,6 +96,21 @@ def _heights(floors: Mapping[int, FloorProposal]) -> list[Json]:
         for low, high in pairwise(sorted(by_no))
         if (height_mm := by_no[low].height_mm) is not None
     ]
+
+
+def _top_storey(floors: Mapping[int, FloorProposal]) -> Json:
+    """Chiều cao tầng có số lớn nhất (khoá `top_storey` ở `SCHEMA.md`, NO-570); không có tầng số hay tầng đó
+    không có chiều cao thì rỗng."""
+    by_no = _by_storey(floors)
+    top = by_no[max(by_no)] if by_no else None
+    if top is None or top.height_mm is None:
+        return {}
+    return {
+        "floor_no": top.storey_no,
+        "height_m": top.height_mm / 1000,
+        "source": top.height_source,
+        "confidence": top.height_confidence,
+    }
 
 
 def _floors(floors: Mapping[int, FloorProposal], ids: Mapping[int, str]) -> list[Json]:
@@ -109,17 +129,20 @@ def _floors(floors: Mapping[int, FloorProposal], ids: Mapping[int, str]) -> list
 
 
 def _proposal(sheets: Sequence[Sheet], guesses: Sequence[ViewGuess]) -> BuildingProposal:
-    """Đề xuất ngôi nhà của route đọc `building` (`building_read._propose`), với hình máy đề xuất coi như đã duyệt.
+    """Đề xuất ngôi nhà của route đọc `building` (`building_read.propose_from_readings`), với hình máy đề xuất coi
+    như đã duyệt.
 
     Thước tự nhận mọi đề xuất của máy: loại, khung và độ tin của `ViewGuess` thế chỗ dòng `drawing_set_views`, và
     không có quyết định nào của người duyệt.
     """
     stems = [stem for stem, _, _ in sheets]
     sources = tuple(
-        _ViewSource(str(i), (stems[g.page], 0), dict(zip(_CROP_KEYS, g.crop, strict=True)), g.kind, g.kind_confidence)
+        BuildingSource(
+            str(i), (stems[g.page], 0), dict(zip(_CROP_KEYS, g.crop, strict=True)), g.kind, g.kind_confidence
+        )
         for i, g in enumerate(guesses)
     )
-    return _propose(BuildingInputs(sources, None), {(stem, 0): reading for stem, reading, _ in sheets})
+    return propose_from_readings(BuildingInputs(sources, None), {(stem, 0): reading for stem, reading, _ in sheets})
 
 
 def roof_draft(proposal: BuildingProposal) -> Json:
@@ -176,6 +199,7 @@ def predict_set(sheets: Sequence[Sheet]) -> Json:
         "views": views,
         "floors": _floors(floors, ids),
         "storey_heights": _heights(floors),
+        "top_storey": _top_storey(floors),
         "sheet_views": sheet_views,
         "roof": roof_draft(_proposal(sheets, guesses)),
     }
@@ -196,7 +220,7 @@ def load_sheets(readings_dir: Path, labels_dir: Path) -> dict[str, list[Sheet]]:
         label = load_json(labels_dir / f"{stem}.json")
         if label is None:
             raise ValueError(f"tờ {stem} không có nhãn ở {labels_dir}")
-        reading = _to_domain(reading_from_json((readings_dir / f"{stem}.json").read_bytes()))
+        reading = reading_to_domain(reading_from_json((readings_dir / f"{stem}.json").read_bytes()))
         out.setdefault(stem.split("__")[0], []).append((stem, reading, label))
     return out
 

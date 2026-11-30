@@ -53,7 +53,7 @@ from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import VisionError, load_raster
 from packages.vision.preprocess.views import split_views
 
-__all__ = ["READ_BUDGET_S", "READ_PAGES_PER_TASK", "read_chunk", "read_drawing_set", "read_pages"]
+__all__ = ["READ_BUDGET_S", "READ_PAGES_PER_TASK", "read_chunk", "read_drawing_set", "read_page_image", "read_pages"]
 
 _log: Final = logging.getLogger(__name__)
 
@@ -107,12 +107,13 @@ def _texts(reader: TextReader, rgb: np.ndarray, page: PageRef) -> tuple[TextPx, 
         return None
 
 
-def _read_one(
+def read_page_image(
     data: bytes, reader: TextReader | None, page: PageRef, layer: tuple[TextPx, ...] | None
 ) -> PageReadingDoc:
     """Kết quả một trang từ bytes PNG (đồng bộ, chạy trên luồng phụ — R-23).
 
     Có lớp chữ PDF (`layer`) → chữ lấy từ đó, không OCR; không có thì OCR bằng `reader`; `reader=None` → chỉ khung.
+    Công khai vì thước Mức 3 (`tools/bench/muc3/readings.py`) dựng đệm bằng đúng hàm này (NO-589).
     """
     rgb = load_raster(data, max_pixels=MASK_MAX_PIXELS).pixels
     height, width = int(rgb.shape[0]), int(rgb.shape[1])
@@ -168,7 +169,7 @@ async def _read_page(
             storage, key, max_bytes=PAGE_MAX_BYTES, too_large=_page_missing, on_missing=_page_missing
         )
         layer = await _text_layer(storage, payload, page)
-        doc = await asyncio.to_thread(_read_one, data, reader, page, layer)
+        doc = await asyncio.to_thread(read_page_image, data, reader, page, layer)
     except (_MissingPageError, VisionError) as exc:
         _log.warning("drawing_set_page_unreadable", extra=_where(page, exc))
         return False

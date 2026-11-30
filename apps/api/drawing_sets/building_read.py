@@ -51,8 +51,10 @@ __all__ = [
     "FROZEN_VERSION",
     "RETRY_AFTER_S",
     "BuildingInputs",
+    "BuildingSource",
     "load_inputs",
     "propose",
+    "propose_from_readings",
     "read_building",
 ]
 
@@ -69,7 +71,7 @@ type _Page = tuple[str, int]
 
 
 @dataclass(frozen=True)
-class _ViewSource:
+class BuildingSource:
     """Một hình chưa bị loại của bộ: mã, trang, khung theo tỉ lệ trang, loại và độ tin của loại, số tầng người duyệt
     đặt ở N59 (`None`: họ chưa đặt, số do máy đọc)."""
 
@@ -85,11 +87,11 @@ class _ViewSource:
 class BuildingInputs:
     """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord` và quyết định của người duyệt (nếu có)."""
 
-    sources: tuple[_ViewSource, ...]
+    sources: tuple[BuildingSource, ...]
     decisions: Decisions | None
 
 
-async def _load_views(db: AsyncSession, set_id: str) -> list[_ViewSource]:
+async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
     """Hình chưa bị loại của bộ theo `ord`, chép ra dữ liệu thường (dòng ORM hết hạn sau `rollback`).
 
     Số tầng là của người duyệt khi độ tin bằng `USER_CONFIDENCE` (N59 ghi); máy không bao giờ cho độ tin tầng 1.
@@ -102,7 +104,7 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[_ViewSource]:
         )
     ).scalars()
     return [
-        _ViewSource(
+        BuildingSource(
             row.id,
             (row.file_id, row.page_index),
             row.crop or FULL_PAGE,
@@ -140,8 +142,10 @@ def _box(crop: Mapping[str, float], size: tuple[int, int]) -> Box:
     return x0, y0, x0 + crop["width_ratio"] * width, y0 + crop["height_ratio"] * height
 
 
-def _propose(inputs: BuildingInputs, readings: Mapping[_Page, PageReading]) -> BuildingProposal:
+def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageReading]) -> BuildingProposal:
     """Phần tốn CPU, đồng bộ (chạy trong `_BUILDERS`): chia chữ của trang cho từng hình rồi `decide`.
+
+    Công khai vì thước Mức 3 (`tools/bench/muc3/predict.py`) gọi đúng hàm này trên kết quả đọc có sẵn (NO-621).
 
     Chữ thuộc hình nhỏ nhất chứa tâm hộp chữ (`assign_texts`, như lúc máy phân tích), nên hình lồng nhau trên một
     trang không nhận trùng chữ.
@@ -211,7 +215,7 @@ async def propose(storage: ObjectStorage, project_id: str, set_id: str, inputs: 
         async with asyncio.timeout(DEADLINE_S):
             readings = await _read_pages(storage, project_id, set_id, pages)
             # quá hạn không dừng được luồng giải đang chạy; nó tự xong và chỉ chiếm một chỗ của `_BUILDERS`.
-            return await asyncio.get_running_loop().run_in_executor(_BUILDERS, _propose, inputs, readings)
+            return await asyncio.get_running_loop().run_in_executor(_BUILDERS, propose_from_readings, inputs, readings)
     except TimeoutError as exc:
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=RETRY_AFTER_S) from exc
 

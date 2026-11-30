@@ -2,18 +2,33 @@
 
 Quy ước: đáp án thiếu dự đoán = `(None, False)`; mọi phép so dung sai là bao hàm hai đầu, trên mi-li-mét đã làm tròn
 (3,6 so 3,55 m phải đạt dù số thực lệch 5e-17).
+
+NHA-33 (NO-570) thêm hai chỉ tiêu sau năm chỉ tiêu cũ, không đổi luật của chúng: cốt tầng (`level`) và chiều cao tầng
+trên cùng (`h_top`); và `wilson` (chuyển từ `roof.py`) cho khoảng tin cậy của mọi tỉ lệ đúng/tổng.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, Final
 
 Json = dict[str, Any]
 Item = tuple[float | None, bool]
 
 KINDS = ("plan", "section", "elevation", "roof")
-HEIGHT_TOL_MM, SHIFT_TOL_MM = 50, 100
-ITEM_METRICS = ("kind", "storey", "h_plan_section", "h_plan", "stack")
+HEIGHT_TOL_MM, SHIFT_TOL_MM, LEVEL_TOL_MM = 50, 100, 50
+ITEM_METRICS = ("kind", "storey", "h_plan_section", "h_plan", "stack", "level", "h_top")
+_Z95: Final = 1.959964
+
+
+def wilson(k: int, n: int) -> tuple[float, float] | None:
+    """Khoảng tin cậy Wilson 95 % của tỉ lệ `k/n`; `n = 0` thì `None`."""
+    if n == 0:
+        return None
+    z2 = _Z95**2
+    centre = (k / n + z2 / (2 * n)) / (1 + z2 / n)
+    half = _Z95 * math.sqrt(k * (n - k) / n**3 + z2 / (4 * n * n)) / (1 + z2 / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
 
 
 def norm_kind(kind: object) -> object:
@@ -49,17 +64,24 @@ def kind_items(truth: Json, pred: Json) -> list[Item]:
     return out
 
 
-def storey_items(truth: Json, pred: Json) -> list[Item]:
-    """Một mục mỗi tầng đáp án: hình `view_id` của tầng phải mang cùng `floor_no`.
+def scored_floors(truth: Json) -> list[Json]:
+    """Tầng đáp án được chấm: có hình (`view_id`), không `scored` = False, số tầng nguyên (tầng người soát thêm
+    không hình, tầng lửng, mái không vào)."""
+    return [
+        f
+        for f in truth["floors"]
+        if f.get("view_id") is not None and f.get("scored") is not False and isinstance(f.get("floor_no"), int)
+    ]
 
-    Tầng không có hình (người soát thêm), `scored` = False hay số tầng không nguyên không được chấm.
+
+def storey_items(truth: Json, pred: Json) -> list[Item]:
+    """Một mục mỗi tầng `scored_floors`: hình `view_id` của tầng phải mang cùng `floor_no`.
+
     Độ chắc lấy `floor_confidence` của bản ghi hình nếu có, không thì `confidence`.
     """
     pv = by_key(pred.get("views"), "id")
     out: list[Item] = []
-    for f in truth["floors"]:
-        if f.get("view_id") is None or f.get("scored") is False or not isinstance(f.get("floor_no"), int):
-            continue
+    for f in scored_floors(truth):
         p = pv.get(f["view_id"])
         if p is None:
             out.append((None, False))
@@ -87,6 +109,61 @@ def height_items(truth: Json, pred: Json, basis: str) -> list[Item]:
             ok = abs(mm(1000 * p["height_m"]) - mm(1000 * h["height_m"])) <= HEIGHT_TOL_MM
             out.append((p.get("confidence"), ok))
     return out
+
+
+def level_of(floor: Json) -> float | None:
+    """Cốt đáp án của một tầng (m): cốt người soát (`level_reviewed_m`) thắng cốt chính đọc từ bản vẽ."""
+    reviewed = floor.get("level_reviewed_m")
+    return reviewed if reviewed is not None else floor.get("level_main_m")
+
+
+def level_items(truth: Json, pred: Json) -> list[Item]:
+    """Cốt mỗi tầng `scored_floors` có cốt; ghép theo `view_id` với `floors[].level_m` của dự đoán, đạt khi lệch
+    <= 50 mm (mm làm tròn, bao hàm). Không có bản ghi tầng hay `level_m` null là không dự đoán."""
+    pf = by_key(pred.get("floors"), "view_id")
+    out: list[Item] = []
+    for f in scored_floors(truth):
+        ref = level_of(f)
+        if ref is None:
+            continue
+        p = pf.get(f["view_id"])
+        if p is None or p.get("level_m") is None:
+            out.append((None, False))
+        else:
+            out.append((p.get("confidence"), abs(mm(1000 * p["level_m"]) - mm(1000 * ref)) <= LEVEL_TOL_MM))
+    return out
+
+
+def top_row(truth: Json) -> tuple[Json, Json] | None:
+    """`(tầng số lớn nhất, dòng chiều cao của nó)` của đáp án; `None` khi không có tầng số hay dòng đó.
+
+    Dòng chiều cao tầng trên cùng đi từ tầng số lớn nhất lên một mốc không có số nguyên (`mai`, `tum`, null) và có
+    `height_m`. Cờ `scored` của chính dòng đó không xét: bản soát v3 tắt nó chỉ vì đầu trên không phải tầng số.
+    """
+    ints = {f["floor_no"]: f for f in truth["floors"] if isinstance(f.get("floor_no"), int)}
+    if not ints:
+        return None
+    top = max(ints)
+    heights = [
+        h
+        for h in truth["storey_heights"]
+        if h.get("from") == top and not isinstance(h.get("to"), int) and h.get("height_m") is not None
+    ]
+    return (ints[top], heights[0]) if heights else None
+
+
+def top_items(truth: Json, pred: Json) -> list[Item]:
+    """Chiều cao tầng trên cùng: không mục nào khi đáp án không có (`top_row`) hay tầng đó `scored` = False, không
+    thì một mục; đạt khi `top_storey` của dự đoán cùng `floor_no` và lệch <= 50 mm."""
+    found = top_row(truth)
+    if found is None or found[0].get("scored") is False:
+        return []
+    floor, row = found
+    p = pred.get("top_storey")
+    if not isinstance(p, dict) or p.get("height_m") is None:
+        return [(None, False)]
+    close = abs(mm(1000 * p["height_m"]) - mm(1000 * row["height_m"])) <= HEIGHT_TOL_MM
+    return [(p.get("confidence"), close and p.get("floor_no") == floor["floor_no"])]
 
 
 def pred_floor_of(pred: Json) -> dict[Any, Any]:
@@ -120,11 +197,15 @@ def extra_counts(truth: Json, pred: Json) -> dict[str, int]:
     """Dự đoán thừa (không có đáp án đối ứng) theo chỉ tiêu.
 
     Hình không có trong đáp án; tầng có số không có trong đáp án; chiều cao/cặp chồng không có bản ghi đáp án
-    (mọi màu, mọi cơ sở). Chiều cao tính vào `h_plan` khi `source` = `plan`, còn lại vào `h_plan_section`.
+    (mọi màu, mọi cơ sở). Chiều cao tính vào `h_plan` khi `source` = `plan`, còn lại vào `h_plan_section`. Cốt
+    tầng: bản ghi tầng có `level_m` mà `view_id` không là hình của tầng đáp án nào; tầng trên cùng: `top_storey` có
+    chiều cao mà đáp án không có `top_row`.
     """
     tv, tf = {v["id"] for v in truth["views"]}, {f["floor_no"] for f in truth["floors"]}
     th = {(h["from"], h["to"]) for h in truth["storey_heights"]}
     ts = {(s["a"], s["b"]) for s in truth["stack"]}
+    tfv = {f.get("view_id") for f in truth["floors"]} - {None}
+    top = pred.get("top_storey")
     fno = pred_floor_of(pred)
     ph = [
         h
@@ -137,6 +218,8 @@ def extra_counts(truth: Json, pred: Json) -> dict[str, int]:
         "h_plan_section": sum(h.get("source") != "plan" for h in ph),
         "h_plan": sum(h.get("source") == "plan" for h in ph),
         "stack": sum((fno.get(s.get("a")), fno.get(s.get("b"))) not in ts for s in rows(pred, "stack")),
+        "level": sum(f.get("level_m") is not None and f.get("view_id") not in tfv for f in rows(pred, "floors")),
+        "h_top": int(isinstance(top, dict) and top.get("height_m") is not None and top_row(truth) is None),
     }
 
 
@@ -169,6 +252,8 @@ def score_set(truth: Json, pred: Json) -> Json:
         "h_plan_section": height_items(truth, pred, "plan+section"),
         "h_plan": height_items(truth, pred, "plan"),
         "stack": stack_items(truth, pred),
+        "level": level_items(truth, pred),
+        "h_top": top_items(truth, pred),
     }
     return {
         "vn": truth["vn"],

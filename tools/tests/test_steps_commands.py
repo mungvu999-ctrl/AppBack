@@ -338,22 +338,23 @@ def test_bước_7_hỏng_theo_mã_thoát(repo: Path, monkeypatch: pytest.Monkey
     assert steps.step_contract().status == steps.STATUS_FAIL
 
 
-def test_bước_8_integration_so_với_bản_commit(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """NO-105: bản tham chiếu đã commit là `docs/contracts/openapi.json` — `openapi.json` ở gốc bị
-    `.gitignore`, không có trên nhánh tích hợp/CI."""
+@pytest.mark.parametrize("branch", ["integration", "worker", None])
+def test_bước_8_mọi_nhánh_so_với_bản_commit(repo: Path, monkeypatch: pytest.MonkeyPatch, branch: str | None) -> None:
+    """NO-105/NO-752: mọi nhánh (cả cổng nhanh trên máy) so với `docs/contracts/openapi.json` — `openapi.json` ở gốc
+    bị `.gitignore`; trước NO-752 nhánh worker chỉ xuất mà vẫn báo "đạt"."""
     _touch(repo, "apps/api/core/openapi.py")
-    monkeypatch.setenv("VERIFY_BRANCH", "integration")
+    if branch is not None:
+        monkeypatch.setenv("VERIFY_BRANCH", branch)
     fake = _fake(monkeypatch)
-    steps.step_openapi()
+    assert steps.step_openapi().status == steps.STATUS_OK
     assert fake.calls[0][-2:] == ["--compare", "docs/contracts/openapi.json"]
 
 
-def test_bước_8_worker_không_so(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nhánh worker: bước 8 không truyền `--compare`, và hỏng theo mã thoát."""
+def test_bước_8_lệch_bản_commit_thì_hỏng(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bước 8 hỏng theo mã thoát của module openapi (lệch bản commit hay thiếu file so)."""
     _touch(repo, "apps/api/core/openapi.py")
-    fake = _fake(monkeypatch, **{"apps.api.core.openapi": (1, "")})
+    _fake(monkeypatch, **{"apps.api.core.openapi": (1, "")})
     assert steps.step_openapi().status == steps.STATUS_FAIL
-    assert "--compare" not in fake.calls[0]
 
 
 # --- verify / main ------------------------------------------------------------------

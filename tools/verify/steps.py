@@ -433,16 +433,16 @@ def step_contract() -> StepOutcome:
 
 
 def step_openapi() -> StepOutcome:
-    """Bước 8: xuất openapi ra /tmp, so với bản đã commit ở nhánh integration; theo file điều kiện B0-06."""
+    """Bước 8: xuất openapi ra /tmp và so với bản đã commit `docs/contracts/openapi.json`; theo file điều kiện B0-06.
+
+    Mọi nhánh đều so (NO-752): trước đây chỉ `VERIFY_BRANCH=integration` mới so, nên cổng nhanh báo "đạt" khi dây lệch.
+    Bản tham chiếu là `docs/contracts/` vì `openapi.json` ở gốc bị .gitignore (NO-105, BE-00 §12 bước 8).
+    """
     gated = _gate_status(REPO_ROOT / "apps" / "api" / "core" / "openapi.py", "B0-06")
     if gated is not None:
         return StepOutcome("8", "openapi", gated)
-    cmd = [sys.executable, "-m", "apps.api.core.openapi", "--out", "/tmp/openapi.json"]
-    if os.environ.get("VERIFY_BRANCH") == "integration":
-        # NO-105: bản tham chiếu đã commit là `docs/contracts/openapi.json` (`openapi.json` ở gốc
-        # bị .gitignore, không có trên nhánh tích hợp/CI — BE-00 §12 bước 8).
-        cmd += ["--compare", "docs/contracts/openapi.json"]
-    r = _run(cmd)
+    out, ref = "/tmp/openapi.json", "docs/contracts/openapi.json"
+    r = _run([sys.executable, "-m", "apps.api.core.openapi", "--out", out, "--compare", ref])
     return StepOutcome("8", "openapi", STATUS_OK if r.returncode == 0 else STATUS_FAIL)
 
 

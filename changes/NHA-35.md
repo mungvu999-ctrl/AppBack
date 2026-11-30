@@ -24,7 +24,7 @@
 | Lượt | Phạm vi | Mã thoát | Ghi chú |
 |---|---|---|---|
 | test đích qua `run.sh shell` | `packages/domain/drawing_set/tests/`, `tools/tests/test_steps_commands.py`, ruff | 0 | 1263 đạt; 5 test mới hỏng trước khi sửa |
-| `run.sh verify --fast` | cổng nhanh | chưa chạy | chạy sau khi mở PR |
+| `run.sh verify --fast` (`117a1b0f`) | cổng nhanh | 0 | bước 1–5 và 8 đạt (bước 8 nay có `--compare`); pytest 120 tệp, 3364 đạt; cov `packages/domain` 99,59/98,61, `tools` 99,14/96,49 |
 
 Phạm vi kiểm: fast + CI — CI của PR.
 

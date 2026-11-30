@@ -7,13 +7,15 @@ thật, nên tỉ lệ và `/Rotate` khớp kể cả khi ảnh bị hạ dpi ha
 
 Trang không dùng được → `None` (người gọi giữ OCR): không có ký tự nhìn thấy nào (chữ ẩn `3 Tr` — lớp OCR của PDF
 quét — bị bỏ), ≥ `_JUNK_RATIO` ký tự là glyph không ánh xạ hay mã 8-bit cũ (VNI/TCVN3 dựng bằng phông Latin ra
-"Maët baèng"), không còn dòng nào dùng được, hoặc chạm trần ký tự/dòng (không cắt cụt im lặng: OCR đọc cả trang).
+"Maët baèng"), có chữ ngoài ASCII của phông VNI/TCVN3 (nhận theo tên phông: `Taàng` toàn ký tự Việt hợp lệ
+nhưng sai dấu), không còn dòng nào dùng được, hoặc chạm trần ký tự/dòng (không cắt cụt im lặng: OCR đọc cả trang).
 Mọi lời gọi PDFium nằm trong `PDF_LOCK`, dùng chung `_open_document`/`_open_page` nên tệp hỏng cho đúng mã lỗi của
 đường dựng ảnh (kể cả lỗi pdfium khi mở trang chữ: `_open_page` đổi thành `FILE_CORRUPT`).
 """
 
 import ctypes
 import logging
+import re
 import unicodedata
 from collections.abc import Iterator
 from typing import Final
@@ -45,6 +47,10 @@ _SYMBOLS: Final = frozenset("°±²³µ·¼½¾\N{MULTIPLICATION SIGN}")
 """Ký hiệu bản vẽ hợp lệ trong cùng khoảng (độ, cộng trừ, mũ, nhân, phân số)."""
 _PUA: Final = range(0xE000, 0xF900)
 """Vùng dùng riêng: phông nhúng không có bảng `ToUnicode` hay trả mã glyph ở đây."""
+_LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI-|\.?Vn[A-Z])")
+"""Tên phông tiếng Việt 8-bit cũ: VNI (`VNI-Times`), TCVN3/ABC (`.VnTime`, `VnArial`), có thể sau tiền tố tập con
+`ABCDEF+`. VNI vẽ dấu bằng mã Latin-1 trùng chữ Việt Unicode (`Taàng`), nên chỉ tên phông mới bắt được (NO-686).
+Phân biệt hoa thường: phông Unicode `VNF-*`, `VNM-*`, `Vnpro` không khớp (chúng có lớp chữ đúng)."""
 
 
 def _is_junk(char: str) -> bool:
@@ -101,6 +107,25 @@ def _runs(chars: Iterator[tuple[int, str, Box]]) -> list[Run]:
     return runs
 
 
+def _legacy_font(obj: int) -> bool:
+    """Đối tượng chữ `obj` dùng phông tiếng Việt 8-bit cũ (`_LEGACY_FONT`, theo `/BaseFont`); giữ `PDF_LOCK`."""
+    font = pdfium_c.FPDFTextObj_GetFont(ctypes.cast(obj, pdfium_c.FPDF_PAGEOBJECT))
+    if not font:
+        return False
+    size = pdfium_c.FPDFFont_GetBaseFontName(font, None, 0)
+    name = ctypes.create_string_buffer(size)
+    pdfium_c.FPDFFont_GetBaseFontName(font, name, size)
+    return _LEGACY_FONT.match(name.value.decode("latin-1")) is not None
+
+
+def _has_legacy_text(runs: list[Run]) -> bool:
+    """Có dòng chứa ký tự ngoài ASCII của phông 8-bit cũ: chữ đó sai dấu, dù từng ký tự đều là chữ Việt hợp lệ.
+
+    Dòng chỉ ASCII (số đo, mã trục) của cùng phông vẫn đúng nên không tính. Giữ `PDF_LOCK`.
+    """
+    return any(not "".join(text).isascii() and _legacy_font(obj) for obj, text, _ in runs)
+
+
 def _usable(runs: list[Run]) -> bool:
     """Có ký tự không trắng và rác dưới `_JUNK_RATIO` của chúng."""
     visible = [char for _, text, _ in runs for char in text if not char.isspace()]
@@ -150,6 +175,7 @@ def pdf_page_texts(data: bytes, page_index: int, width_px: int, height_px: int) 
                 try:
                     count = pdfium_c.FPDFText_CountChars(textpage.raw)
                     runs = None if count > _MAX_CHARS else _runs(_chars(textpage.raw, count))
+                    legacy = runs is not None and _has_legacy_text(runs)
                 finally:
                     textpage.close()
         finally:
@@ -157,7 +183,7 @@ def pdf_page_texts(data: bytes, page_index: int, width_px: int, height_px: int) 
     if runs is None:
         _log.warning("pdf_text_too_many_chars", extra={"page": page_index, "count": count})
         return None
-    if not _usable(runs):
+    if legacy or not _usable(runs):
         return None
     scale, size = (width_px / width_pt, height_px / height_pt), (width_px, height_px)
     items = tuple(item for item in (_item(run, display, scale, size) for run in runs) if item is not None)

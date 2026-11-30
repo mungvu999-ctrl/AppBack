@@ -44,9 +44,10 @@ Tệp: `apps/api/drawing_sets/building_schemas.py` (`FloorAssemblyOut`, `LowerRo
 `SetBuildingOut`), `building_read.py` (`_stored_entries` tổng quát, `_read_entries`, `read_building` trả thêm hai map),
 `packages/domain/drawing_set/assembly.py` (NO-600), test `test_set_building_routes.py` (3 test), `test_assembly.py`
 (1 test mới, 1 test sửa: khoá lạ nay đọc được), `docs/contracts/openapi.json`, `tools/contract/strict/houseProposal.ts`
-(refine "tắt thì chỉ có `enabled`"), `tools/contract/APPFRONT_SHA` → `4e4dbc3d` (đầu nhánh FE PR 131).
+(refine "tắt thì chỉ có `enabled`"), `tools/contract/APPFRONT_SHA` → `ef965fa3` (đầu nhánh FE PR 131 sau khi gộp
+`origin/master` `fa59b23e`; commit tính năng FE là `4e4dbc3d`).
 
-FE (AppFront PR 131, `4e4dbc3d`): `setBuilding.ts`, `lib/viewmodel/setBuildingAssembly.ts` (mới), `buildingRules.ts`
+FE (AppFront PR 131, commit tính năng `4e4dbc3d`, đầu nhánh `ef965fa3`): `setBuilding.ts`, `lib/viewmodel/setBuildingAssembly.ts` (mới), `buildingRules.ts`
 (M-04, M-14, X-01/02/03/06, tên ngắn X-01…X-06), `DrawingSetReview.container.tsx` (`ConfirmedStep`),
 `DrawingSetStatusViews.tsx`, `useHouseBlock.ts` (`results`). Chữ thường, không màu "đã xác minh" (A5).
 

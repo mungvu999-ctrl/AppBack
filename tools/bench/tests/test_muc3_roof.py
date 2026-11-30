@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.bench.muc3.metrics import Json
-from tools.bench.muc3.roof import Verdict, draft_of, judge, load_refs, main, render, run, spread, tally, wilson
+from tools.bench.muc3.metrics import Json, wilson
+from tools.bench.muc3.roof import Verdict, draft_of, judge, load_refs, main, part_sets, render, run, spread, tally
 from tools.bench.tests.test_muc3_score import _write
 
 REF: Json = {"set": "A", "type": "flat", "base_level_m": 10.0, "top_level_m": 11.0, "stair_tower_level_m": 13.0}
@@ -188,6 +188,23 @@ def test_run_scores_parts_and_sure_sets_next_to_the_baselines(tmp_path: Path) ->
     assert dev["fields"]["top"]["error_m"]["n"] == 0
 
 
+def test_part_all_pools_dev_and_test(tmp_path: Path) -> None:
+    """`all` = dev + test gộp (không lấy `train`): số bộ, số thiếu và phán quyết cộng đúng từ hai phần riêng."""
+    refs = _root(tmp_path)
+    split = json.loads((tmp_path / "split.json").read_text(encoding="utf-8"))
+    assert part_sets(split, "all") == {"A", "B", "C", "D"}
+    assert part_sets({"dev": ["A"]}, "test") == set()
+    pooled, apart = run(tmp_path / "pred", refs, split, ["all"]), run(tmp_path / "pred", refs, split, ["dev", "test"])
+    assert sorted(pooled) == ["all/all", "all/sure"]
+    block = pooled["all/all"]
+    assert (block["sets"], block["missing"]) == (4, 1)
+    for name in ("type", "base", "top", "pitched"):
+        for key in ("correct", "answered", "total"):
+            both = apart["dev/all"]["fields"][name][key] + apart["test/all"]["fields"][name][key]
+            assert block["fields"][name][key] == both, (name, key)
+    assert pooled["all/sure"]["sets"] == 2
+
+
 def test_render_prints_counts_with_the_interval(tmp_path: Path) -> None:
     """Bảng chữ: mỗi nhóm một khối, mỗi trường một dòng `đúng/trả lời/tổng` kèm khoảng Wilson, và dòng mốc "trước"."""
     refs = _root(tmp_path)
@@ -218,6 +235,8 @@ def test_cli_scores_from_the_data_root(
     (tmp_path / "pred" / "C.json").write_text("{", encoding="utf-8")  # tệp hỏng cũng được đếm
     assert main(["--pred", str(tmp_path / "pred")]) == 0
     assert "test all (1 bộ, 1 không đọc được dự đoán)" in capsys.readouterr().out
+    assert main(["--pred", str(tmp_path / "pred"), "--part", "all"]) == 0
+    assert "all all (4 bộ, 1 không đọc được dự đoán)" in capsys.readouterr().out
 
 
 def test_cli_fails_when_an_input_is_unreadable(

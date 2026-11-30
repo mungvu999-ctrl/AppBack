@@ -124,12 +124,13 @@ async def _snapshot(sessionmaker: async_sessionmaker[AsyncSession], set_id: str)
     return project_id, [_File(*row) for row in rows]
 
 
-def _render_page(kind: str, data: bytes, index: int, file_id: str) -> tuple[bytes, bytes | None]:
+def render_page(kind: str, data: bytes, index: int, file_id: str) -> tuple[bytes, bytes | None]:
     """`(PNG một trang ≤ PAGE_MAX_PIXELS, text.json lớp chữ PDF hay None)` (đồng bộ, PDFium/PIL — luồng phụ, R-23).
 
     Ảnh PNG/JPEG là một trang: nạp có giảm mẫu về trần trang (`load_raster_fit`, NO-567) — tờ quét lớn hơn trần
     trang, kể cả hơn 40 Mpx của #7 (DS-391 5832x7027), được co thay vì `IMAGE_TOO_LARGE`; chỉ tờ khai quá
-    `PAGE_DECODE_MAX_PIXELS` mới bị từ chối. Ảnh không có lớp chữ. `file_id` chỉ để ghi log.
+    `PAGE_DECODE_MAX_PIXELS` mới bị từ chối. Ảnh không có lớp chữ. `file_id` chỉ để ghi log. Công khai vì thước
+    Mức 3 (`tools/bench/muc3/readings.py`) dựng ảnh trang bằng đúng hàm này (NO-589).
     """
     if kind != "pdf":
         image = load_raster_fit(data, max_pixels=PAGE_MAX_PIXELS, decode_max_pixels=PAGE_DECODE_MAX_PIXELS)
@@ -171,7 +172,7 @@ async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, fil
     written: list[int] = []
     for index in range(file.page_count if file.sniffed_kind == "pdf" else 1):
         try:
-            png, text_layer = await asyncio.to_thread(_render_page, file.sniffed_kind, data, index, file.id)
+            png, text_layer = await asyncio.to_thread(render_page, file.sniffed_kind, data, index, file.id)
         except VisionError as exc:
             _log.warning("drawing_set_page_unrenderable", extra={"file_id": file.id, "page": index, "code": exc.code})
             continue

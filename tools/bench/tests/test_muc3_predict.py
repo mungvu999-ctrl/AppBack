@@ -18,6 +18,7 @@ from tools.bench.muc3.predict import (
     EXPOSED,
     _heights,
     _kind,
+    _top_storey,
     load_sheets,
     main,
     predict_set,
@@ -83,6 +84,7 @@ def test_predict_set_names_views_by_truth_boxes(tmp_path: Path) -> None:
     assert all(v["floor_confidence"] is not None for v in pred["views"])
     assert [(f["floor_no"], f["view_id"]) for f in pred["floors"]] == [(1, "S__f00_plan"), (2, "S__f01_plan")]
     assert [(h["from"], h["to"]) for h in pred["storey_heights"]] == [(1, 2)]
+    assert pred["top_storey"]["floor_no"] == 2  # tầng trên cùng có chiều cao (mặc định khi bản vẽ không ghi)
 
 
 def test_predict_set_solves_storeys_across_sheets(tmp_path: Path) -> None:
@@ -170,7 +172,7 @@ def test_predict_set_carries_the_roof_of_the_product_proposal(tmp_path: Path) ->
 
 def test_heights_pair_consecutive_storeys_and_prefer_the_floor_with_a_height() -> None:
     """Chiều cao gắn cặp số tầng liền nhau. Trùng số tầng: hình có chiều cao (đại diện) thắng hình đứng trước không có,
-    rồi tới hình đứng trước. Tầng trên cùng, tầng không số, tầng thiếu chiều cao bị bỏ."""
+    rồi tới hình đứng trước. Tầng trên cùng (ra `top_storey`), tầng không số, tầng thiếu chiều cao bị bỏ."""
     floors = {
         0: FloorProposal("v0", "plan", 0.9, storey_no=1),
         1: FloorProposal("v1", "plan", 0.9, storey_no=1, height_mm=3300, height_source="plan", height_confidence=0.8),
@@ -181,6 +183,22 @@ def test_heights_pair_consecutive_storeys_and_prefer_the_floor_with_a_height() -
     }
     assert _heights(floors) == [{"from": 1, "to": 2, "height_m": 3.3, "source": "plan", "confidence": 0.8}]
     assert _heights({}) == []
+
+
+def test_top_storey_is_the_height_of_the_highest_numbered_floor() -> None:
+    """`top_storey` lấy tầng số lớn nhất (đại diện có chiều cao thắng); không tầng số hay tầng đó không có chiều
+    cao thì rỗng."""
+    floors = {
+        0: FloorProposal("v0", "plan", 0.9, storey_no=1, height_mm=3300),
+        1: FloorProposal("v1", "plan", 0.9, storey_no=2),
+        2: FloorProposal("v2", "plan", 0.9, storey_no=2, height_mm=3150, height_source="cut", height_confidence=0.7),
+        3: FloorProposal("v3", "plan", 0.9),
+    }
+    want = {"floor_no": 2, "height_m": 3.15, "source": "cut", "confidence": 0.7}
+    assert _top_storey(floors) == want
+    assert _top_storey({k: v for k, v in floors.items() if k != 2}) == {}
+    assert _top_storey({3: floors[3]}) == {}
+    assert _top_storey({}) == {}
 
 
 @pytest.mark.parametrize(

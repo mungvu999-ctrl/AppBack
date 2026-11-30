@@ -238,6 +238,9 @@ def test_bench_workflow_is_safe_and_switchable() -> None:
     assert job["timeout-minutes"] <= 20
     assert "continue-on-error" not in job
     assert "vars.BENCH_GATE" in job["env"]["BENCH_GATE"]
+    # `env` cấp job không có ngữ cảnh `runner`: GitHub coi cả tệp hỏng, đỏ sau 0 giây ở mọi lần đẩy (K-17d).
+    assert all("runner." not in str(value) for value in job["env"].values())
+    assert any("BENCH_ROOT=" in step.get("run", "") and "GITHUB_ENV" in step["run"] for step in job["steps"])
     for step in job["steps"]:
         if "uses" in step:
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), step["uses"]

@@ -91,7 +91,7 @@ async def test_drawings_upload_chunk__C01(
 async def test_chunk_refreshes_upload_updated_at(
     api_client: httpx.AsyncClient, db_session: AsyncSession, db_sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
-    """Mỗi khúc làm mới `uploads.updated_at`: lịch dọn lượt bỏ dở không xoá lượt còn đang nhận khúc (NHA-40)."""
+    """Mỗi khúc làm mới `uploads.updated_at`: lịch dọn lượt bỏ dở không xoá lượt còn đang nhận khúc (NHA-41)."""
     stage = await make_stage(db_session)
     upload_id = await _start_upload(api_client, stage, 600)
     old = datetime(2020, 1, 1, tzinfo=UTC)

@@ -89,7 +89,7 @@ def test_queue_is_derived_from_the_task_name_prefix(name: str, queue: str) -> No
 
 
 def test_celery_logging_reads_log_env_without_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Receiver `setup_logging` (NHA-40): log đã che theo `LOG_LEVEL`/`LOG_JSON`, không đòi `SECRET_KEY` (ảnh `ml`)."""
+    """Receiver `setup_logging` (NHA-41): log đã che theo `LOG_LEVEL`/`LOG_JSON`, không đòi `SECRET_KEY` (ảnh `ml`)."""
     seen: list[LogSettings] = []
     monkeypatch.delenv("SECRET_KEY", raising=False)
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")

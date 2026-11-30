@@ -392,7 +392,7 @@ async def build_scene(
     `status`/`updated_at` đặt thẳng bằng SQL sau `start_run` (spec: không chờ `tests/helpers.py`
     của nhánh A — SQL tay + factory đã có của B5-06a/B2-04 đủ dựng cảnh). `latest=False` (mặc định)
     thêm một lượt `completed` mới hơn cùng tầng, nên lượt của cảnh là lịch sử mà lịch dọn được xoá;
-    `latest=True` để nó là lượt mới nhất mà route còn đọc (NHA-40).
+    `latest=True` để nó là lượt mới nhất mà route còn đọc (NHA-41).
     """
     async with maker() as db:
         owner = await make_user(db)

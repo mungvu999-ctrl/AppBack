@@ -39,7 +39,7 @@ def _has_newer(*statuses: str) -> ColumnElement[bool]:
 
 
 def _still_read() -> ColumnElement[bool]:
-    """Lượt mà route còn đọc artifact (NHA-40): lượt `completed` mới nhất chưa bị thay của tầng
+    """Lượt mà route còn đọc artifact (NHA-41): lượt `completed` mới nhất chưa bị thay của tầng
     (`spatial_read.detected.latest_run`) và lượt `completed|failed` mới nhất chưa bị thay (`drawing_sets.service`)."""
     return and_(
         PipelineRunRow.superseded_by.is_(None),

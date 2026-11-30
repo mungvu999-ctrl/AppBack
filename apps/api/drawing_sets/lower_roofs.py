@@ -491,6 +491,8 @@ async def _mark_failed(db: AsyncSession, item: _Lower, error: str) -> None:
         previous = _previous(raw)
     except ValidationError:
         previous = None
+    # NO-805: khoá mới thay `revision`, nên lần phục hồi trước lượt hỏng phải được tính vào lịch sử ngay bây giờ.
+    previous = await forget_restored(db, item.lower.floor_pk, roof_id(item.lower.floor_pk, lower=True), previous)
     history = {} if previous is None else previous.model_dump(mode="json", by_alias=True)
     marker = {**history, "code": "FAILED", "error": error, "hits": [], **dict(zip(_KEY_FIELDS, item.key, strict=True))}
     _store(row, item.lower.view_id, marker)

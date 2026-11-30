@@ -1,38 +1,39 @@
-# NHA-40 — bốn lỗi "phải sửa" của lượt kiểm toàn repo (30/11/2026)
+# NHA-40 — bật bộ hồ sơ cho người dùng thật, đóng NO-805, NO-806, NO-807 (30/11/2026)
 
-Chỉ backend + deploy, không migration, không đổi dây API.
+Chủ dự án yêu cầu "giải quyết các vấn đề tồn đọng và bật cho người dùng thực tế (hiện có mk tôi thôi)".
 
-## Kế hoạch (viết trước mã)
+## Đã làm
 
-1. **Dọn lượt tải xoá lượt còn sống** (`apps/api/drawings`): `_save_chunk` làm mới `uploads.updated_at` (khúc mới là
-   dấu hiệu còn sống); `_purge_abandoned` xoá dòng trước (chờ khoá `FOR UPDATE` của #6/#7, xét lại điều kiện) rồi mới
-   xoá kho — lượt vừa `complete` không mất `original.*`; kho hỏng thì phần còn lại là mồ côi, `run_orphan_purge` dọn.
-2. **Dọn artifact xoá lượt mới nhất** (`apps/worker/pipeline_steps/purge.py`): `_select_due` bỏ qua lượt mà route còn
-   đọc — lượt `completed` mới nhất chưa bị thay (`spatial_read.detected.latest_run`) và lượt `completed|failed` mới
-   nhất chưa bị thay (`drawing_sets.service`).
-3. **Khoá gốc MinIO mẫu** (`deploy/minio/init.sh`): `change-me…` ở staging/production → thoát 1 trước mọi lệnh `mc`;
-   `minio-init` nhận `APP_ENV` tường minh ở `base.yml` (env_file prod là `required: false`).
-4. **Log chưa bao giờ bật** (`packages/core`, `apps/api/core/app.py`, `packages/messaging/celery_app.py`): `serve()` là
-   điểm vào uvicorn (bật `configure_logging` rồi `create_app`); receiver `setup_logging` của Celery bật log đã che cho
-   worker/beat/ml theo `LogSettings` (tách `LOG_LEVEL`/`LOG_JSON` khỏi `CoreSettings` vì ảnh `ml` không cầm
-   `SECRET_KEY`). Worker thử của pytest gỡ receiver trong lúc dựng (như NO-078).
+- **Bật `DRAWING_SET_ENABLED`** (§6 câu 7 của `docs/thiet-ke-bo-ho-so.md`: chủ quyết bật). `deploy/compose/env.example`
+  đặt `true`; `deploy/compose/base.yml` thêm biến vào `&app-env` (mặc định `false` khi không đặt). Trước đây biến chỉ
+  tới container qua `env_file` của prod, nên stack dev/ci/f14 dựng từ `env.example` không bật được (stack `nha10` phải
+  chép đè). Mã vẫn mặc định tắt (`settings.py` không đổi). Chặn an toàn giữ nguyên: mái AI chưa được bấm duyệt thì tầng
+  không "Sẵn sàng" (M-10; đo 0/7 lọt ở `changes/NHA-10h.md`). Độ đúng mái còn thấp (loại mái đúng 9/20, recall mái dốc
+  3/19, `changes/NHA-10h.md`): người dùng sẽ phải sửa mái khá thường xuyên.
+- Chưa có máy chủ thật: job `staging` của workflow Deploy tự bỏ qua ("chưa cấu hình"); không có `production`. Bật thật
+  = dựng stack từ nhánh này, hay đặt `DRAWING_SET_ENABLED=true` trong `/etc/appback/appback.env` khi có máy chủ.
+- **NO-805 đóng**: `_mark_failed` (mái chính `assembly.py` và mái tầng thấp `lower_roofs.py`) gọi `forget_restored`
+  trên lịch sử cũ trước khi ghi mục hỏng mang `revision` mới, nên lần phục hồi xảy ra trước lượt hỏng không bị mất.
+  Test `test_assemble_sees_a_restore_made_before_a_failed_sweep`.
+- **NO-807 đóng**: gốc là `_due` chọn việc ngoài khoá — lượt quét thứ hai có thể chọn sau khi lượt đầu commit
+  (`Counter()`) hay hết `lock_timeout` (`DEFERRED`). Test giờ khẳng định bất biến (một mái, một lần ghi, một lượt
+  `BUILT`) với mọi thứ tự hợp lệ thay vì ép cả hai lượt `BUILT`.
+- **NO-806 đóng (không làm)**: không review bù 12 PR gộp ngày 30/11 — chủ đã chọn bỏ review; mọi PR qua đủ CI bắt buộc
+  và CI trên nhánh chính sau gộp xanh.
+- Nhãn mái nháp do máy soạn **không** được nâng thành đáp án: dùng máy chấm máy thì số đo vô nghĩa. Số mái trên DN3 vẫn
+  chỉ mang tính tham khảo tới khi có người gắn nhãn (§6 câu 2).
 
-## Kết quả
-
-- Test mới: khúc làm mới `updated_at`; lượt `complete` sau bước chọn còn dòng + bản gốc; kho hỏng vẫn xoá dòng; lượt
-  mới nhất (`completed`, `failed`) quá hạn giữ còn `runs/`; `init.sh` từ chối khoá mẫu ở production/staging, nhận ở
-  dev; `serve` bật log trước khi dựng app; tín hiệu `setup_logging` đọc `LOG_*` không cần `SECRET_KEY`.
-- `build_scene` (test purge) mặc định thêm một lượt `completed` mới hơn cùng tầng, để các test cũ vẫn mô tả lượt lịch sử.
-
-## Cổng
-
-| # | Lệnh | Mã thoát | Trạng thái |
-|---|---|---|---|
-| 1 | `bash tools/verify/run.sh verify --fast` (lượt đầu) | 1 | hỏng — bước 2 `ruff check` (2 × E501, S106 ở test) |
-| 2 | `bash tools/verify/run.sh verify --fast` | 0 | đạt — bước 1, 2, 3, 4, 5, 8; cả bộ 13 239 test; độ phủ các đơn vị bị chạm |
+## Trạng thái cổng
 
 Phạm vi kiểm: fast + CI — CI của PR.
 
+| Bước | Trạng thái |
+|---|---|
+| cổng nhanh (ruff, mypy, lint-imports, pytest 33 tệp bị ảnh hưởng — 840 đạt, openapi) | đạt |
+| CI đầy đủ | xem PR |
+
 ## Nợ và việc chưa làm
 
-- Không có.
+Còn mở, đều chờ dữ liệu hay nhãn, không đóng được bằng mã: NO-740, NO-741, NO-744 (mẫu PDF thật TCVN3/VNI), NO-760
+(ngưỡng đo trên bộ thật), NO-790 (nhãn chiều cao tầng trên cùng), NO-751 (độ trễ đọc nét mái trên PDF CAD thật — đo
+được từ lượt dùng thật đầu tiên), NO-702 (chưa gặp trên dữ liệu).

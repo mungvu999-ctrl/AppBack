@@ -212,7 +212,7 @@ def celery_worker_factory(celery_test_app: Celery) -> WorkerFactory:
         if unknown:
             raise ValueError(f"hàng lạ: {sorted(unknown)}")
         setup_logging.connect(_keep_root_logger)
-        # Receiver thật thay mọi handler của logger gốc (NHA-40): gỡ trong lúc dựng worker thử, như NO-078.
+        # Receiver thật thay mọi handler của logger gốc (NHA-41): gỡ trong lúc dựng worker thử, như NO-078.
         setup_logging.disconnect(install_masked_logging)
         try:
             with (

@@ -106,7 +106,7 @@ def create_celery(name: str, settings: MessagingSettings | None = None) -> Celer
 
 @setup_logging.connect
 def install_masked_logging(**_: object) -> None:
-    """Log của worker/beat đi qua handler đã che của `packages.core.logging`, theo `LOG_LEVEL`/`LOG_JSON` (NHA-40).
+    """Log của worker/beat đi qua handler đã che của `packages.core.logging`, theo `LOG_LEVEL`/`LOG_JSON` (NHA-41).
 
     Có receiver thì Celery bỏ hẳn phần tự cấu hình logger gốc (định dạng riêng, mất `extra`, không che bí mật).
     Gắn ở đây để `worker` và `ml` cùng nhận (R-07); `LogSettings` chứ không `CoreSettings` vì ảnh `ml` không cầm

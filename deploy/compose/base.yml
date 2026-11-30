@@ -168,6 +168,8 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:?bắt buộc — địa chỉ người gửi}
       SMTP_TIMEOUT_S: ${SMTP_TIMEOUT_S:-10}
+      # Bộ hồ sơ (apps/api/drawing_sets): trước đây chỉ tới container qua env_file của prod, stack dev/ci không bật được.
+      DRAWING_SET_ENABLED: ${DRAWING_SET_ENABLED:-false}
     networks:
       - appback
     healthcheck:

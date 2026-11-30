@@ -164,14 +164,14 @@ def test_minio_init_revoke_fails_on_unrecognised_output__no199(tmp_path: Path) -
     [("production", "MINIO_ROOT_USER"), ("staging", "MINIO_ROOT_PASSWORD")],
 )
 def test_minio_init_rejects_placeholder_root_outside_dev(tmp_path: Path, app_env: str, root_field: str) -> None:
-    """NHA-40: khoá gốc còn `change-me…` ở staging/production ⇒ thoát khác 0 trước mọi lệnh `mc`."""
+    """NHA-41: khoá gốc còn `change-me…` ở staging/production ⇒ thoát khác 0 trước mọi lệnh `mc`."""
     code, log = _run_init(tmp_path, _ENTITIES_OK, 0, APP_ENV=app_env, **{root_field: "change-me-minio-root"})
     assert code != 0, f"init.sh nhận khoá gốc mẫu ở {app_env}"
     assert log == "", "init.sh đã gọi mc trước khi từ chối khoá mẫu"
 
 
 def test_minio_init_accepts_placeholder_root_in_dev(tmp_path: Path) -> None:
-    """NHA-40 (nhánh xanh): dev vẫn chạy với khoá gốc mẫu của env.example."""
+    """NHA-41 (nhánh xanh): dev vẫn chạy với khoá gốc mẫu của env.example."""
     code, _ = _run_init(tmp_path, _ENTITIES_OK, 0, MINIO_ROOT_USER="change-me-minio-root")
     assert code == 0
 

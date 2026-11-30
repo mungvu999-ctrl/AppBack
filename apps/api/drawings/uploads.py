@@ -271,7 +271,7 @@ async def _save_chunk(db: AsyncSession, *, upload_id: str, index: int, size: int
         raise NOT_FOUND.error(resource="upload")
     if status != "receiving":
         raise UPLOAD_NOT_RECEIVING.error()
-    # Khúc mới là dấu hiệu còn sống: lịch dọn lượt bỏ dở đo `updated_at` của lượt (NHA-40).
+    # Khúc mới là dấu hiệu còn sống: lịch dọn lượt bỏ dở đo `updated_at` của lượt (NHA-41).
     await db.execute(update(UploadRow).where(UploadRow.id == upload_id).values(updated_at=func.now()))
     stmt = pg_insert(UploadChunkRow).values(
         upload_id=upload_id, chunk_index=index, size_bytes=size, sha256=sha256, object_key=key

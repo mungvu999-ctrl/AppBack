@@ -211,7 +211,7 @@ def create_app(
 
 
 def serve() -> FastAPI:
-    """Điểm vào `uvicorn --factory` của mọi tiến trình API thật: bật log đã che theo `LOG_*`, rồi dựng app (NHA-40).
+    """Điểm vào `uvicorn --factory` của mọi tiến trình API thật: bật log đã che theo `LOG_*`, rồi dựng app (NHA-41).
 
     Tách khỏi `create_app` vì test dựng app nhiều lần mà `configure_logging` thay mọi handler của logger gốc
     (gỡ cả handler bắt log của pytest).

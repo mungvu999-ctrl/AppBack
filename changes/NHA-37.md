@@ -36,6 +36,7 @@ Cổng nhanh `bash tools/verify/run.sh verify --fast`, chạy nền, mã thoát 
 | 1 (`1073a82e`) | 1 | ruff check hỏng: một dòng docstring 121 ký tự (cũng đỏ ở CI lint, run 46433568365); bước sau chưa chạy |
 | 2 (`93e5b8c6`) | 1 | pytest hỏng 2/475: test mới của lát (xem dưới) và `test_set_assembly.py::test_assemble_two_sweeps_at_once_write_one_roof` (không chạm mã lát này; chạy riêng 4 lần đều đạt: chập chờn khi máy tải nặng); mypy chưa chạy |
 | 3 (cây làm việc, giữa hai lần sửa test) | **0** | ruff format, ruff check, mypy --strict, lint-imports, pytest 15 tệp (475 đạt, độ phủ `apps/api/drawing_sets`), openapi: đạt |
+| 4 (`4acb2458`, đầu nhánh lúc gộp) | **0** | ruff format, ruff check, mypy --strict, lint-imports, pytest 15 tệp (475 đạt, độ phủ `apps/api/drawing_sets`), openapi: đạt (ghi sau khi gộp, NHA-39) |
 
 **Test mới hỏng ở lượt 2 và ở CI** (`integration-shards (1)`, run 46434285441): `assert all("roofLines" in view …)` chạy
 qua cả hình máy thứ hai vắng khỏi bản duyệt (giữ ở cuối, loại `other`, không bao giờ có nét mái). Việc đọc lại vẫn xảy

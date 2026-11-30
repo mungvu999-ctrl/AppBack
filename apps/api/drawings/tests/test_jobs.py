@@ -145,7 +145,7 @@ async def test_purge_uploads_spares_an_upload_completed_after_select(
     local_storage: LocalDiskStorage,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lượt bị chọn khi còn `receiving` rồi `complete` trước bước xoá: dòng và bản gốc đều còn (NHA-40)."""
+    """Lượt bị chọn khi còn `receiving` rồi `complete` trước bước xoá: dòng và bản gốc đều còn (NHA-41)."""
     scene = await _committed_scene(db_session)
     upload = await make_upload(db_session, project=scene.project, floor=scene.floor, status="complete")
     prefix = upload_prefix(scene.project.id, scene.floor.level_id, upload.id)

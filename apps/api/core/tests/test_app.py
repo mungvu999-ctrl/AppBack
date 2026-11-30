@@ -61,7 +61,7 @@ def _no_verifier_module(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_serve_configures_logging_before_building_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`serve` (điểm vào uvicorn) bật log đã che theo cấu hình nền rồi mới dựng app (NHA-40)."""
+    """`serve` (điểm vào uvicorn) bật log đã che theo cấu hình nền rồi mới dựng app (NHA-41)."""
     settings = _settings("dev")
     built = FastAPI()
     calls: list[tuple[str, CoreSettings]] = []

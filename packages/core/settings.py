@@ -23,7 +23,7 @@ def _check_secret(value: str) -> None:
 
 
 class LogSettings(BaseSettings):
-    """`LOG_LEVEL`, `LOG_JSON` riêng: worker `ml` không cầm `SECRET_KEY` vẫn bật được log đã che (NHA-40)."""
+    """`LOG_LEVEL`, `LOG_JSON` riêng: worker `ml` không cầm `SECRET_KEY` vẫn bật được log đã che (NHA-41)."""
 
     model_config = SettingsConfigDict(extra="ignore", env_file=None)
 

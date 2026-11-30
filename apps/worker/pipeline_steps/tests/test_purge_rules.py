@@ -76,7 +76,7 @@ async def test_failed_run_over_retention_is_purged(
 async def test_latest_run_of_floor_is_kept_past_retention(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, status: str
 ) -> None:
-    """Lượt mới nhất của tầng quá hạn giữ vẫn còn `runs/`: gợi ý tỉ lệ, đề xuất cả nhà còn đọc `text.json` (NHA-40)."""
+    """Lượt mới nhất của tầng quá hạn giữ vẫn còn `runs/`: gợi ý tỉ lệ, đề xuất cả nhà còn đọc `text.json` (NHA-41)."""
     scene = await build_scene(
         db_sessionmaker,
         local_storage,

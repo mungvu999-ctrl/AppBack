@@ -506,6 +506,34 @@ async def test_assemble_marks_an_unknown_error_and_keeps_the_user_removed_flag(
     assert (await _document(db_sessionmaker, floor)).layer.roofs == ()
 
 
+async def test_assemble_sees_a_restore_made_before_a_failed_sweep(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NO-805: người xoá mái → phục hồi về ảnh chụp không mái → lượt ráp kế tiếp hỏng: mục hỏng đã tính lần phục hồi
+    (không còn cờ "người đã xoá"), nên khi bộ ba đổi mái được dựng lại thay vì `USER_REMOVED`."""
+
+    def broken(*_: object, **__: object) -> None:
+        """Dựng mái giả ném lỗi lạ."""
+        raise TypeError("hỏng")
+
+    house = await _house(db_sessionmaker, fake_clock)
+    (floor,) = house.floors
+    await assemble_sets(db_sessionmaker, fake_clock)
+    await _human_write(db_sessionmaker, house, floor, fake_clock, roofs=())
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
+    await _restore(db_sessionmaker, house, floor, fake_clock, rooms=(_room(floor.row.level_id, WIDER),))
+
+    monkeypatch.setattr(assembly, "build_roof", broken)
+    with pytest.raises(TypeError):
+        await assemble_sets(db_sessionmaker, fake_clock)
+    marker = (await _assembly(db_sessionmaker, house))[floor.view_id]
+    assert (marker["code"], marker["userRemoved"], marker["roofIds"]) == ("FAILED", False, [])
+
+    monkeypatch.undo()
+    await _set_height(db_sessionmaker, floor, 3300)
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+
+
 async def test_assemble_defers_a_floor_locked_elsewhere_and_goes_on(
     db_url: str, db_sessionmaker: Maker, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -782,13 +810,19 @@ async def test_assemble_a_newer_set_that_drops_the_roof_retires_the_old_ai_roof(
 
 
 async def test_assemble_two_sweeps_at_once_write_one_roof(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
-    """Hai lượt quét chồng nhau (beat gửi lặp): lượt sau chờ khoá dòng bộ rồi thấy mái đã có — một mái, một lần ghi."""
+    """Hai lượt quét chồng nhau (beat gửi lặp): lượt sau chờ khoá dòng bộ rồi thấy mái đã có — một mái, một lần ghi.
+
+    NO-807: `_due` chọn việc ngoài khoá, nên khi máy tải nặng lượt sau có thể chọn việc sau khi lượt đầu đã commit
+    (không còn việc), hay hết `lock_timeout` khi chờ (`DEFERRED`). Cả hai thứ tự đều đúng; bất biến là một mái, một lần
+    ghi."""
     house = await _house(db_sessionmaker, fake_clock)
     (floor,) = house.floors
     first, second = await asyncio.gather(
         assemble_sets(db_sessionmaker, fake_clock), assemble_sets(db_sessionmaker, fake_clock)
     )
-    assert first == second == Counter({"BUILT": 1})
+    built, other = sorted((first, second), key=lambda done: done != Counter({"BUILT": 1}))
+    assert built == Counter({"BUILT": 1})
+    assert other in (Counter({"BUILT": 1}), Counter(), Counter({"DEFERRED": 1}))
     document = await _document(db_sessionmaker, floor)
     assert (len(document.layer.roofs), document.revision) == (1, 2)
 

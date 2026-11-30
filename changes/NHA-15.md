@@ -71,7 +71,8 @@ giữa `98de23f0` và `a0a279ad` nên hình dạng dây đã soát không đổi
 - NO-670 — **Đã sửa** ở lát này (mã hình và nét mái ra dây N57; FE nhận và hiện mã hình).
 - NO-692 — FE nhận `roofLines` nhưng chưa vẽ đường mái chồng lên ảnh hình ở màn duyệt; người duyệt chưa thấy bằng chứng
   hip. Nguyên nhân gốc: lát chỉ nối dây; vẽ chồng cần quy đổi tỉ lệ khung → khung ảnh `object-contain`. Chủ: AppFront
-  (`DrawingSetViewCard`). P3. Mở.
+  (`DrawingSetViewCard`). P3. **Đã sửa** 30/11/2026 — AppFront PR 125 (`526ab38d`), đã gộp vào `master`, vẽ nét mái
+  máy đọc lên thẻ mái (NHA-18 ghi sổ).
 - NO-693 — `tools/contract/APPFRONT_SHA` ghim commit nhánh FE `98de23f0` (AppFront PR 123 chưa gộp); `deploy.yml` dựng ảnh FE
   từ ghim này. Gộp BE trước FE thì FE `master` (schema `.strict()` cũ) không giải mã được bộ có hình mặt cắt/mặt đứng mang
   `viewCode` hay hình mái `status: ok`. Nguyên nhân gốc: lệnh gộp PR 123 bị auto mode chặn. Sửa: gộp PR 123, ghim lại commit

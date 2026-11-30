@@ -334,6 +334,17 @@ def test_main_floor_sets_the_north_american_count() -> None:
     assert solve(*british)[2].number == 3
 
 
+@pytest.mark.parametrize("section", ["SECTION A-A MAIN LEVEL", "SECTION B-B FIRST FLOOR"])
+def test_section_title_does_not_set_the_north_american_count(section: str) -> None:
+    """NO-609 (NHA-18): từ khoá trệt kiểu Mỹ trên tên hình mặt cắt được giữ làm `PlanView` không bật `us_english`;
+    chỉ tên mặt bằng nêu quy ước của bộ. Ca đối chứng: cùng chữ trên tên mặt bằng vẫn bật."""
+    views = [plan("v00", section), plan("v01", "SECOND FLOOR PLAN")]
+    assert views[0].title is not None
+    assert views[0].title.kind == "section"
+    assert normalise_convention(views)[0] == "unchanged"
+    assert normalise_convention([plan("v00", "MAIN LEVEL FLOOR PLAN"), views[1]])[0] == "us_english"
+
+
 @pytest.mark.parametrize("ground", ["MAIN FLOOR PLAN", "FIRST FLOOR PLAN"])
 def test_bilingual_titles_keep_the_vietnamese_count(ground: str) -> None:
     """Merge-review PR 123 lượt 2: tên hai ngôn ngữ do phần tiếng Việt quyết định số tầng (`numbering` là `tang`),

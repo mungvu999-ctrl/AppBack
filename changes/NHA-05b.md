@@ -69,7 +69,8 @@ chưa nhánh nào vào `main`. Khi các nhánh dưới được gộp kiểu squ
 ## Nợ và việc chưa làm
 
 - NO-580 (từ NHA-05a) vẫn mở: `propose_building`, `rules.py`, nay thêm `roof_reading.py`, chưa có nơi dùng trong mã
-  sản phẩm. Chủ: NHA-06.
+  sản phẩm. Chủ: NHA-06. **Đã sửa** 30/11/2026: đóng một phần ở NHA-06a, phần còn lại (`t04_one_plan_per_storey`)
+  xoá ở NHA-18.
 - NO-582 — Chưa đọc cốt đỉnh mái / parapet / diềm theo từ khoá; M-02 và M-17 chưa được gọi ở đâu. Chủ: NHA-06 (gọi
   khi người duyệt sửa số) và lát đọc cốt theo vị trí (chưa có mã lát). P2. Mở.
 - NO-583 — Mọi ngưỡng và từ khoá của lát này (5 %, 3°, độ tin, từ khoá vật liệu, "trị số dốc nhất") chưa đo trên bộ

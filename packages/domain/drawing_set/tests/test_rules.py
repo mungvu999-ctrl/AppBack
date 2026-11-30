@@ -19,7 +19,6 @@ from packages.domain.drawing_set.rules import (
     t01_stack,
     t02_storey_count,
     t03_height,
-    t04_one_plan_per_storey,
     t05_sources,
     t06_units,
     t07_assumed,
@@ -85,21 +84,6 @@ def test_t03_warns_outside_the_plausible_band(height_mm: int) -> None:
     """Ngoài dải: cảnh báo kèm chiều cao."""
     hit = RuleHit(code="T-03", level="warning", floor_refs=("V1",), values=(height_mm,))
     assert t03_height("V1", height_mm) == hit
-
-
-# T-04: mỗi tầng một mặt bằng đại diện
-
-
-def test_t04_passes_when_every_target_has_one_plan() -> None:
-    """Mỗi đích tầng một hình."""
-    assert t04_one_plan_per_storey({"V1": "L1", "V2": "L2"}) == []
-
-
-def test_t04_is_an_error_for_two_plans_on_one_target() -> None:
-    """Hai hình cùng đích tầng: lỗi, kèm cả hai hình theo thứ tự khai."""
-    assert t04_one_plan_per_storey({"V1": "L1", "V2": "L2", "V3": "L1"}) == [
-        RuleHit(code="T-04", level="error", floor_refs=("V1", "V3"), values=("L1",))
-    ]
 
 
 # T-05: cốt cùng tầng từ các nguồn khớp nhau

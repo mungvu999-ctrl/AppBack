@@ -1,8 +1,7 @@
 """Từ khoá đi kèm một cốt trên mặt cắt/mặt đứng → vai của cốt đó (NHA-01, thiết kế §2.D mục 3).
 
 Vai giúp phân biệt cốt sàn với cốt diềm, đỉnh mái, parapet khi dựng `RoofSpec`. "ROOF", "PLATE", "PARAPET" trần
-là tên cấu kiện chứ không phải cốt, nên phải có "T.O."/"T/O"/"TOP OF" đứng trước. Chưa nối vào luồng nào; nơi dùng
-đầu tiên là NHA-05b.
+là tên cấu kiện chứ không phải cốt, nên phải có "T.O."/"T/O"/"TOP OF" đứng trước.
 """
 
 import re

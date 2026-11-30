@@ -21,6 +21,7 @@ from apps.api.floors.schemas import (
     FloorIdField,
     FloorName,
 )
+from packages.domain.drawing_set.slope import MAX_PITCH_DEG
 
 FILES_MAX: Final = 20
 """Trần số tệp một bộ (K-32a quyết định 1)."""
@@ -108,7 +109,7 @@ SEEN_MAX: Final = 500
 """Trần số cảnh báo "đã xem" trong một bản duyệt (60 hình, mỗi hình vài cảnh báo)."""
 ROOF_MM_MAX: Final = 5_000
 """Trần độ đua và chiều cao parapet người duyệt nhập (mm)."""
-PITCH_DEG_MAX: Final = 85.0
+PITCH_DEG_MAX: Final = MAX_PITCH_DEG
 """Độ dốc mái phải dưới 85° (từ đó là tường, luật M-17)."""
 
 PRINTABLE: Final = r"^[^\x00-\x1f\x7f]+$"

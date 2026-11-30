@@ -5,7 +5,6 @@ BE ghi đủ khoá hình học để node nạp vào Pascal rồi đọc ngượ
 Pascal không bám đỉnh tường), `pitch` luôn > 0 kể cả mái bằng, không ghi `fascia` / `metadata.autoGutter`.
 
 Quy ước toạ độ: mặt bằng `(x, y)` mm ↔ Pascal `(x, z)` m; mặt bằng quay +θ = yaw -θ (`floorAlignment.ts:85,103`).
-Chưa nối vào luồng nào; nơi dùng đầu tiên là NHA-07a.
 """
 
 import math

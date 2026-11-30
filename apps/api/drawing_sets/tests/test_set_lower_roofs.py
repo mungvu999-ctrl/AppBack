@@ -12,7 +12,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
+from shapely.errors import GEOSException
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import jobs, lower_roofs
@@ -416,6 +418,60 @@ async def test_roof_lower_floors_counts_a_broken_floor_as_failed(
     assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
 
 
+async def test_roof_lower_floors_marks_an_unknown_error_finishes_then_raises(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """NO-720: lỗi lạ (`TypeError`) khi dựng mái tầng thấp của một tầng → mục đánh dấu hỏng, tầng của bộ sau vẫn được
+    ráp, rồi lỗi nổi lên ở cuối lượt (R-16); lượt sau không thử lại tầng hỏng."""
+    broken = await _lower_house(db_sessionmaker, fake_clock)
+    good = await _lower_house(db_sessionmaker, fake_clock)
+    real = lower_roofs.lower_roof
+
+    def flaky(below: Any, above: Any, stack: Any, refs: tuple[str, str], **kwargs: Any) -> Any:
+        """Dựng thật, trừ tầng dưới của bộ `broken` ném lỗi lạ."""
+        if refs[0] == broken.floors[0].view_id:
+            raise TypeError("hỏng")
+        return real(below, above, stack, refs, **kwargs)
+
+    monkeypatch.setattr(lower_roofs, "lower_roof", flaky)
+    with pytest.raises(TypeError, match="hỏng"):
+        await roof_lower_floors(db_sessionmaker, fake_clock)
+    assert "drawing_set_lower_roof_failed" in caplog.text
+    marker = await _entry(db_sessionmaker, broken)
+    assert (marker["code"], marker["error"]) == ("FAILED", "TypeError")
+    assert (await _entry(db_sessionmaker, good))["code"] == "BUILT"
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+
+
+@pytest.mark.parametrize(
+    ("error", "code"), [(PoolTimeoutError("QueuePool limit reached"), "DEFERRED"), (GEOSException("hỏng"), "FAILED")]
+)
+async def test_roof_lower_floors_defers_database_outages_and_marks_geometry_errors(
+    db_sessionmaker: Maker,
+    fake_clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    code: str,
+) -> None:
+    """NO-720: hết pool kết nối (lỗi hạ tầng DB) → `DEFERRED`, không lưu gì, chu kỳ sau thử lại; lỗi shapely của
+    một tầng → `FAILED` kèm mục đánh dấu hỏng, như lỗi dữ liệu khác."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+
+    async def failing(*_: object) -> str:
+        """Lượt ráp giả ném `error`."""
+        raise error
+
+    monkeypatch.setattr(lower_roofs, "_settle", failing)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({code: 1})
+    stored = await _lower_roofs(db_sessionmaker, house)
+    if code == "DEFERRED":
+        assert stored == {}
+        assert "drawing_set_lower_roof_deferred" in caplog.text
+    else:
+        assert stored[house.floors[0].view_id]["error"] == "GEOSException"
+
+
 def test_roof_lower_floors_smoke(
     db_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -514,6 +570,24 @@ async def test_cleanup_keeps_reviewed_roofs_and_the_user_removed_flag(
     assert await _lower_roofs(db_sessionmaker, approved) == {}
     sticky = await _entry(db_sessionmaker, removed)
     assert (sticky["code"], sticky["userRemoved"]) == ("USER_REMOVED", True)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+
+
+async def test_cleanup_removes_an_untouched_lower_roof_beside_a_hand_drawn_roof(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """NO-664: tầng có mái người vẽ cạnh mái AI tầng thấp chưa sửa; cặp mất → mái AI bị gỡ, mái người nằm nguyên,
+    mục bị xoá (không còn mái AI chưa duyệt nào làm `roofUnreviewed` treo)."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    await roof_lower_floors(db_sessionmaker, fake_clock)
+    lower = house.floors[0]
+    (roof,) = (await _document(db_sessionmaker, lower)).layer.roofs
+    drawn = _hand_drawn(lower.row.level_id)
+    await _human_write(db_sessionmaker, house, lower, fake_clock, roofs=(roof, drawn))
+    await _patch(db_sessionmaker, house, stacking={})
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"OUT_OF_SCOPE": 1})
+    assert (await _document(db_sessionmaker, lower)).layer.roofs == (drawn,)
+    assert await _lower_roofs(db_sessionmaker, house) == {}
     assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
 
 

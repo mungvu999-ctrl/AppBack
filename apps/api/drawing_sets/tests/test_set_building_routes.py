@@ -61,16 +61,24 @@ async def _store(storage: LocalDiskStorage, stage: Stage, seeded: ReviewSet, ind
     await storage.put(key, body, content_type="application/json", max_bytes=len(body))
 
 
-async def _house(db: AsyncSession, storage: LocalDiskStorage, **overrides: Any) -> tuple[Stage, ReviewSet]:
-    """Bộ ba trang: hai mặt bằng (±0.000, +3.300) và một mặt bằng mái ghi `i=30%`, loại hình đã chốt chắc."""
+async def _house(
+    db: AsyncSession, storage: LocalDiskStorage, *, section: list[TextPx] | None = None, **overrides: Any
+) -> tuple[Stage, ReviewSet]:
+    """Bộ ba trang: hai mặt bằng (±0.000, +3.300) và một mặt bằng mái ghi `i=30%`, loại hình đã chốt chắc.
+
+    `section`: chữ của trang thứ tư, một mặt cắt (vắng = bộ ba trang như cũ).
+    """
+    pages = 3 if section is None else 4
     stage = await make_stage(db)
-    seeded = await seed_review_set(db, storage, stage, views=3, pages=3, **overrides)
-    for view, kind in zip(seeded.views, ("plan", "plan", "roof"), strict=True):
+    seeded = await seed_review_set(db, storage, stage, views=pages, pages=pages, **overrides)
+    for view, kind in zip(seeded.views, ("plan", "plan", "roof", "section")[:pages], strict=True):
         view.kind, view.kind_confidence = kind, 0.9
     await db.commit()
     await _store(storage, stage, seeded, 0, _drawing("MẶT BẰNG TẦNG 1", "±0.000"))
     await _store(storage, stage, seeded, 1, _drawing("MẶT BẰNG TẦNG 2", "+3.300"))
     await _store(storage, stage, seeded, 2, _drawing("MẶT BẰNG MÁI", "i=30%"))
+    if section is not None:
+        await _store(storage, stage, seeded, 3, section)
     return stage, seeded
 
 

@@ -136,6 +136,7 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   định chủ ý rồi ghim bằng test. Chủ: NHA-07b. P3. Mở.
 - NO-607 — Bộ đã xác nhận: `stored_decisions` đọc nghiêm, nên mô hình `Decisions` đổi về sau thì `GET …/building` của
   bộ đã xác nhận trả 500 (finding 13; `building_read.py:155-162`). Chủ: NHA-06a/06b. P3. Mở.
+  **Đã sửa** ở NHA-20: bộ `confirmed` đọc hỏng → `None` + log `set_decisions_unreadable`; bộ chưa xác nhận vẫn ném.
 - NO-608 — Thiếu test mức route cho 422 `building.conflicts` và chuỗi chọn nguồn → xác nhận; bậc 100–300 mm ở góc
   trong cho thêm một mặt mái thừa (finding 14); trùng định nghĩa `RoofForm`, 85°, `_GUESSED_SOURCES`, docstring cũ,
   `caplog` trỏ sai tên logger (finding 15). Chủ: vòng dọn sau. P3. Mở.

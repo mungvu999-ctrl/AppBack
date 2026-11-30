@@ -3,15 +3,13 @@
 Đề xuất tính ngay lúc đọc bằng `propose_building`, không lưu DB. Đầu vào là thứ **người duyệt đã chốt** ở N59: loại
 hình và khung của từng dòng `drawing_set_views` chưa bị loại, cộng chữ OCR của trang (`PageReadingDoc` worker `ml`
 ghi lúc phân tích). Hình `plan` là tầng; hình `roof` và `section` chỉ thành nguồn khi loại đã chắc (máy xếp từ
-`NOT_PLAN_SURE`, hoặc người duyệt tự đặt — N59 ghi độ tin 1).
+`NOT_PLAN_SURE`, hoặc người duyệt tự đặt — N59 ghi độ tin 1). Số tầng người duyệt đặt ở N59 (cũng độ tin 1) thắng số
+máy đọc từ chữ (NHA-20). Thứ tự hình (`ord`, theo trang/khung) không phải thứ tự tầng: `order_known=False`.
 
 Hai câu SQL (bộ, hình) rồi trả kết nối (`rollback`, K36). Kết quả đọc của các trang lấy song song qua cổng kho; phần
 dựng hình + giải chạy trong nhóm luồng riêng `_BUILDERS` (R-23). Cả phần đọc + giải trong `DEADLINE_S`, quá hạn → 503
 `DEPENDENCY_UNAVAILABLE`, không trả nửa kết quả (mẫu N52, `service.py`). Trang thiếu hay hỏng kết quả đọc chỉ có
 nghĩa "hình không có chữ".
-
-shortcut: số tầng người duyệt sửa ở N59 (`storey_no`) chưa vào đề xuất, và thứ tự hình không được coi là thứ tự tầng
-(`order_known=False`, như lúc máy phân tích); nối khi NHA-06b lưu quyết định của người duyệt.
 """
 
 import asyncio
@@ -29,6 +27,7 @@ from apps.api.drawing_sets.analysis import page_readings
 from apps.api.drawing_sets.assembly import FROZEN_VERSION, frozen_proposal
 from apps.api.drawing_sets.service import DEADLINE_S, RETRY_AFTER_S
 from apps.api.drawing_sets.set_read import FULL_PAGE, load_set
+from apps.api.drawing_sets.set_review import USER_CONFIDENCE
 from apps.api.drawing_sets.stacking import stale_uppers
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
@@ -70,13 +69,15 @@ type _Page = tuple[str, int]
 
 @dataclass(frozen=True)
 class _ViewSource:
-    """Một hình chưa bị loại của bộ: mã, trang, khung theo tỉ lệ trang, loại và độ tin của loại."""
+    """Một hình chưa bị loại của bộ: mã, trang, khung theo tỉ lệ trang, loại và độ tin của loại, số tầng người duyệt
+    đặt ở N59 (`None`: họ chưa đặt, số do máy đọc)."""
 
     view_id: str
     page: _Page
     crop: Mapping[str, float]
     kind: str
     kind_confidence: float
+    reviewed_storey: int | None = None
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,10 @@ class BuildingInputs:
 
 
 async def _load_views(db: AsyncSession, set_id: str) -> list[_ViewSource]:
-    """Hình chưa bị loại của bộ theo `ord`, chép ra dữ liệu thường (dòng ORM hết hạn sau `rollback`)."""
+    """Hình chưa bị loại của bộ theo `ord`, chép ra dữ liệu thường (dòng ORM hết hạn sau `rollback`).
+
+    Số tầng là của người duyệt khi độ tin bằng `USER_CONFIDENCE` (N59 ghi); máy không bao giờ cho độ tin tầng 1.
+    """
     rows = (
         await db.execute(
             select(DrawingSetViewRow)
@@ -97,7 +101,14 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[_ViewSource]:
         )
     ).scalars()
     return [
-        _ViewSource(row.id, (row.file_id, row.page_index), row.crop or FULL_PAGE, row.kind, row.kind_confidence)
+        _ViewSource(
+            row.id,
+            (row.file_id, row.page_index),
+            row.crop or FULL_PAGE,
+            row.kind,
+            row.kind_confidence,
+            row.storey_no if row.storey_confidence == USER_CONFIDENCE else None,
+        )
         for row in rows
     ]
 
@@ -152,17 +163,27 @@ def _propose(inputs: BuildingInputs, readings: Mapping[_Page, PageReading]) -> B
             if is_ladder_section(source.kind, source.kind_confidence, *drawn[source.view_id])
         ],
         roofs=[HouseView(source.view_id, *drawn[source.view_id], 0) for source in sure if source.kind == "roof"],
+        storey_nos={source.view_id: source.reviewed_storey for source in plans if source.reviewed_storey is not None},
     )
 
 
 def stored_decisions(drawing_set: DrawingSetRow) -> Decisions | None:
     """Quyết định của người duyệt lưu trong `building.decisions`; `None` khi chưa ai gửi.
 
-    JSONB không còn đúng hình dạng thì ném `ValidationError` (500): thà hỏng ồn ào còn hơn xác nhận bằng quyết định
-    đọc thiếu.
+    JSONB không còn đúng hình dạng: bộ chưa xác nhận → ném `ValidationError` (500), thà hỏng ồn ào còn hơn N60 xác
+    nhận bằng quyết định đọc thiếu. Bộ `confirmed` → `None` kèm một dòng log (NHA-20, NO-607): N60 không chạy lại,
+    quyết định chỉ còn là lịch sử, nên mô hình `Decisions` đổi về sau không được làm route đọc trả 500 mãi.
     """
     raw = (drawing_set.building or {}).get("decisions")
-    return None if raw is None else Decisions.model_validate(raw)
+    if raw is None:
+        return None
+    try:
+        return Decisions.model_validate(raw)
+    except ValidationError as exc:
+        if drawing_set.status != "confirmed":
+            raise
+        _log.warning("set_decisions_unreadable", extra={"set_id": drawing_set.id, "error": type(exc).__name__})
+        return None
 
 
 def _frozen(drawing_set: DrawingSetRow) -> BuildingProposal | None:

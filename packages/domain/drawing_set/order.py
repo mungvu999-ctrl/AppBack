@@ -117,7 +117,7 @@ def _implausible_titles(kept: dict[str, _Anchor], floor_count: int) -> set[str]:
     return out
 
 
-def _label(choice: StoreyChoice, number: int) -> StoreyLabel:
+def number_label(choice: StoreyChoice, number: int) -> StoreyLabel:
     """Nhãn theo số tầng; tum/áp mái/sân thượng giữ nhãn của chữ."""
     if choice.label is not None and choice.label in _ROOFISH:
         return choice.label
@@ -195,7 +195,7 @@ def _by_order(
         conflict = OrderConflict("title", text)
     sources = tuple(sorted({*choice.sources, "order"}))
     return replace(
-        choice, label=_label(choice, number), number=number, confidence=confidence, sources=sources
+        choice, label=number_label(choice, number), number=number, confidence=confidence, sources=sources
     ), conflict
 
 

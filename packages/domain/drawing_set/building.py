@@ -472,6 +472,7 @@ def propose_building(
     *,
     roofs: Sequence[HouseView] = (),
     order_known: bool = False,
+    storey_nos: Mapping[str, int] | None = None,
     picks: Mapping[str, Source] | None = None,
     levels: Mapping[str, tuple[int | None, int | None]] | None = None,
     roof_edits: Mapping[str, Mapping[str, float | str]] | None = None,
@@ -479,8 +480,9 @@ def propose_building(
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
-    `order_known` như `solve_house`. Các hình trong `roofs` và mọi mặt cắt là nguồn chữ của mái; hình máy tự xếp là
-    mái trong `views` thì không (NHA-06a). Bộ imperial đọc cốt trên chữ đã lọc của `level_texts` (NHA-17).
+    `order_known`, `storey_nos` (số tầng người duyệt đặt) như `solve_house`. Các hình trong `roofs` và mọi mặt cắt là
+    nguồn chữ của mái; hình máy tự xếp là mái trong `views` thì không (NHA-06a). Bộ imperial đọc cốt trên chữ đã lọc
+    của `level_texts` (NHA-17).
 
     Quyết định của người duyệt (NHA-06b; gói sẵn ở `decisions.decide`): `picks` = khoá mâu thuẫn
     (`elevationMm:<hình>`, `pitchDeg:<hình>`) → nguồn đã chọn; `levels` = hình → (cốt, chiều cao) họ nhập, `None` là
@@ -499,7 +501,7 @@ def propose_building(
     pages = level_texts(original, unit_system)
     views = [replace(view, texts=texts) for view, texts in zip(views, pages[: len(views)], strict=True)]
     sections = [replace(section, texts=texts) for section, texts in zip(sections, pages[len(views) :], strict=True)]
-    floors = solve_house(views, order_known=order_known, sections=sections).floors
+    floors = solve_house(views, order_known=order_known, sections=sections, storey_nos=storey_nos).floors
     sides = [side_levels(section.texts, section.size) for section in sections]
     rungs_mm = sorted({round(level * 1000) for side in sides for level in side})
     texts = {view.floor_id: view.texts for view in views}

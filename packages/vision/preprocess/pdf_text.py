@@ -16,9 +16,9 @@ Mọi lời gọi PDFium nằm trong `PDF_LOCK`, dùng chung `_open_document`/`_
 """
 
 import ctypes
-import itertools
 import logging
 import re
+import string
 import unicodedata
 from collections.abc import Iterator
 from typing import Final
@@ -64,6 +64,20 @@ _VNI_MARKS: Final = {"a": "àáâãèéêùúõ", "e": "àáâãèéêùúõ", "
 Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn ở nguyên âm đầu, không có `oâ uù uõ`. Bỏ có chủ
 ý `o` + `à á ã` (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i`/`y` (`giùm`, `già`, `giây`, `yên`): VNI ghi
 `ồ ố ỗ` bằng đúng các cặp đó nên chữ VNI chỉ gồm chúng còn lọt (NO-741)."""
+_LEGIT_AFTER: Final = {
+    "®": string.ascii_letters,
+    "§": string.ascii_letters,
+    "ñ": "aeiouAEIOU",
+    "Ñ": "aeiouAEIOU",
+    "ç": "aeioAEIO",
+    "Ç": "aeioAEIO",
+}
+"""Chữ đứng trước mà sau nó byte rác này **không thể** là chữ mã cũ (NO-742), nên dính chữ cái cũng không bỏ trang.
+
+`® §` = `đ Đ` TCVN3, luôn đầu âm tiết (`STAR®`). `ñ Ñ` = `đ Đ` VNI (đầu âm tiết) và `ủ ẹ` TCVN3 (sau phụ âm: `cña`)
+→ chỉ hợp lệ sau nguyên âm (`Baño`, `DISEÑO`). `ç Ç` không có trong VNI, là `ỗ ầ` TCVN3 sau phụ âm hay `u` (`TÇng`,
+`quÇn`, `chuçi`) → hợp lệ sau `a e i o` (`Façade`). `ä ö ü` không có mặt: sau phụ âm chúng là `ọ ử ỹ` TCVN3, `ư` VNI
+(`häc`, `cöa`, `möa`), trùng đúng chỗ của tiếng Đức (`Häfele` về OCR, NO-744)."""
 
 
 def _is_junk(char: str) -> bool:
@@ -84,7 +98,9 @@ def _is_junk(char: str) -> bool:
 def _chars(textpage: ctypes.c_void_p, count: int) -> Iterator[tuple[int, str, Box]]:
     """`(đối tượng chữ, ký tự, hộp lỏng)` của từng ký tự thật nhìn thấy trong `count` ký tự đầu; giữ `PDF_LOCK`.
 
-    Ký tự PDFium tự chèn (khoảng trắng, xuống dòng giữa hai đối tượng) không có đối tượng chữ nên bị bỏ; chữ chế độ
+    Ký tự PDFium tự chèn giữa hai đối tượng (khoảng trắng, xuống dòng) không có đối tượng chữ nên bị bỏ — hai đối
+    tượng đã là hai dòng; khoảng trắng tự chèn ở khoảng kerning **trong** một `TJ` mang đối tượng đó nên được giữ, từ
+    không dính nhau (`Ca âm`, finding 2 review NHA-21). Chữ chế độ
     vẽ `3 Tr` (ẩn — lớp OCR mà máy quét đặt dưới ảnh) cũng bỏ: nó không có trên PNG. Hộp lỏng lấy theo cao phông,
     gần hộp dòng của OCR hơn hộp nét chữ. Lỗi ánh xạ Unicode → U+FFFD (tính là rác).
     """
@@ -139,17 +155,27 @@ def _has_legacy_text(runs: list[Run]) -> bool:
     return any(not "".join(text).isascii() and _legacy_font(obj) for obj, text, _ in runs)
 
 
+def _glued_junk(prev: str, char: str, nxt: str) -> bool:
+    """`char` là byte rác dính liền chữ cái ở vị trí mà chữ mã 8-bit cũ có thể đặt nó (NO-641, NO-742).
+
+    Byte dấu VNI/TCVN3 nằm trong từ, theo sau là phụ âm cuối hay hết từ, không bao giờ ngay trước chữ số: rác trước
+    chữ số là ký hiệu (`2xØ12`). Byte trong `_LEGIT_AFTER` đứng sau chữ bảng mã cũ không cho phép là chữ thật.
+    """
+    if not _is_junk(char) or nxt.isdigit() or prev in _LEGIT_AFTER.get(char, ""):
+        return False
+    return prev.isalpha() or nxt.isalpha()
+
+
 def _bad_line(text: list[str]) -> bool:
     """Dòng có dấu hiệu chữ mã 8-bit cũ, dù cả trang dưới `_JUNK_RATIO`: một nhãn sai đủ làm sai chuỗi đề xuất.
 
-    Hai luật, không ngưỡng số: ký tự rác dính liền chữ cái (`PHOØNG`, `nhµ` — byte dấu VNI/TCVN3 nằm trong từ, còn
-    ký hiệu bản vẽ đứng riêng hay cạnh chữ số: `© CTY`, `2Ø12`; NO-641), và cặp `_VNI_MARKS` (`Taàng`; NO-691).
+    Hai luật, không ngưỡng số: `_glued_junk` (`PHOØNG`, `nhµ`, `Ñaát`; ký hiệu đứng riêng `© CTY` không tính) và cặp
+    `_VNI_MARKS` (`Taàng`; NO-691). Hai đầu dòng đệm khoảng trắng để ký tự đầu/cuối có láng giềng.
     """
+    padded = [" ", *text, " "]
     return any(
-        char.lower() in _VNI_MARKS.get(prev.lower(), "")
-        or (_is_junk(prev) and char.isalpha())
-        or (_is_junk(char) and prev.isalpha())
-        for prev, char in itertools.pairwise(text)
+        char.lower() in _VNI_MARKS.get(prev.lower(), "") or _glued_junk(prev, char, nxt)
+        for prev, char, nxt in zip(padded, padded[1:], padded[2:], strict=False)
     )
 
 

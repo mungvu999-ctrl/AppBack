@@ -165,12 +165,64 @@ def test_pdf_page_texts_one_legacy_word_among_many_clean_is_none(label: bytes) -
     assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
 
 
-@pytest.mark.parametrize(("label", "text"), [(b"\\33012", "Ø12"), (b"2\\33012a200", "2Ø12a200")])
+@pytest.mark.parametrize(
+    ("label", "text"), [(b"\\33012", "Ø12"), (b"2\\33012a200", "2Ø12a200"), (b"2x\\33012", "2xØ12")]
+)
 def test_pdf_page_texts_diameter_beside_digits_is_kept(label: bytes, text: str) -> None:
-    """Ký hiệu đường kính `Ø` cạnh chữ số (không dính chữ cái) vẫn chỉ tính vào ngưỡng trang: thưa thì trang giữ."""
+    """Ký hiệu đường kính `Ø` đứng trước chữ số vẫn chỉ tính vào ngưỡng trang, kể cả khi dính chữ cái phía trước
+    (`2xØ12`, NO-742): byte dấu VNI/TCVN3 không bao giờ đứng ngay trước chữ số. Thưa thì trang giữ."""
     texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
     assert texts is not None
     assert texts[-1].text == text
+
+
+@pytest.mark.parametrize(
+    ("label", "text"),
+    [
+        (b"ENERGY STAR\\256", "ENERGY STAR®"),
+        (b"Brand\\256", "Brand®"),
+        (b"Ba\\361o", "Baño"),
+        (b"ALBA\\321ILERIA", "ALBAÑILERIA"),
+        (b"DISE\\321O", "DISEÑO"),
+        (b"Fa\\347ade", "Façade"),
+    ],
+)
+def test_pdf_page_texts_western_letters_in_words_are_kept(label: bytes, text: str) -> None:
+    """NO-742: chữ Latin thật ngoài tiếng Việt ở vị trí bảng mã cũ không bao giờ đặt byte đó — `®` sau chữ cái
+    (`đ` TCVN3 luôn đầu âm tiết), `ñ Ñ` sau nguyên âm (`đ` VNI đầu âm tiết, `ủ ẹ` TCVN3 sau phụ âm), `ç` sau
+    `a e i o` (`ỗ ầ` TCVN3 sau phụ âm hay `u`) — không làm bỏ trang; chúng vẫn tính vào ngưỡng 1 % như trước PR 145."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        b"\\321a\\341t",
+        b"\\251CTY",
+        b"\\256\\336a",
+        b"c\\361a",
+        b"T\\307ng",
+        b"qu\\307n",
+        b"H\\344fele",
+        b"\\265F",
+    ],
+)
+def test_pdf_page_texts_legacy_positions_still_none(label: bytes) -> None:
+    """Byte ở vị trí chỉ chữ mã cũ (hay chữ ngoài phạm vi trùng nó) tạo ra vẫn bỏ trang: rác đầu từ trước chữ cái
+    (`Ñaát` = Đất VNI, `©CTY`, `®Þa` = địa TCVN3, `µF` — `µ` là `à` TCVN3), `ñ` sau phụ âm (`cña` = của TCVN3), `Ç`
+    sau phụ âm hay `u` (`TÇng` = Tầng, `quÇn` = quần), `ä` sau phụ âm (`Häfele`: đúng chỗ `ọ` TCVN3 của `häc` = học,
+    tiếng Đức ngoài phạm vi nên về OCR, NO-744)."""
+    assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+def test_pdf_page_texts_kerning_gap_splits_words_for_bigrams() -> None:
+    """Finding 2 của review NHA-21: hai từ trong một `TJ` cách bằng kerning (`Cửa âm` → `Ca` … `âm`) không dính
+    thành `Caâm` cho luật bigram, vì khoảng trắng PDFium tự chèn trong một đối tượng chữ vẫn mang đối tượng đó."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td [(Ca) -2000 (\\342m)] TJ ET\n")
+    assert texts is not None
+    assert texts[-1].text == "Ca âm"
 
 
 @pytest.mark.parametrize(

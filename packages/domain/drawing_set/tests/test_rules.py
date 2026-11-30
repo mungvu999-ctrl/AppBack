@@ -188,6 +188,14 @@ def test_m02_eave_on_or_below_the_floor_is_an_error(eave_mm: int) -> None:
     assert m02_eave("V2", eave_mm, 6600, floor_mm=3300) == hit
 
 
+@pytest.mark.parametrize(("eave_mm", "level"), [(3300, "error"), (-500, "error"), (3301, None), (9000, None)])
+def test_m02_without_a_wall_top_still_catches_an_eave_below_the_floor(eave_mm: int, level: str | None) -> None:
+    """NO-701: tầng có cốt mà chưa có chiều cao thì không biết đỉnh tường, nhưng diềm không cao hơn sàn vẫn là lỗi
+    (số liệu: cốt diềm rồi cốt sàn); diềm cao hơn sàn thì chưa đủ dữ kiện để cảnh báo lệch."""
+    hit = RuleHit(code="M-02", level="error", floor_refs=("V2",), values=(eave_mm, 3300))
+    assert m02_eave("V2", eave_mm, None, floor_mm=3300) == (hit if level else None)
+
+
 @pytest.mark.parametrize("degs", [(), (30.0,), (30.0, 33.0), (31.5, 30.0, 28.5)])
 def test_m03_passes_within_three_degrees(degs: tuple[float, ...]) -> None:
     """Một nguồn, hoặc các nguồn cách nhau không quá 3°."""

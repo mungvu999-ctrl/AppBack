@@ -89,3 +89,4 @@ Phần đính chính, NO-752 và dòng lượt 5 viết sau lượt 5 (chỉ tà
   `VERIFY_BRANCH=integration`, `tools/verify/steps.py` `step_openapi`), nên lệch dây chỉ lộ ở CI. Nguyên nhân gốc: so
   sánh gắn với nhánh tích hợp từ NO-105. Cần: cổng nhanh cũng `--compare` khi đầu vào bước 8 đổi (hay in "chỉ xuất,
   chưa so" thay vì "đạt"). Chủ: `tools/verify/*` (B0-01, người điều phối). P2. Mở.
+  **Đóng 30/11/2026** (NHA-35): `step_openapi` luôn `--compare docs/contracts/openapi.json`, mọi giá trị `VERIFY_BRANCH`.

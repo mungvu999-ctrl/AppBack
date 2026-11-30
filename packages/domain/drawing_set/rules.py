@@ -145,11 +145,14 @@ def t07_assumed(ref: str, field: str, source: str | None) -> RuleHit | None:
     return _hit("T-07", (ref,), (field, source))
 
 
-def m02_eave(ref: str, eave_mm: int, wall_top_mm: int, *, floor_mm: int) -> RuleHit | None:
+def m02_eave(ref: str, eave_mm: int, wall_top_mm: int | None, *, floor_mm: int) -> RuleHit | None:
     """M-02: cốt diềm mái = đỉnh tường của tầng nó che (± 100 mm). Vi phạm kèm cốt diềm rồi đỉnh tường.
 
     Lệch là cảnh báo; diềm không cao hơn cốt sàn `floor_mm` của tầng đó là lỗi, vì mái sẽ nằm dưới sàn (NO-604).
+    Tầng chưa có chiều cao (`wall_top_mm` rỗng) chỉ còn kiểm lỗi dưới sàn, số liệu là cốt diềm rồi cốt sàn (NO-701).
     """
+    if wall_top_mm is None:
+        return _hit("M-02", (ref,), (eave_mm, floor_mm), "error") if eave_mm <= floor_mm else None
     tolerance = RULES["M-02"].tolerance or 0
     if abs(eave_mm - wall_top_mm) <= tolerance:
         return None

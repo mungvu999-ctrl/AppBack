@@ -7,14 +7,18 @@ from packages.domain.drawing_set.building import (
     CONFLICT_CAP,
     BuildingProposal,
     Conflict,
+    LevelSpec,
     Measured,
+    RoofSpec,
     Source,
+    _roof_asks,
     _section_storeys,
     effective,
     level_conflict,
     propose_building,
 )
 from packages.domain.drawing_set.proposal import SectionView
+from packages.domain.drawing_set.roof_reading import RoofReading
 from packages.domain.drawing_set.tests.test_proposal import _SECTION, _section, _stack, _view
 
 _SECTIONS = [_SECTION, _SECTION]  # hai mặt cắt cùng thang 0 / 3,3 / 6,6 / 9,9 m: ba tầng và mái
@@ -563,3 +567,21 @@ def test_only_views_passed_as_roofs_are_roof_text_sources() -> None:
     proposal = propose_building([*_stack(*_TWO), _view("r0", _ROOF_PLAN, "30°", position=2)], order_known=True)
     (roof,) = proposal.roofs
     assert (_measured(roof.form), hits(proposal, "M-18")) == (("flat", "default", 0.3, ()), [])
+
+
+@pytest.mark.parametrize(("eave_mm", "found"), [(3000, [("error", (3000, 3300))]), (6600, [])])
+def test_m02_checks_the_floor_when_the_storey_has_no_height(eave_mm: int, found: list[object]) -> None:
+    """NO-701: tầng có cốt mà chưa có chiều cao (chưa có đỉnh tường) vẫn bắt cốt diềm nhập thấp hơn sàn."""
+    side = Measured(value=0, confidence=1.0, source="reviewer")
+    spec = RoofSpec(
+        level_ref="f1",
+        form=Measured(value="gable", confidence=1.0, source="reviewer"),
+        pitch_deg=Measured(value=30.0, confidence=1.0, source="reviewer"),
+        quarter_turns=side,
+        eave_elevation_mm=Measured(value=eave_mm, confidence=1.0, source="reviewer"),
+        overhang_mm=side,
+    )
+    level = LevelSpec(level_ref="f1", elevation_mm=_SIDE, height_mm=None)
+    reading = RoofReading(pitches=(), material=None, drains=False, roof_view_ids=())
+    hits = [hit for hit in _roof_asks(spec, reading, level) if hit is not None and hit.code == "M-02"]
+    assert [(hit.level, hit.values) for hit in hits] == found

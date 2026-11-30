@@ -185,7 +185,7 @@ Bước (`BE-00.md:464-474`, `tools/verify/steps.py:301-324`):
 | 5b | `pytest -m perf` → `case_gate` |
 | 6 | migration: lint → upgrade → seed → downgrade → upgrade → khớp model |
 | 7 | hợp đồng FE–BE H1/H3/H4/H5 (`tools.contract.check`) |
-| 8 | OpenAPI (nhánh `main` so với `docs/contracts/openapi.json`) |
+| 8 | OpenAPI (mọi nhánh, cả cổng nhanh, so với `docs/contracts/openapi.json` — NO-752) |
 
 - Nhánh `main` → `VERIFY_BRANCH=integration`, còn lại `worker` (`run.sh:33-46`). File đổi tính so với `git merge-base HEAD main` trên máy chủ (`run.sh:48-53`).
 - Log mỗi lượt: `.cache/src-out/verify/<giờ>-<sha>.log` (+ `.junit.xml` của bước 5), giữ 20 lượt (`run.sh:55-60,104-122`).

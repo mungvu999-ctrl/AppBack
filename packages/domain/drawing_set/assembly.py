@@ -38,7 +38,8 @@ type AssemblyCode = Literal[
 `ROOF_STALE`: mái máy dựng đã được sửa/duyệt mà tường đổi sau đó (M-16). `USER_REMOVED`: người đã xoá mái máy dựng.
 `FAILED`: mục đánh dấu hỏng — lượt ráp ném lỗi, tầng chỉ tới lượt lại khi khoá đổi (NO-599 cho mái chính).
 Chỉ mái tầng thấp (NHA-12): `SHIFT_UNTRUSTED` — cặp tầng mang X-06; `NO_LOWER_ROOF` — tầng trên phủ hết tầng dưới;
-`MAIN_ROOF_PRESENT` — tầng đã có mái khác của máy; `OUT_OF_SCOPE` — mục cũ được dọn."""
+`MAIN_ROOF_PRESENT` — tầng đã có mái khác của máy. `OUT_OF_SCOPE`: mục cũ được dọn — mái tầng thấp không còn cặp, hay
+mái chính của bộ cũ khi một bộ mới hơn nhắm tầng đó mà không mang mái (NO-602)."""
 type Refusal = Literal[
     "NO_WALLS", "ROOF_SHAPE_COMPLEX", "SHIFT_UNTRUSTED", "NO_LOWER_ROOF", "MAIN_ROOF_PRESENT", "OUT_OF_SCOPE"
 ]
@@ -145,6 +146,11 @@ def eave_above_floor_mm(spec: RoofSpec, level: LevelSpec | None, floor_height_mm
     return floor_height_mm if derived else above
 
 
+def _touched(roof: Roof) -> bool:
+    """Mái mà người đã đụng tới: do người vẽ, đã duyệt hoặc đã sửa — máy không bao giờ ghi đè hay gỡ nó (M-11)."""
+    return roof.source != "ai" or roof.reviewed or roof.edited
+
+
 def settle(roofs: Sequence[Roof], own_id: str, built: Roof | Refusal, previous: FloorAssembly | None) -> Settled:
     """Danh sách mái của tầng sau lượt ráp này, theo luật M-11 (không ghi đè) và M-16 (mái lệch tường).
 
@@ -152,9 +158,11 @@ def settle(roofs: Sequence[Roof], own_id: str, built: Roof | Refusal, previous: 
     tại, hoặc lý do không dựng được. `previous`: kết quả lượt ráp trước của tầng. Theo thứ tự:
 
     1. Mái máy dựng từng có mà nay vắng → người đã xoá: không bao giờ tạo lại (cờ dính, kể cả khi tường đổi sau đó).
-    2. Tầng có bất kỳ mái nào do người vẽ, đã duyệt hoặc đã sửa → không ghi gì. Mái của máy còn đó mà dấu vân lệch
+    2. Dọn (`OUT_OF_SCOPE`) mà mái máy dựng của tầng chưa ai chạm → gỡ nó, kể cả khi tầng có mái khác của người
+       (NO-664): gỡ mái AI chưa sửa không đụng việc của ai.
+    3. Tầng có bất kỳ mái nào do người vẽ, đã duyệt hoặc đã sửa → không ghi gì. Mái của máy còn đó mà dấu vân lệch
        mái vừa dựng thì `ROOF_STALE`; còn khớp thì `BUILT`; máy chưa từng có mái ở tầng này thì `ROOF_KEPT`.
-    3. Còn lại: thay mái máy dựng chưa sửa bằng mái mới; không dựng được thì gỡ nó (mái cũ không còn khớp tường).
+    4. Còn lại: thay mái máy dựng chưa sửa bằng mái mới; không dựng được thì gỡ nó (mái cũ không còn khớp tường).
     """
     current = tuple(roofs)
     present = any(roof.id == own_id for roof in current)
@@ -162,7 +170,9 @@ def settle(roofs: Sequence[Roof], own_id: str, built: Roof | Refusal, previous: 
     if previous is not None and (previous.user_removed or (own_id in previous.roof_ids and not present)):
         return Settled(current, "USER_REMOVED", last, (), True)
     mark = fingerprint(built.nodes) if isinstance(built, Roof) else None
-    if any(roof.source != "ai" or roof.reviewed or roof.edited for roof in current):
+    if built == "OUT_OF_SCOPE" and not any(roof.id == own_id and _touched(roof) for roof in current):
+        return Settled(tuple(roof for roof in current if roof.id != own_id), built, None, (), False)
+    if any(_touched(roof) for roof in current):
         if not present:
             return Settled(current, "ROOF_KEPT", None, (), False)
         return Settled(current, "BUILT" if mark is not None and mark == last else "ROOF_STALE", last, (own_id,), False)

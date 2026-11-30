@@ -123,7 +123,8 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   lát riêng (lưu cờ theo tầng, xoá cờ khi khôi phục phiên bản). P3. Mở.
 - NO-602 — Phần còn lại của finding 2: bộ mới hơn mà người duyệt chọn "không dựng mái", hoặc tầng không còn là tầng
   trên cùng ở bộ đó, không gỡ mái AI chưa sửa của bộ cũ trên tầng ấy (mái vẫn được dựng lại theo tường). Chủ: lát
-  riêng. P3. Mở.
+  riêng. P3. **Đã sửa** ở NHA-29 (bộ mới hơn có bản đóng băng mà không mái cho tầng → bộ cũ ráp tầng đó với lý do
+  `OUT_OF_SCOPE`: gỡ mái AI chưa sửa, giữ mái người đụng tới; `changes/NHA-29.md`).
 - NO-603 — Quyết định mái (không phải `skip`) cho hình không được đề xuất mái bị bỏ qua im lặng: không chặn, số người
   duyệt nhập mất (finding 8; `building.py:406`, `decisions.py:117-120`). Chủ: NHA-06b. P3. **Đã sửa** ở NHA-17.
 - NO-604 — Cốt diềm người duyệt nhập (finding 9): tầng không có cốt thì bị thay im lặng bằng chiều cao tầng; thấp hơn
@@ -139,7 +140,9 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   **Đã sửa** ở NHA-20: bộ `confirmed` đọc hỏng → `None` + log `set_decisions_unreadable`; bộ chưa xác nhận vẫn ném.
 - NO-608 — Thiếu test mức route cho 422 `building.conflicts` và chuỗi chọn nguồn → xác nhận; bậc 100–300 mm ở góc
   trong cho thêm một mặt mái thừa (finding 14); trùng định nghĩa `RoofForm`, 85°, `_GUESSED_SOURCES`, docstring cũ,
-  `caplog` trỏ sai tên logger (finding 15). Chủ: vòng dọn sau. P3. Mở.
+  `caplog` trỏ sai tên logger (finding 15). Chủ: vòng dọn sau. P3. **Đã sửa** ở NHA-29 (test route 422
+  `building.conflicts` → chọn nguồn → xác nhận; `RoofForm`, 85°, tập nguồn đoán mỗi thứ một nơi; docstring cũ;
+  `caplog` đúng logger). Phần mặt mái thừa ở bậc góc trong chuyển sang NO-760 (`changes/NHA-29.md`).
 - NO-610 — Trần 500 đỉnh của `roof_rects` đứng sau `roof_outline`: bước dựng đường bao (`make_valid`, `union_all`, hai
   lượt `buffer` của shapely) vẫn chạy trên đường bao phòng không có trần số điểm, trong lúc tác vụ ráp giữ khoá
   (merge-review PR 121 lượt 2; `packages/vision/roofs/rects.py:34-54`). Phần này là mã C của shapely nên nhẹ hơn phép

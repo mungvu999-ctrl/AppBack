@@ -62,4 +62,5 @@ Phạm vi kiểm: fast + CI — CI của PR.
 - NO-720 — `lower_roofs.roof_lower_floors` chỉ bắt `_ERRORS` (`AppError`, `ValueError`, `DocumentCorruptError`): lỗi
   lạ (`TypeError`, `GEOSException`, hết `lock_timeout`) của một tầng dừng cả lượt ở cùng tầng mỗi chu kỳ — cùng gốc
   NO-599, chưa sửa vì ngoài phạm vi lát. Sửa: theo `assembly._attempt` (mục hỏng sẵn có `_mark_failed`). Chủ: NHA-12
-  (`apps/api/drawing_sets/lower_roofs.py`). P3. Mở.
+  (`apps/api/drawing_sets/lower_roofs.py`). P3. **Đã sửa** ở NHA-29 (`lower_roofs._attempt`: lỗi dữ liệu kể cả
+  `GEOSException` → mục hỏng, lỗi hạ tầng DB → `DEFERRED`, lỗi lạ → mục hỏng rồi ném lại ở cuối lô; `changes/NHA-29.md`).

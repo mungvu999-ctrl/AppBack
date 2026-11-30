@@ -296,15 +296,20 @@ async def assemble_drawing_sets() -> None:
     tầng/cặp được xét.
 
     Chồng tầng chạy sau mái: lỗi của nó không chặn mái của chu kỳ này, và mái ghi xong trước nên `revision` nó lưu đã
-    tính cả lượt ghi mái. Mái tầng thấp chạy sau cùng vì đọc kết quả chồng tầng vừa lưu.
+    tính cả lượt ghi mái. Mái tầng thấp chạy sau cùng vì đọc kết quả chồng tầng vừa lưu. Lỗi của một bước không bỏ
+    đói bước sau (`finally`, review PR 147 finding 1): bước sau vẫn chạy, rồi lỗi nổi lên (R-16).
     """
     sessionmaker = worker_sessionmaker()
-    done = await assemble_sets(sessionmaker, SystemClock())
-    if done:
-        _log.info("drawing_sets_assembled", extra={"floors": dict(done)})
-    stacked = await stack_sets(sessionmaker)
-    if stacked:
-        _log.info("drawing_sets_stacked", extra={"pairs": dict(stacked)})
-    lowered = await roof_lower_floors(sessionmaker, SystemClock())
-    if lowered:
-        _log.info("drawing_sets_lower_roofs", extra={"floors": dict(lowered)})
+    try:
+        done = await assemble_sets(sessionmaker, SystemClock())
+        if done:
+            _log.info("drawing_sets_assembled", extra={"floors": dict(done)})
+    finally:
+        try:
+            stacked = await stack_sets(sessionmaker)
+            if stacked:
+                _log.info("drawing_sets_stacked", extra={"pairs": dict(stacked)})
+        finally:
+            lowered = await roof_lower_floors(sessionmaker, SystemClock())
+            if lowered:
+                _log.info("drawing_sets_lower_roofs", extra={"floors": dict(lowered)})

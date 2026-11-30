@@ -176,7 +176,7 @@ def _has_roof_lines(view: DrawingSetViewRow | None) -> bool:
 
 
 def _stale_roof_lines(view: DrawingSetViewRow | None, edit: ViewEditIn) -> bool:
-    """NO-750: hình đã có `roofLines` mà tệp, trang hay khung (lệch quá `ROOF_CROP_TOLERANCE`) đổi → nét ứng với vùng cũ.
+    """NO-750: hình đã có `roofLines` mà tệp, trang hay khung (lệch quá `ROOF_CROP_TOLERANCE`) đổi → nét theo vùng cũ.
 
     `excluded` không tính: nét mái chỉ phụ thuộc vùng ảnh, bỏ ra rồi dùng lại hình không đổi vùng. Khung đã lưu thiếu
     khoá hay không phải số → coi là đổi (đọc lại an toàn hơn giữ nét sai).

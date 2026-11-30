@@ -374,9 +374,10 @@ def _wall_top(level: LevelSpec | None) -> Measured | None:
 def _roof_asks(spec: RoofSpec, reading: RoofReading, level: LevelSpec | None) -> list[RuleHit | None]:
     """Luật của riêng một mái, kiểm trên giá trị đang hiệu lực (kể cả số người duyệt nhập): M-07, M-09, M-17, M-02.
 
-    M-02 cần đỉnh tường (`_wall_top`), tức tầng `level` có cả cốt lẫn chiều cao.
+    M-02 cần cốt tầng `level`; thiếu chiều cao (không có `_wall_top`) thì chỉ kiểm diềm dưới sàn (NO-701).
     """
     top = _wall_top(level)
+    top_mm = None if top is None else int(top.value)
     floor = None if level is None or level.elevation_mm is None else int(level.elevation_mm.value)
     view, form, pitch = spec.level_ref, str(spec.form.value), float(spec.pitch_deg.value)
     eave = None if spec.eave_elevation_mm is None else int(spec.eave_elevation_mm.value)
@@ -386,7 +387,7 @@ def _roof_asks(spec: RoofSpec, reading: RoofReading, level: LevelSpec | None) ->
         m07_flat_drain(view, form, drains=reading.drains),
         None if form == "flat" else m09_min_pitch(view, pitch, material),
         m17_consistent(view, form, pitch, eave, ridge),
-        None if eave is None or top is None or floor is None else m02_eave(view, eave, int(top.value), floor_mm=floor),
+        None if eave is None or floor is None else m02_eave(view, eave, top_mm, floor_mm=floor),
     ]
 
 

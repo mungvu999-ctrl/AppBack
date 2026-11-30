@@ -92,6 +92,7 @@ Test viết trước mã: reviewer chạy 4 tệp test trên mã cũ — 17 hỏ
   riêng cho mã M-20 (nay ra câu chung "mã M-20"; `values` là tên trường `RoofSpec` bị bỏ). Chủ: AppFront. P2. Mở.
 - NO-701 — M-02 (kể cả mức lỗi "diềm dưới sàn") chỉ kiểm khi tầng có cả cốt lẫn chiều cao (`_wall_top`); tầng có cốt
   mà chưa có chiều cao thì cốt diềm nhập thấp hơn sàn vẫn qua. Nguyên nhân: M-02 so với đỉnh tường. Chủ: NHA-06b. P3. Mở.
+  **Đóng 30/11/2026** (NHA-35): `m02_eave` nhận đỉnh tường rỗng và vẫn báo lỗi khi diềm không cao hơn cốt sàn; `_roof_asks` không còn đòi chiều cao.
 - NO-702 — Hệ đơn vị quyết ở hai nơi trên hai tập chữ khác nhau: `set_analysis.solve_set` trên mọi hình của mọi trang
   (cả mặt bằng tổng thể, ghi chú), `propose_building` trên mặt bằng + mặt cắt; bộ sát ngưỡng có thể bị lọc `1,500` ở
   màn loại hình mà không ở khối ngôi nhà (hay ngược lại). Chưa thấy trên dữ liệu (50/50 bộ cùng `metric`). Nguyên nhân:

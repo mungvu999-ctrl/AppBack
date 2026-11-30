@@ -12,13 +12,11 @@ from typing import Any, Final, Literal
 from apps.api.core.wire import WireModel
 from apps.api.drawing_sets.schemas import FloorProposalOut, house_proposal_out
 from packages.domain.drawing_set import HouseProposal
-from packages.domain.drawing_set.building import BuildingProposal
+from packages.domain.drawing_set.building import BuildingProposal, Source
 from packages.domain.drawing_set.decisions import Decisions, hit_key
 from packages.domain.drawing_set.stacking import FloorStack
 
-type BuildingSource = Literal[
-    "reviewer", "plan+section", "roofPlan", "section", "elevation", "plan", "convention", "default"
-]
+type BuildingSource = Source
 type RuleLevel = Literal["error", "warning", "hint"]
 type ConflictField = Literal["elevationMm", "pitchDeg"]
 

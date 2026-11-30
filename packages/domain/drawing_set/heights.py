@@ -65,8 +65,11 @@ _CONF_MISSING: Final = 0.65  # chiều cao bắc qua một số tầng không c�
 _CONF_RUNG_HEIGHT: Final = 0.55  # chiều cao còn mặc định được thay bằng bậc thang phía trên
 _CONF_DEFAULT: Final = 0.4
 
-LevelSource = Literal["plan+section", "section", "plan", "convention", "default"]
-HeightSource = Literal["plan+section", "section", "plan", "convention", "default"]
+LevelSource = Literal["plan+section", "roofPlan", "section", "elevation", "plan", "convention", "default"]
+"""Nguồn của một cốt hay chiều cao — định nghĩa duy nhất (NO-593, thiết kế §2.D mục 5), theo thứ tự ưu tiên.
+
+`building.Source` thêm `reviewer`; enum dây (`apps/api/drawing_sets/schemas.LevelSource`) thêm `dims` giữ chỗ. Mô-đun
+này chỉ gán `plan+section`, `section`, `plan`, `convention`; `roofPlan`, `elevation` là nguồn của `building`."""
 _RANK: Final[Mapping[str, int]] = {"plan+section": 3, "section": 2, "plan": 1, "convention": 0}
 Ladder = Mapping[float, int]  # bậc thang cốt (m) → số mặt cắt có bậc đó
 
@@ -114,7 +117,7 @@ class StoreyHeight:
     from_number: int
     to_number: int | None
     height_m: float
-    source: HeightSource
+    source: LevelSource
     confidence: float
     flags: tuple[str, ...] = ()
 

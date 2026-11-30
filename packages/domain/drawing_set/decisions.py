@@ -7,7 +7,7 @@ nhận (N59); ở đây chỉ giữ kiểu dữ liệu để JSONB hỏng bị t
 """
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
 from pydantic import Field
@@ -71,8 +71,11 @@ def decide(
     sections: Sequence[SectionView] = (),
     *,
     roofs: Sequence[HouseView] = (),
+    existing: Mapping[str, int] | None = None,
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà tính kèm quyết định của người duyệt (`None` = chưa có quyết định nào: đề xuất của máy).
+
+    `existing`: hình → cốt đang lưu của tầng có sẵn mà hình được gán (`propose_building`).
 
     Quyết định trỏ tới hình không còn trong `views` bị bỏ qua ở đây; `blockers` báo nó để N60 từ chối.
     """
@@ -89,6 +92,7 @@ def decide(
         levels={level.level_ref: (level.elevation_mm, level.height_mm) for level in chosen.levels},
         roof_edits=edits,
         skip_roofs={roof.level_ref for roof in chosen.roofs if roof.skip},
+        existing=existing,
     )
 
 

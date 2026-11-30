@@ -84,3 +84,5 @@ phần đường ghi). Người dùng duyệt GATE 1 ngày 2026-11-25, kèm cho 
   **Đóng 30/11/2026** (NHA-22): `ReplaceViewsSchema` của FE có `building` (`src/api/schemas/drawingSet.ts:224`, AppFront PR 114 `8486d9dd`).
 - NO-593 — Chưa có `LEVEL_SOURCE_CONFLICT` với tầng có sẵn, mã câu hỏi mới, và `LevelSource` một định nghĩa. Chủ:
   NHA-06c. P2. Mở.
+  **Đóng 30/11/2026** (NHA-32): tầng có sẵn lệch cốt bản vẽ quá 250 mm → cảnh báo T-05 `existingFloor` (chặn N60 tới
+  khi "Đã xem"), `LevelSource` một định nghĩa ở `heights.py`; phần tầng mới chưa so với tầng có sẵn khác chuyển NO-780.

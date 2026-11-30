@@ -20,6 +20,7 @@ from typing import Final, Literal, Self, cast
 from pydantic import Field, model_validator
 
 from packages.domain.drawing_set.feet_inch import parse_feet_inch
+from packages.domain.drawing_set.heights import LevelSource
 from packages.domain.drawing_set.levels import levels_from_texts, main_floor_level
 from packages.domain.drawing_set.proposal import FloorProposal, HouseView, SectionView, solve_house
 from packages.domain.drawing_set.roof_reading import RoofReading, read_roof
@@ -41,6 +42,7 @@ from packages.domain.drawing_set.rules import (
     t01_stack,
     t02_storey_count,
     t03_height,
+    t05_existing_floor,
     t05_sources,
     t06_units,
     t07_assumed,
@@ -49,7 +51,7 @@ from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.titles import OcrText
 from packages.domain.spatial.model import DomainModel
 
-type Source = Literal["reviewer", "plan+section", "roofPlan", "section", "elevation", "plan", "convention", "default"]
+Source = Literal["reviewer", LevelSource]  # số người duyệt nhập, hoặc một nguồn cốt của máy (`heights.LevelSource`)
 
 # Thứ tự ưu tiên nguồn (thiết kế §2.E), nguồn đứng trước thắng. `roofPlan` chỉ có ở các trường của mái.
 LEVEL_PRIORITY: Final[tuple[Source, ...]] = (
@@ -476,6 +478,7 @@ def propose_building(
     levels: Mapping[str, tuple[int | None, int | None]] | None = None,
     roof_edits: Mapping[str, Mapping[str, float | str]] | None = None,
     skip_roofs: Collection[str] = (),
+    existing: Mapping[str, int] | None = None,
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
@@ -488,8 +491,10 @@ def propose_building(
     `floors` luôn là giá trị máy đề xuất. Giá trị đang hiệu lực (số nhập > nguồn đã chọn > máy) nằm ở `levels` và
     `roofs` của kết quả, và mọi luật kiểm trên giá trị đó: nhập cốt khác thì chiều cao tầng dưới không còn khớp,
     phải thấy ngay ở T-01. Số đã nhập thì trường đó hết mâu thuẫn và hết câu hỏi "giá trị giả định".
-    Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn), T-06, T-07 và M-02, M-03, M-05, M-06, M-07,
-    M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
+    `existing` = hình → cốt đang lưu của tầng có sẵn mà hình được gán (NHA-32): cốt đang hiệu lực lệch quá dung sai
+    thì T-05 kèm dấu `existingFloor`; máy không đổi cốt tầng đó.
+    Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn; cốt lệch tầng có sẵn), T-06, T-07 và M-02, M-03,
+    M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
     Raises:
         ValueError: hai hình trùng `floor_id` (từ `solve_house`).
@@ -533,6 +538,9 @@ def propose_building(
         current[ref] = LevelSpec(level_ref=ref, elevation_mm=level, height_mm=height)
         if floor.storey_no is not None and level is not None and height is not None:
             storeys.setdefault(floor.storey_no, (ref, int(level.value), int(height.value)))
+        stored = (existing or {}).get(ref)
+        if stored is not None and level is not None and (moved := t05_existing_floor(ref, int(level.value), stored)):
+            hits.append(moved)
 
     for number in sorted(storeys):
         ref, _, height_mm = storeys[number]

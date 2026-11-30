@@ -235,10 +235,9 @@ async def test_reading_past_the_deadline_is_a_retryable_503(
 
 def test_wire_enums_cover_what_the_domain_can_produce() -> None:
     """Mọi nguồn và mức luật của miền nằm trong enum dây — miền thêm giá trị mới thì test này đỏ."""
-    assert set(get_args(building.Source.__value__)) == set(get_args(BuildingSource.__value__))
+    assert set(get_args(building.Source)) == set(get_args(BuildingSource.__value__))
     assert set(get_args(rules.RuleLevel.__value__)) == set(get_args(RuleLevel.__value__))
-    levels = set(get_args(heights.LevelSource)) | set(get_args(heights.HeightSource))
-    assert levels <= set(get_args(building.Source.__value__))  # nguồn của tầng đi thẳng vào `Measured.source`
+    assert set(get_args(heights.LevelSource)) <= set(get_args(building.Source))  # vào thẳng `Measured.source`
     fields = building.Conflict.model_fields["field"].annotation
     assert set(get_args(fields)) == set(get_args(ConflictField.__value__))
 

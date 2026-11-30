@@ -79,6 +79,23 @@ def test_implausible_height_warns() -> None:
     assert [(hit.floor_refs, hit.values) for hit in proposal.violations if hit.code == "T-03"] == [(("f0",), (6000,))]
 
 
+def test_existing_floor_off_the_drawing_level_warns() -> None:
+    """Hình tầng 2 (+3.300) gán vào tầng có sẵn đang ở cốt 3000: T-05 kèm hai cốt và dấu `existingFloor` (NO-593).
+
+    Hình tầng 1 gán vào tầng có sẵn cùng cốt thì im; không gán tầng có sẵn nào thì như trước."""
+    views = _stack("±0.000", "+3.300")
+    proposal = propose_building(views, order_known=True, existing={"f0": 100, "f1": 3000})
+    assert hits(proposal, "T-05") == [(("f1",), (3300, 3000, "existingFloor"))]
+    assert hits(propose_building(views, order_known=True), "T-05") == []
+
+
+def test_typed_level_matching_the_existing_floor_clears_the_warning() -> None:
+    """Người duyệt nhập cốt bằng cốt tầng có sẵn: so trên giá trị đang hiệu lực nên cảnh báo hết."""
+    views = _stack("±0.000", "+3.300")
+    proposal = propose_building(views, order_known=True, existing={"f1": 3000}, levels={"f1": (3000, None)})
+    assert hits(proposal, "T-05") == []
+
+
 # 3. Mâu thuẫn giữa các nguồn
 
 

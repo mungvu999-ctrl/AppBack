@@ -33,7 +33,7 @@ tầng khác, hoặc cốt riêng lệch cốt đại diện cùng tầng), `LEV
 án, chữ trên bản vẽ nói khác thì giữ thứ tự và hỏi, lý do ở `FloorProposal.order_conflict`; xem `order.py`).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
@@ -47,7 +47,7 @@ from packages.domain.drawing_set.heights import (
     to_db_ranges,
 )
 from packages.domain.drawing_set.levels import levels_from_texts, main_floor_level
-from packages.domain.drawing_set.order import OrderConflict, Slot, follow_order
+from packages.domain.drawing_set.order import OrderConflict, Slot, follow_order, number_label
 from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.storeys import PlanView, StoreyChoice, StoreyLabel, solve_storeys
 from packages.domain.drawing_set.titles import Kind, KindGuess, OcrText, kind_from_picked, parse_title, pick_title
@@ -175,6 +175,20 @@ def _cap_title_conflicts(reads: Sequence[_Read], choices: dict[str, StoreyChoice
         if read.title_conflict and read.plan is not None:
             choice = choices[read.plan.view_id]
             out[read.plan.view_id] = replace(choice, confidence=min(choice.confidence, _CONFLICT_CAP))
+    return out
+
+
+def _pin_reviewed(choices: dict[str, StoreyChoice], storey_nos: Mapping[str, int]) -> dict[str, StoreyChoice]:
+    """Số tầng người duyệt đặt (NHA-20) thay số máy đọc: độ tin 1, hết bất đồng; nhãn theo số (`order.number_label`).
+
+    Làm sau `follow_order` và `_cap_title_conflicts` (người duyệt thắng cả thứ tự dự án lẫn chữ), trước khi tính
+    cốt/chiều cao để đại diện tầng và chuỗi chiều cao theo số mới. Mã không có trong bài toán tầng bị bỏ qua.
+    """
+    out = dict(choices)
+    for view_id, number in storey_nos.items():
+        if (choice := choices.get(view_id)) is not None:
+            label = number_label(choice, number)
+            out[view_id] = replace(choice, label=label, number=number, confidence=1.0, alternative=None, conflict=())
     return out
 
 
@@ -392,11 +406,17 @@ def _slots(reads: Sequence[_Read], choices: dict[str, StoreyChoice]) -> list[Slo
 
 
 def _propose(
-    views: Sequence[HouseView], *, cues: bool, follow: bool, sections: Sequence[SectionView] = ()
+    views: Sequence[HouseView],
+    *,
+    cues: bool,
+    follow: bool,
+    sections: Sequence[SectionView] = (),
+    storey_nos: Mapping[str, int] | None = None,
 ) -> HouseProposal:
     """Thân của `solve_house`. `cues`: dùng dấu hiệu thứ tự của `solve_storeys` (bộ bản vẽ nghiên cứu, nhiều hình
     một tầng); `follow`: số tầng đi theo thứ tự dự án (`order.follow_order`, mỗi hình một sàn); `sections`: các
-    mặt cắt của dự án, mặt cắt không đọc được cốt đáng tin (`side_levels` rỗng) bị bỏ qua."""
+    mặt cắt của dự án, mặt cắt không đọc được cốt đáng tin (`side_levels` rỗng) bị bỏ qua; `storey_nos`: số tầng
+    người duyệt đặt (`_pin_reviewed`)."""
     if len({v.floor_id for v in views}) != len(views):
         raise ValueError("floor_id trùng nhau")
     reads = [_read(v) for v in views]
@@ -405,14 +425,18 @@ def _propose(
     order: dict[str, OrderConflict] = {}
     if follow:
         choices, order = follow_order(_slots(reads, choices))
-    choices = _cap_title_conflicts(reads, choices)
+    choices = _pin_reviewed(_cap_title_conflicts(reads, choices), storey_nos or {})
     sides = [found for s in sections if (found := side_levels(s.texts, s.size))]
     values = _values_by_view(plans, choices, sides)
     return HouseProposal(tuple(_floor(r, choices, values, order) for r in reads))
 
 
 def solve_house(
-    views: Sequence[HouseView], *, order_known: bool = False, sections: Sequence[SectionView] = ()
+    views: Sequence[HouseView],
+    *,
+    order_known: bool = False,
+    sections: Sequence[SectionView] = (),
+    storey_nos: Mapping[str, int] | None = None,
 ) -> HouseProposal:
     """Đề xuất tầng, cốt và chiều cao cho cả nhà từ chữ OCR của từng hình (gọi một lần cho cả dự án).
 
@@ -425,7 +449,9 @@ def solve_house(
     `sections`: bản vẽ mặt cắt của dự án (không thuộc tầng nào). Cốt đọc trên chúng là nguồn thứ hai: cốt và
     chiều cao có cả mặt bằng lẫn mặt cắt cùng ý mới đạt >= 0,9 (`heights.solve_heights`). Không có thì như cũ.
 
+    `storey_nos`: mã hình → số tầng người duyệt đặt (N59, NHA-20); thắng cả chữ lẫn thứ tự dự án, độ tin 1.
+
     Raises:
         ValueError: hai hình trùng `floor_id`.
     """
-    return _propose(views, cues=False, follow=order_known, sections=sections)
+    return _propose(views, cues=False, follow=order_known, sections=sections, storey_nos=storey_nos)

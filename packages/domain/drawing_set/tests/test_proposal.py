@@ -685,3 +685,53 @@ def test_mezzanine_plan_does_not_shift_the_chain() -> None:
     confidence = with_mezz["a"].height_confidence
     assert confidence is not None
     assert confidence >= 0.9
+
+
+# ---------------------------------------------------------------- số tầng người duyệt đặt (NHA-20, NO-584)
+def test_reviewed_storey_replaces_the_number_read_from_text() -> None:
+    """Hình "TẦNG 2" người duyệt đặt là tầng 3: số, nhãn, độ tin 1, hết câu hỏi tầng; cốt theo đại diện của số mới.
+
+    Hình không được đặt số giữ nguyên số đọc từ chữ.
+    """
+    views = _stack("±0.000", "+3.300")
+    machine = _by_id(solve_house(views))
+    got = _by_id(solve_house(views, storey_nos={"f1": 3}))
+    assert (got["f1"].storey_label, got["f1"].storey_no, got["f1"].storey_confidence) == ("floor", 3, 1.0)
+    assert not {"STOREY_UNSURE", "STOREY_CONFLICT"} & set(got["f1"].questions)
+    assert got["f1"].elevation_mm == 3300
+    assert (got["f0"].storey_label, got["f0"].storey_no) == (machine["f0"].storey_label, machine["f0"].storey_no)
+
+
+@pytest.mark.parametrize(
+    ("title", "number", "label"),
+    [
+        ("MẶT BẰNG TẦNG 2", 0, "basement"),
+        ("MẶT BẰNG TẦNG 2", -1, "basement"),
+        ("MẶT BẰNG TẦNG 2", 1, "ground"),
+        ("MẶT BẰNG LỬNG", 2, "floor"),
+        ("MẶT BẰNG TUM", 4, "tum"),
+    ],
+)
+def test_reviewed_storey_label_follows_the_number(title: str, number: int, label: str) -> None:
+    """Nhãn theo số người duyệt đặt (≤ 0 hầm, 1 trệt, còn lại tầng); lửng thành tầng thường; tum giữ nhãn chữ."""
+    views = [_view("a", "MẶT BẰNG TẦNG 3", "+6.600"), _view("b", title, "+3.300", position=1)]
+    got = _by_id(solve_house(views, storey_nos={"b": number}))["b"]
+    assert (got.storey_label, got.storey_no, got.storey_confidence) == (label, number, 1.0)
+
+
+def test_reviewed_storey_only_applies_to_views_in_the_storey_problem() -> None:
+    """Mã không có trong bộ và hình không chữ (`NO_TEXT`, không vào bài toán tầng) bị bỏ qua, không lỗi."""
+    views = [*_stack("±0.000"), HouseView("x", [], _SIZE, 1)]
+    plain = solve_house(views)
+    assert solve_house(views, storey_nos={"nope": 2, "x": 2}) == plain
+
+
+def test_reviewed_storey_wins_over_project_order() -> None:
+    """`order_known=True`: số người duyệt đặt vẫn thắng số theo thứ tự dự án."""
+    views = _stack("±0.000", "+3.300", "+6.600")
+    got = _by_id(solve_house(views, order_known=True, storey_nos={"f2": 5}))
+    assert [(got[key].storey_no, got[key].storey_confidence == 1.0) for key in ("f0", "f1", "f2")] == [
+        (1, False),
+        (2, False),
+        (5, True),
+    ]

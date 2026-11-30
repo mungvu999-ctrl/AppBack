@@ -66,6 +66,7 @@ hợp đồng đọc bảng thao tác từ `docs/charter/BE-BIND.md` (tệp bả
   Cập nhật 30/11/2026 (NHA-22): phần còn lại chỉ là `rules.t04_one_plan_per_storey` chưa có nơi gọi; chuyển cho NHA-18. Mã NO-580/NO-581 cũng trùng với `changes/MAIN-RED.md` (nghĩa khác).
   **Đã sửa 30/11/2026** (NHA-18): phần còn lại sửa xong — xoá `t04_one_plan_per_storey` cùng test (R-10/R-11), vì N60 `_plan` đã trả 422 khi hai hình cùng một tầng đích (thiết kế §3 T-04 "sẵn có"; NHA-06b đã quyết không gọi thêm).
 - NO-584 — Đề xuất chưa dùng số tầng người duyệt đã sửa và chưa coi thứ tự hình là thứ tự tầng. Chủ: NHA-06b. P2. Mở.
+  **Đã sửa** ở NHA-20: `solve_house(storey_nos=…)` ghim số người duyệt đặt (độ tin 1); thứ tự hình có chủ ý không là thứ tự tầng.
 - NO-585 — Route mới chưa có schema zod và client phía AppFront; cổng đang giải bằng bản strict trong
   `tools/contract/strict/houseProposal.ts`. Khi FE có schema thì cân nhắc trỏ `schema-map.ts` sang đó. Chủ: NHA-06c.
   P2. Mở.
@@ -73,6 +74,7 @@ hợp đồng đọc bảng thao tác từ `docs/charter/BE-BIND.md` (tệp bả
 - NO-591 — Route đọc `building` không có hạn mức: mỗi lượt đọc lại kết quả của mọi trang từ kho rồi giải trong nhóm
   2 luồng; một thành viên gọi dồn làm người khác nhận 503 sau 12 s. Chủ: `apps/api/drawing_sets` (thêm `rate_limit`
   theo người dùng, hoặc đệm theo `revision`). P3. Mở.
+  **Đã sửa** ở NHA-20: `rate_limit` theo người (`drawing_set_building_rate_*`, mặc định 30 lượt / 60 s), case C11.
 
 ## Vòng sửa sau merge-review (PR 120, phán quyết REQUEST CHANGES ngày 2026-11-25)
 

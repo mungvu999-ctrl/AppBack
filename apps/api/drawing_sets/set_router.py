@@ -52,6 +52,16 @@ _create_limit: Final = rate_limit(
     on_error="open",
 )
 """Hạn mức N54 (C11): `store="cache"`, `on_error="open"` — Redis chết không chặn người tải (mẫu #5)."""
+_building_limit: Final = rate_limit(
+    "drawing_sets_building",
+    limit=lambda: get_drawing_set_settings().drawing_set_building_rate_limit,
+    window_s=lambda: get_drawing_set_settings().drawing_set_building_rate_window_s,
+    key=key_user,
+    store="cache",
+    on_error="open",
+)
+"""Hạn mức route đọc `building` (C11, NHA-20): mỗi lượt đọc mọi trang từ kho và giải trong nhóm 2 luồng dùng chung với
+N60, nên một người gọi dồn không được làm người khác nhận 503. Như N54: Redis chết thì mở."""
 
 Settings = Annotated[DrawingSetSettings, Depends(get_drawing_set_settings)]
 UploadAccess = Annotated[ProjectAccess, _upload_gate]
@@ -122,7 +132,7 @@ async def drawing_sets_list_sets(
     return await set_read.list_sets(db, project_id=project_id, cursor=cursor)
 
 
-@router.get(f"{_BASE}/{{set_id}}/building", dependencies=[_member_gate])
+@router.get(f"{_BASE}/{{set_id}}/building", dependencies=[_member_gate, Depends(_building_limit)])
 async def drawing_sets_read_building(
     project_id: str, set_id: str, db: DbSession, storage: Storage, settings: Settings
 ) -> SetBuildingOut:

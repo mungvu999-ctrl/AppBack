@@ -139,7 +139,7 @@ async def test_settings_replace_settings__C01_scene_style(
 async def test_settings_replace_settings__C01_detect_furniture(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
-    """QT-FURN-TOGGLE (mặc định bật, NHA-42): bật lưu, trả lại; PUT vắng khoá (hay `null`) giữ giá trị cũ; tắt lại được."""
+    """QT-FURN-TOGGLE (mặc định bật, NHA-42): bật lưu, trả lại; PUT vắng khoá/`null` giữ giá trị cũ; tắt lại được."""
     owner, project = await seed_engineer_project(db_session)
     on = await put_settings(api_client, project.id, owner, replace_body(0, detectFurniture=True))
     assert on.status_code == 200

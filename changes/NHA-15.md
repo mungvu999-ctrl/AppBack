@@ -81,7 +81,10 @@ giữa `98de23f0` và `a0a279ad` nên hình dạng dây đã soát không đổi
   phán quyết (ở `de1ad3ac`) chưa soát lại, chỉ CI kiểm; FE 123 (AppFront) gộp không có phiên `/merge-review` riêng, chỉ
   review BE 139 so hình dạng dây với schema FE. Nguyên nhân gốc: người điều phối gộp/nhờ gộp ngay khi CI xanh mà chưa chạy
   lại review cho đúng SHA cuối. Sửa: chạy `/merge-review` hậu kiểm trên `de1ad3ac..b4ca4674` và trên FE 123 (`a0a279ad`);
-  từ nay mọi PR (cả AppFront) có phán quyết trên đúng SHA gộp. Chủ: người điều phối. P2. Mở.
+  từ nay mọi PR (cả AppFront) có phán quyết trên đúng SHA gộp. Chủ: người điều phối. P2. **Đã sửa** 2026-11-30: hậu kiểm
+  APPROVE 5,00 cả hai (`docs/reviews/2026-11-30-posthoc-pr138-fix.md`, `…-posthoc-appfront-pr123.md` của bản sao chính,
+  ngoài git); cây của commit gộp `6ad653ae` = cây `b4ca4674`, của `a0a279ad` = cây `98de23f0`. Chỉ còn Nit: `VNI-` thu hẹp
+  từ `VNI[-_ ]` (tên `VNI Times`/`VNI_Times` lọt, rủi ro thấp — gộp vào NO-691); FE thiếu `.max(64)` cho `lines`.
 
 ## Vòng review 1 (2026-11-30)
 

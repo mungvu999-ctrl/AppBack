@@ -15,8 +15,11 @@ Mái ghi ra mang `source="ai"`, `reviewed=False`: `readiness` báo `roofUnreview
 Thông số mái lấy từ bản đóng băng, không tính lại đề xuất: mã mới triển khai sau lúc xác nhận không được cho mái khác
 cái người dùng đã nhận. Bộ xác nhận mà chưa từng có quyết định (không có bản đóng băng) thì không có mái.
 
+Tầng ráp hỏng được lưu một mục đánh dấu hỏng (`FAILED`) mang bộ ba lúc chọn (NO-599): chỉ thử lại khi bộ ba đổi, nên
+tầng hỏng mãi không chiếm chỗ của lô mỗi chu kỳ.
+
 shortcut: mỗi chu kỳ quét mọi bộ đã xác nhận bằng một truy vấn so bộ ba; khi số bộ lên hàng chục nghìn thì chuyển
-sang chỉ quét bộ có tầng vừa đổi. Tầng lỗi lặp lại (tài liệu hỏng) được thử lại mỗi chu kỳ và chiếm một chỗ của lô.
+sang chỉ quét bộ có tầng vừa đổi.
 """
 
 import logging
@@ -29,8 +32,10 @@ from decimal import Decimal
 from typing import Any, Final, cast
 
 from pydantic import JsonValue, ValidationError
+from shapely.errors import GEOSException
 from sqlalchemy import ColumnElement, Text, func, or_, select, true
 from sqlalchemy import cast as sql_cast
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import LateralFromClause
@@ -42,6 +47,7 @@ from apps.api.spatial_write.writer import LayerWrite, write_layer
 from packages.core.clock import Clock
 from packages.core.errors import SYSTEM_PIPELINE, AppError
 from packages.db.engine import session_scope
+from packages.db.errors import translate_db_error
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.drawings import PipelineRunRow, UploadRow
 from packages.db.models.floors import FloorRow
@@ -78,6 +84,8 @@ _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân th�
 _FORMS: Final = frozenset({"flat", "shed", "gable", "hip"})
 _SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
 _BAD_ENVELOPE: Final = frozenset({"OPEN_ENVELOPE", "WALL_FRAGMENTS"})  # M-15: phòng của lượt này không tin được
+# Lỗi của dữ liệu một tầng: mục đánh dấu hỏng rồi đi tiếp; lỗi lạ cũng để mục nhưng nổi lên (`_attempt`, R-16).
+_FLOOR_ERRORS: Final = (AppError, ValueError, DocumentCorruptError, GEOSException)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +95,16 @@ class Due:
     set_id: str
     view_id: str
     floor_pk: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Planned(Due):
+    """Một tầng trong lô của `_due`, kèm id tầng và bộ ba dấu vân lúc chọn — khoá của mục đánh dấu hỏng."""
+
+    level_id: str
+    run_id: str
+    revision: int
+    height_mm: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +190,7 @@ def latest_run() -> LateralFromClause:
     )
 
 
-async def _due(db: AsyncSession, batch: int) -> list[Due]:
+async def _due(db: AsyncSession, batch: int) -> list[_Planned]:
     """Các tầng tới lượt ráp, tối đa `batch` (xem bước 1 ở docstring module).
 
     Lượt chạy mới nhất tính theo **tầng** chứ không theo lượt tải của bộ: tầng được tải lại bản vẽ khác vẫn có mái
@@ -180,8 +198,17 @@ async def _due(db: AsyncSession, batch: int) -> list[Due]:
     không bao giờ vào lô. Tầng mà một bộ mới hơn cũng mang mái thì thuộc về bộ đó (`_newer_set_on_floor`).
     """
     run = latest_run()
+    revision = func.coalesce(FloorDocumentRow.revision, 0)
     stmt = (
-        select(DrawingSetRow.id, DrawingSetViewRow.id, FloorRow.pk)
+        select(
+            DrawingSetRow.id,
+            DrawingSetViewRow.id,
+            FloorRow.pk,
+            FloorRow.level_id,
+            run.c.id,
+            revision,
+            FloorRow.height_mm,
+        )
         .select_from(DrawingSetRow)
         .join(Project, Project.id == DrawingSetRow.project_id)
         .join(DrawingSetViewRow, DrawingSetViewRow.set_id == DrawingSetRow.id)
@@ -201,14 +228,14 @@ async def _due(db: AsyncSession, batch: int) -> list[Due]:
             ~_newer_set_on_floor(),
             or_(
                 _stored("runId").is_distinct_from(run.c.id),
-                _stored("revision").is_distinct_from(sql_cast(func.coalesce(FloorDocumentRow.revision, 0), Text)),
+                _stored("revision").is_distinct_from(sql_cast(revision, Text)),
                 _stored("heightMm").is_distinct_from(sql_cast(FloorRow.height_mm, Text)),
             ),
         )
         .order_by(DrawingSetRow.id, DrawingSetViewRow.ord)
         .limit(batch)
     )
-    return [Due(*row) for row in (await db.execute(stmt)).all()]
+    return [_Planned(*row) for row in (await db.execute(stmt)).all()]
 
 
 def envelope_refusal(summary: Mapping[str, object] | None) -> Refusal | None:
@@ -437,27 +464,83 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     return settled.code
 
 
+async def _mark_failed(sessionmaker: async_sessionmaker[AsyncSession], item: _Planned) -> None:
+    """Mục đánh dấu hỏng (`FAILED`) mang bộ ba lúc chọn, trong giao dịch mới (NO-599): `_due` bỏ tầng tới khi bộ ba đổi.
+
+    Giữ lịch sử của mục cũ khi đọc được (cờ "người đã xoá", id và dấu vân mái) nên lần ráp sau vẫn đúng M-11; mục cũ
+    hỏng dạng thì như chưa từng ráp — `settle` xử hai trường hợp như nhau. Bộ đã rời `confirmed` hay bị xoá: bỏ qua.
+    """
+    async with session_scope(sessionmaker) as db:
+        row = (
+            await db.execute(
+                select(DrawingSetRow)
+                .where(
+                    DrawingSetRow.id == item.set_id,
+                    DrawingSetRow.status == "confirmed",
+                    DrawingSetRow.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        building: Mapping[str, Any] = row.building or {}
+        stored: Mapping[str, Any] = building.get("assembly") or {}
+        try:
+            previous = FloorAssembly.model_validate(stored[item.view_id]) if item.view_id in stored else None
+        except ValidationError:
+            previous = None
+        marker = FloorAssembly(
+            level_id=item.level_id,
+            run_id=item.run_id,
+            revision=item.revision,
+            height_mm=item.height_mm,
+            code="FAILED",
+            fingerprint=None if previous is None else previous.fingerprint,
+            roof_ids=() if previous is None else previous.roof_ids,
+            user_removed=previous is not None and previous.user_removed,
+        )
+        assembly = {**stored, item.view_id: marker.model_dump(mode="json", by_alias=True)}
+        row.building = {**building, "assembly": assembly}
+
+
+async def _attempt(sessionmaker: async_sessionmaker[AsyncSession], item: _Planned, clock: Clock) -> str:
+    """Ráp một tầng trong giao dịch riêng; trả mã kết quả. Không tầng hỏng nào được thử lại mỗi chu kỳ (NO-599).
+
+    Lỗi của dữ liệu một tầng (`_FLOOR_ERRORS`: lỗi có mã của `write_layer`, tài liệu hỏng, kết quả lưu không đọc được,
+    shapely) → log kèm vết, mục đánh dấu hỏng, `FAILED`, lượt đi tiếp. Lỗi hạ tầng của DB (`translate_db_error`: hết
+    `lock_timeout` vì tầng đang bị khoá nơi khác, mất kết nối) → log, `DEFERRED`, không lưu gì: chu kỳ sau thử lại. Lỗi
+    lạ (`TypeError`, lỗi SQL của mã…) → mục đánh dấu hỏng rồi ném lại (R-16): lượt này dừng, lượt sau bỏ qua tầng đó.
+    """
+    extra = {"set_id": item.set_id, "floor_pk": item.floor_pk}
+    try:
+        async with session_scope(sessionmaker) as db:
+            return await _assemble_floor(db, item, clock)
+    except _FLOOR_ERRORS:
+        _log.exception("drawing_set_assemble_floor_failed", extra=extra)
+    except Exception as exc:
+        if isinstance(exc, DBAPIError) and translate_db_error(exc) is not None:
+            _log.warning("drawing_set_assemble_floor_deferred", extra=extra | {"error": type(exc).__name__})
+            return "DEFERRED"
+        _log.exception("drawing_set_assemble_floor_failed", extra=extra)
+        await _mark_failed(sessionmaker, item)
+        raise
+    await _mark_failed(sessionmaker, item)
+    return "FAILED"
+
+
 async def assemble_sets(
     sessionmaker: async_sessionmaker[AsyncSession], clock: Clock, *, batch: int = SWEEP_BATCH
 ) -> Counter[str]:
     """Lõi của `drawing_set.assemble` (tiêm được cho test): một lượt quét; trả số tầng theo mã kết quả.
 
-    Mỗi tầng một giao dịch riêng (R-20: khoá và `write_layer` theo từng tầng, không gom được). Một tầng hỏng — lỗi
-    có mã của `write_layer`, tài liệu tầng hỏng, kết quả lưu không đọc được — chỉ bị ghi log kèm vết rồi đếm `FAILED`;
-    các tầng khác vẫn ráp, và tầng đó được thử lại ở chu kỳ sau vì bộ ba của nó chưa được lưu. Lỗi hạ tầng (DB) không
-    bị bắt: lượt quét dừng, chu kỳ sau làm tiếp (R-16).
+    Mỗi tầng một giao dịch riêng (R-20: khoá và `write_layer` theo từng tầng, không gom được). Tầng hỏng không chặn
+    tầng khác (`_attempt`): đếm `FAILED` kèm mục đánh dấu hỏng, hay `DEFERRED` khi DB tạm không phục vụ được; lỗi lạ
+    nổi lên sau khi đã để lại mục đánh dấu hỏng.
     """
     async with sessionmaker() as db:
         due = await _due(db, batch)
     done: Counter[str] = Counter()
     for item in due:
-        try:
-            async with session_scope(sessionmaker) as db:
-                code = await _assemble_floor(db, item, clock)
-        except (AppError, ValueError, DocumentCorruptError):
-            _log.exception(
-                "drawing_set_assemble_floor_failed", extra={"set_id": item.set_id, "floor_pk": item.floor_pk}
-            )
-            code = "FAILED"
-        done[code] += 1
+        done[await _attempt(sessionmaker, item, clock)] += 1
     return done

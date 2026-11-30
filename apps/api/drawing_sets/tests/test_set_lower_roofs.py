@@ -354,6 +354,31 @@ async def test_settle_skips_work_that_went_away_under_the_lock(db_sessionmaker: 
         assert await _lower_roofs(db_sessionmaker, house) == {}
 
 
+@pytest.mark.parametrize("change", ["stack_back", "frozen_lost"])
+async def test_cleanup_rechecks_the_stacking_under_the_lock(
+    db_sessionmaker: Maker, fake_clock: FakeClock, change: str
+) -> None:
+    """NO-689: việc dọn chọn lúc tầng không còn là tầng dưới, mà dưới khoá `building.stacking` đã có lại cặp (bước chồng
+    tầng ghi xen), hay bộ mất bản đóng băng → `SKIPPED`: mái AI và mục `lowerRoofs` giữ nguyên."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+    lower = house.floors[0]
+    stored = await _lower_roofs(db_sessionmaker, house)
+    await _patch(db_sessionmaker, house, stacking={})
+    async with db_sessionmaker() as db:
+        (item,) = [item for item in await lower_roofs._plan(db, 10, 100, 100) if item.set_id == house.set_id]
+    assert item.upper is None
+    if change == "stack_back":
+        await _set_stack(db_sessionmaker, house)
+    else:
+        await _patch(db_sessionmaker, house, confirmed=None)
+    async with db_sessionmaker() as db:
+        assert await lower_roofs._settle(db, item, fake_clock) == "SKIPPED"
+        await db.commit()
+    assert len((await _document(db_sessionmaker, lower)).layer.roofs) == 1
+    assert await _lower_roofs(db_sessionmaker, house) == stored
+
+
 async def test_roof_lower_floors_respects_the_batch_and_the_caps(
     db_sessionmaker: Maker, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture
 ) -> None:

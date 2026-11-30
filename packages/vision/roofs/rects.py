@@ -26,6 +26,9 @@ _SIMPLIFY_MM: Final = 10.0
 _NEAR_RECT: Final = 0.96  # diện tích / khung bao; đúng ngưỡng công cụ mái của Pascal (`roof-footprint.ts:81`)
 _SNAP_MM: Final = 100.0  # hai đường lưới gần hơn mức này là một: toạ độ phòng lệch vài mm không đẻ thêm mặt mái
 _MAX_VERTICES: Final = 500  # `_main_axis_deg` bậc hai theo số đỉnh (4 nghìn đỉnh: 2,4 s); phòng thật có vài chục
+# Tổng số đỉnh mọi phòng của một tầng mà `_footprint` nhận (NO-610): tầng thật vài chục phòng x vài chục đỉnh. Kiểm
+# trước `make_valid`/`union_all`/`buffer` vì tác vụ ráp gọi trong lúc giữ khoá; quá trần thì từ chối `complex`.
+_MAX_ROOM_VERTICES: Final = 10 * _MAX_VERTICES
 _MAX_LINES: Final = 8  # mỗi trục; chữ U cần 4. Quá mức này là hình răng cưa, không ghép chữ nhật nổi
 _MAX_RECTS: Final = ROOF_NODES_MAX - 1
 _MAX_MISFIT: Final = 0.02  # phần phủ thiếu, và phần phủ thừa, so với diện tích đường bao
@@ -37,12 +40,12 @@ def roof_outline(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> tuple[XY, 
 
     Lấy từ phòng chứ không từ tường để tường rào và tường chắn sân thượng không lọt vào. Nơi gọi tự bỏ phòng không có
     mái (loggia, sân thượng, ban công). Từ chối khi không còn phòng nào có diện tích, khi các phòng rời thành nhiều
-    khối, hoặc khi đường bao có lỗ (sân trong, giếng trời). Phòng tự cắt được sửa bằng `make_valid`, giữ đủ các múi.
-    `grow_mm` âm là lỗi của nơi gọi.
+    khối, khi đường bao có lỗ (sân trong, giếng trời), hoặc khi các phòng quá `_MAX_ROOM_VERTICES` đỉnh (`complex`).
+    Phòng tự cắt được sửa bằng `make_valid`, giữ đủ các múi. `grow_mm` âm là lỗi của nơi gọi.
     """
     closed = _footprint(rooms_mm, grow_mm)
-    if closed is None:
-        return "no_rooms"
+    if isinstance(closed, str):
+        return closed
     if not isinstance(closed, shapely.Polygon):
         return "split"
     if closed.interiors:
@@ -50,17 +53,20 @@ def roof_outline(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> tuple[XY, 
     return tuple((float(x), float(y)) for x, y in closed.exterior.coords[:-1])
 
 
-def _footprint(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> BaseGeometry | None:
-    """Hợp các phòng nới ra `grow_mm`, khép khe giữa hai phòng, đơn giản hoá; `None` khi không phòng nào có diện tích.
+def _footprint(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> BaseGeometry | Literal["no_rooms", "complex"]:
+    """Hợp các phòng nới ra `grow_mm`, khép khe giữa hai phòng, đơn giản hoá; `no_rooms` khi không phòng nào có diện
+    tích, `complex` khi tổng số đỉnh quá `_MAX_ROOM_VERTICES` (kiểm trước mọi phép tính của shapely, NO-610).
 
     Có thể là nhiều khối hay có lỗ: nơi gọi tự quyết. `grow_mm` âm là lỗi của nơi gọi (`ValueError`).
     """
     if grow_mm < 0:
         raise ValueError(f"grow_mm phải không âm, nhận {grow_mm}")
+    if sum(len(outline) for outline in rooms_mm) > _MAX_ROOM_VERTICES:
+        return "complex"
     rooms = [shapely.make_valid(shapely.Polygon(outline)) for outline in rooms_mm if len(outline) >= 3]
     polygons = [room for room in rooms if room.area > 0]
     if not polygons:
-        return None
+        return "no_rooms"
     grown = shapely.union_all(polygons).buffer(grow_mm + _CLOSE_MM, join_style="mitre")
     return shapely.normalize(grown.buffer(-_CLOSE_MM, join_style="mitre")).simplify(_SIMPLIFY_MM)
 
@@ -77,12 +83,14 @@ def lower_outline(
 
     Quy ước dời của `packages.vision.stacking`: "dưới = trên + dịch". Mọi chỗ hẹp hơn `min_depth_mm` (ngưỡng M-14)
     bị bỏ bằng phép mở hình (buffer âm rồi dương, cắt lại trong phần hở), nên mép lệch vài cm giữa hai tầng không thành
-    mái. `None` = không còn phần hở nào. Từ chối: một trong hai tầng không có phòng (`no_rooms`), phần hở rời thành
-    nhiều khối (`split`, mỗi khối một mái — chưa làm), hay có lỗ (`hole`).
+    mái. `None` = không còn phần hở nào. Từ chối: một trong hai tầng không có phòng (`no_rooms`) hay quá trần đỉnh
+    (`complex`), phần hở rời thành nhiều khối (`split`, mỗi khối một mái — chưa làm), hay có lỗ (`hole`).
     """
     lower, upper = _footprint(lower_mm, lower_grow_mm), _footprint(upper_mm, upper_grow_mm)
-    if lower is None or upper is None:
-        return "no_rooms"
+    if isinstance(lower, str):
+        return lower
+    if isinstance(upper, str):
+        return upper
     uncovered = lower.difference(affinity.translate(upper, *shift_mm))
     half = min_depth_mm / 2
     opened = uncovered.buffer(-half, join_style="mitre").buffer(half, join_style="mitre").intersection(uncovered)
@@ -100,10 +108,11 @@ def lower_outline(
 def lower_excess_mm(lower_mm: Sequence[Sequence[XY]], upper_mm: Sequence[Sequence[XY]]) -> int | None:
     """Cạnh khung bao tầng dưới dài hơn cạnh cùng trục của tầng trên bao nhiêu mm (trục chênh nhất; âm = hẹp hơn).
 
-    Không cần độ dời, nên dùng được cho gợi ý M-14 khi độ dời chưa tin (X-06). `None` khi một tầng không có phòng.
+    Không cần độ dời, nên dùng được cho gợi ý M-14 khi độ dời chưa tin (X-06). `None` khi một tầng không có phòng hay
+    quá trần đỉnh (không đo được thì không gợi ý).
     """
     lower, upper = _footprint(lower_mm, 0), _footprint(upper_mm, 0)
-    if lower is None or upper is None:
+    if isinstance(lower, str) or isinstance(upper, str):
         return None
     (lx0, ly0, lx1, ly1), (ux0, uy0, ux1, uy1) = lower.bounds, upper.bounds
     return round(max((lx1 - lx0) - (ux1 - ux0), (ly1 - ly0) - (uy1 - uy0)))

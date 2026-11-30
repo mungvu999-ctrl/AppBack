@@ -113,7 +113,9 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
 - NO-599 — Lượt quét không tự thoát khỏi tầng hỏng (finding 7): tầng lỗi lặp lại (tài liệu hỏng, bản đóng băng hỏng
   `model_validate`) được thử lại mỗi chu kỳ và chiếm một chỗ của lô 200; lỗi ngoài `AppError`/`ValueError`/
   `DocumentCorruptError` (`GEOSException`, `TypeError`, hết `lock_timeout`) dừng cả lượt ở cùng một tầng mỗi chu kỳ.
-  Cần lưu dấu "đã thử" kèm bộ ba và bắt rộng theo từng tầng. Chủ: lát riêng. P3. Mở.
+  Cần lưu dấu "đã thử" kèm bộ ba và bắt rộng theo từng tầng. Chủ: lát riêng. P3. **Đã sửa** ở NHA-19 (mục đánh
+  dấu hỏng mang bộ ba cho mọi lỗi của một tầng, lỗi lạ để mục rồi ném lại; lỗi hạ tầng DB → `DEFERRED`;
+  `changes/NHA-19.md`).
 - NO-600 — `FloorAssembly` cấm khoá lạ nên thêm trường về sau phải kèm cách đọc bản cũ; tầng có mái AI đã duyệt mà bộ
   chưa có kết quả ráp trước đó ra `ROOF_STALE` dù hình khớp (chỉ là nhãn, không ghi gì). Chủ: cùng NO-595. P3. Mở.
 - NO-601 — Cờ "người đã xoá mái" (`userRemoved`) lưu theo bộ (mục 9), và suy từ việc mái vắng mặt (finding 11): khôi
@@ -141,7 +143,7 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   lượt `buffer` của shapely) vẫn chạy trên đường bao phòng không có trần số điểm, trong lúc tác vụ ráp giữ khoá
   (merge-review PR 121 lượt 2; `packages/vision/roofs/rects.py:34-54`). Phần này là mã C của shapely nên nhẹ hơn phép
   tìm trục chính nhiều, chưa đo. Sửa: trần số đỉnh từng phòng ở `build_roof` hoặc đầu `roof_outline`. Chủ: lát riêng.
-  P3. Mở.
+  P3. **Đã sửa** ở NHA-19 (trần tổng 5 000 đỉnh ở đầu `_footprint` → `complex`; `changes/NHA-19.md`).
 - NO-611 — `open_air_room` bỏ cả phòng mang tên ghép kết thúc bằng từ khoá tiếng Anh (`WC + BALCONY`,
   `Bedroom / Terrace`) khỏi đường bao mái, dù một phần của nó ở trong nhà (merge-review PR 121 lượt 2;
   `packages/domain/drawing_set/assembly.py:34`). Mái co lại hoặc ra `ROOF_SHAPE_COMPLEX`, người dùng thấy và vẽ tay

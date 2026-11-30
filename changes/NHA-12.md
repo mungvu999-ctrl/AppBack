@@ -119,7 +119,7 @@ M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_RE
 - NO-689 — Dọn mái tầng thấp (tầng không còn là tầng dưới của cặp nào) không kiểm lại `building.stacking` dưới khoá
   (`_settle` → `_clean`), khác nhánh dựng (kiểm lại qua `_stack_of`): trong cửa sổ cỡ mili giây, một mái AI chưa duyệt
   có thể bị gỡ nhầm; lượt sau dựng lại, mái người vẽ/sửa/duyệt và cờ người xoá vẫn được `settle` giữ. Sửa: đọc lại
-  `building.stacking` dưới khoá trong `_clean`, có cặp lại thì `SKIPPED`. Chủ: NHA-12 (`lower_roofs.py`). P3. Mở
-  (/merge-review PR 134).
+  `building.stacking` dưới khoá trong `_clean`, có cặp lại thì `SKIPPED`. Chủ: NHA-12 (`lower_roofs.py`). P3. **Đã sửa** ở
+  NHA-19 (`_clean_gone`: dưới khoá còn cặp hay mất bản đóng băng → `SKIPPED`; `changes/NHA-19.md`).
 - NO-663 — Chưa đo trên bộ thật nào (Docker tắt); chưa biết bao nhiêu cặp tin được của DS-466 (độ tin 0,78–0,80) cho
   mái tầng thấp đúng. Chủ: lượt đo sau khi gộp NHA-11a/12. P3. Mở.

@@ -130,4 +130,5 @@ Test thêm: chèn ngược thứ tự / cùng cốt, hình bị loại và tần
 - NO-688 — Lượt quét chỉ bắt năm loại lỗi của phép tính một cặp (`_PAIR_ERRORS`); lỗi loại khác (`TypeError`,
   `KeyError`…) nổi lên và dừng cả lượt ở cùng cặp đầu mỗi chu kỳ, nên các bộ sau không được chồng. Cố ý (R-16: lỗi lạ
   không bị nuốt), chưa tìm được PDF nào gây ra. Hướng sửa: lưu mục hỏng rồi ném lại. Chủ: NHA-11a
-  (`apps/api/drawing_sets/stacking.py`). P3. Mở (review PR 132).
+  (`apps/api/drawing_sets/stacking.py`). P3. **Đã sửa** ở NHA-19 (lỗi lạ: lưu mục hỏng rồi ném lại; lỗi DB không để mục;
+  `changes/NHA-19.md`).

@@ -36,8 +36,9 @@ type AssemblyCode = Literal[
 """`BUILT`: tầng mang mái máy dựng còn khớp tường. `NO_WALLS`: lượt chạy hỏng hoặc tầng chưa có phòng/tường.
 `ROOF_SHAPE_COMPLEX`: hình không dựng nổi, mời vẽ tay. `ROOF_KEPT`: tầng có mái của người nên máy không ghi (M-11).
 `ROOF_STALE`: mái máy dựng đã được sửa/duyệt mà tường đổi sau đó (M-16). `USER_REMOVED`: người đã xoá mái máy dựng.
+`FAILED`: mục đánh dấu hỏng — lượt ráp ném lỗi, tầng chỉ tới lượt lại khi khoá đổi (NO-599 cho mái chính).
 Chỉ mái tầng thấp (NHA-12): `SHIFT_UNTRUSTED` — cặp tầng mang X-06; `NO_LOWER_ROOF` — tầng trên phủ hết tầng dưới;
-`MAIN_ROOF_PRESENT` — tầng đã có mái khác của máy; `OUT_OF_SCOPE` — mục cũ được dọn; `FAILED` — mục đánh dấu hỏng."""
+`MAIN_ROOF_PRESENT` — tầng đã có mái khác của máy; `OUT_OF_SCOPE` — mục cũ được dọn."""
 type Refusal = Literal[
     "NO_WALLS", "ROOF_SHAPE_COMPLEX", "SHIFT_UNTRUSTED", "NO_LOWER_ROOF", "MAIN_ROOF_PRESENT", "OUT_OF_SCOPE"
 ]

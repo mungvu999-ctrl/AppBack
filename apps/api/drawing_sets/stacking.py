@@ -14,8 +14,10 @@ Chạy ngay sau lượt ráp mái (`assembly.assemble_sets`), cùng hàm lịch.
 
 `revisions` lưu là `revision` của tài liệu **đã đọc**: người dùng ghi xen giữa bước 2 và 3 thì lượt sau thấy lệch và
 tính lại. Cặp mà phép tính hỏng được lưu một mục đánh dấu hỏng (`error`, X-06) với `revision` hiện tại, nên chỉ thử lại
-khi tài liệu đổi: cặp hỏng mãi không chiếm chỗ của cặp lành ở các lượt sau. Không ghi gì vào tài liệu tầng, không
-migration, ra dây ở route `building` (NHA-11b, `stale_uppers`); mái đã ráp xong trước bước này.
+khi tài liệu đổi: cặp hỏng mãi không chiếm chỗ của cặp lành ở các lượt sau. Lỗi lạ (ngoài `_PAIR_ERRORS`, không phải
+của DB) cũng để lại mục đánh dấu hỏng rồi mới nổi lên (NO-688): lượt sau đi tiếp các cặp khác thay vì dừng ở cùng cặp.
+Không ghi gì vào tài liệu tầng, không migration, ra dây ở route `building` (NHA-11b, `stale_uppers`); mái đã ráp xong
+trước bước này.
 
 shortcut: mỗi chu kỳ đọc mọi bộ đã xác nhận tới `SET_CAP` (quá trần thì ghi cảnh báo, bộ sau trần không được chồng —
 NO-653); khi số bộ lên hàng nghìn thì chỉ quét bộ có tầng vừa đổi.
@@ -32,6 +34,7 @@ from typing import Any, Final
 import cv2
 from shapely.errors import GEOSException
 from sqlalchemy import func, select, true
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets.assembly import FLOOR_MODES, latest_run
@@ -57,7 +60,8 @@ SET_CAP: Final = 1000
 ROW_CAP: Final = 5000
 """Số hình tầng tối đa đọc mỗi lượt (R-21); bộ cuối bị cắt ngang thì để lượt sau, kèm cảnh báo."""
 _EMPTY: Final = SpatialLayer(walls=(), openings=(), rooms=(), furniture=())
-# Lỗi của phép tính một cặp (dữ liệu lạ trong lớp tầng); lỗi khác, nhất là của DB, vẫn nổi lên (R-16).
+# Lỗi của phép tính một cặp (dữ liệu lạ trong lớp tầng); lỗi lạ khác để lại mục hỏng rồi nổi lên (`_run_pair`), lỗi DB
+# nổi lên ngay (R-16).
 _PAIR_ERRORS: Final = (ValueError, ZeroDivisionError, DocumentCorruptError, GEOSException, cv2.error)
 
 
@@ -285,6 +289,27 @@ async def _compute(sessionmaker: async_sessionmaker[AsyncSession], pair: _Pair) 
         return _failed(pair, type(exc).__name__)
 
 
+async def _run_pair(sessionmaker: async_sessionmaker[AsyncSession], pair: _Pair) -> str:
+    """Tính rồi lưu một cặp, mỗi việc một giao dịch; trả mã kết quả của `_store`.
+
+    Lỗi lạ của phép tính (ngoài `_PAIR_ERRORS`: `TypeError`, `KeyError`…) → log kèm vết, lưu mục đánh dấu hỏng rồi ném
+    lại (NO-688, R-16): lỗi vẫn nổi lên, còn cặp chỉ tới lượt lại khi tài liệu đổi. Lỗi DB không để lại mục nào: nó là
+    lỗi hạ tầng, chu kỳ sau thử lại.
+    """
+    try:
+        entry = await _compute(sessionmaker, pair)
+    except SQLAlchemyError:
+        raise
+    except Exception as exc:
+        extra = {"set_id": pair.set_id, "upper": pair.upper.view_id, "error": type(exc).__name__}
+        _log.exception("drawing_set_stack_pair_failed", extra=extra)
+        async with session_scope(sessionmaker) as db:
+            await _store(db, pair, _failed(pair, type(exc).__name__))
+        raise
+    async with session_scope(sessionmaker) as db:
+        return await _store(db, pair, entry)
+
+
 async def stack_sets(
     sessionmaker: async_sessionmaker[AsyncSession],
     *,
@@ -295,15 +320,13 @@ async def stack_sets(
     """Lõi của bước chồng tầng (tiêm được cho test): một lượt; trả số cặp theo mã kết quả, `PRUNED` cho bộ chỉ dọn.
 
     Mỗi cặp một lượt đọc và một giao dịch ghi riêng (R-20: tính hình theo từng cặp, không gom được). Lỗi hạ tầng (DB)
-    không bị bắt: lượt dừng, chu kỳ sau làm tiếp (R-16).
+    và lỗi lạ của một cặp không bị nuốt: lượt dừng, chu kỳ sau làm tiếp (R-16; lỗi lạ đã để lại mục hỏng, `_run_pair`).
     """
     async with sessionmaker() as db:
         plan = await _plan(db, batch, set_cap, row_cap)
     done: Counter[str] = Counter()
     for pair in plan.pairs:
-        entry = await _compute(sessionmaker, pair)
-        async with session_scope(sessionmaker) as db:
-            done[await _store(db, pair, entry)] += 1
+        done[await _run_pair(sessionmaker, pair)] += 1
     computed = {pair.set_id for pair in plan.pairs}
     for set_id, uppers in plan.prunes.items():
         if set_id not in computed:  # bộ vừa ghi cặp đã được dọn trong `_write`

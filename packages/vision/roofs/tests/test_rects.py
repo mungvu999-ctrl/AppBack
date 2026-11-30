@@ -328,3 +328,29 @@ def test_lower_excess_compares_bounding_boxes_without_a_shift() -> None:
     assert lower_excess_mm([_box(0, 0, 8000, 6000)], [_box(0, 0, 9000, 7000)]) == -1000
     assert lower_excess_mm([], [_box(0, 0, 8000, 6000)]) is None
     assert lower_excess_mm([_box(0, 0, 8000, 6000)], []) is None
+
+
+def _dense_room(x0: int) -> list[XY]:
+    """Phòng 4 x 5 m bắt đầu ở `x0` mang đúng 1 000 đỉnh: 996 đỉnh thừa thẳng hàng trên cạnh đáy."""
+    along = [(x0 + 4000 * i / 997, 0.0) for i in range(998)]
+    return [*along, (x0 + 4000, 5000), (x0, 5000)]
+
+
+def test_footprint_refuses_rooms_with_too_many_vertices_before_any_shapely_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NO-610: tổng số đỉnh mọi phòng quá 5 000 → `complex` cho mái chính và mái tầng thấp, không gợi ý M-14; đúng trần
+    vẫn dựng. Quá trần thì shapely không được gọi (kiểm trước mọi phép tính: tác vụ ráp đang giữ khoá)."""
+    rooms = [_dense_room(4200 * k) for k in range(5)]  # năm phòng cách nhau một tường 200 mm
+    assert sum(map(len, rooms)) == 5000
+    assert _bounds(roof_outline(rooms, 100)) == pytest.approx((-100, -100, 20900, 5100), abs=1.0)
+    over = [*rooms, _box(0, 5200, 4000, 6000)]
+    calls: list[object] = []
+    monkeypatch.setattr(shapely, "make_valid", calls.append)
+    assert roof_outline(over, 100) == "complex"
+    assert calls == []
+    monkeypatch.undo()
+    assert lower_outline(over, 100, [_box(0, 0, 8000, 6000)], 100, (0, 0), 1500) == "complex"
+    assert lower_outline([_box(0, 0, 8000, 9000)], 100, over, 100, (0, 0), 1500) == "complex"
+    assert lower_outline([_box(0, 0, 8000, 9000)], 100, [], 100, (0, 0), 1500) == "no_rooms"
+    assert lower_excess_mm(over, [_box(0, 0, 8000, 6000)]) is None

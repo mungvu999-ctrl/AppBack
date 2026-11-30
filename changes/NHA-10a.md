@@ -155,6 +155,7 @@ từng hình 300 dpi đã dựng lại đúng phông, `render_vn`). Mốc 3 vì 
 - NO-616 — Ảnh tờ `sheets/` của thước Mức 3 (tờ ghép 150 dpi, phông thay thế, chặn 7000 px) làm mất phần lớn chữ;
   mọi số NHA-00…NHA-10a về tầng, cốt, chiều cao và mái đo trên nó đều thấp hơn thực vì ảnh, không tách được khỏi lỗi
   của luật. `sheets_v3` (đúng phông, kiểu trang) mới có 21/51 bộ: thiếu 9 bộ `DS-` của test và mọi bộ quốc tế. Cần
-  dựng đủ rồi đổi mốc của thước; `readings.py` chưa có `--sheets` (lượt này dùng gốc tạm). Chủ: lát thước. P2. Mở.
+  dựng đủ rồi đổi mốc của thước; `readings.py` chưa có `--sheets` (lượt này dùng gốc tạm). Chủ: lát thước. P2. Mở;
+  phần `--sheets` của `readings.py` **Đã sửa** ở NHA-33, còn dựng đủ `sheets_v3` và đổi mốc.
 - NO-617 — Trên trang kiểu `sheets_v3`, tách hình tìm lại 68/128 và chính xác 68/117 (tờ ghép: 89/128 và 89/102), và
   3/9 loại hình chắc >= 0,9 bị sai (lẫn mặt cắt ↔ mặt đứng). Chưa lần nguyên nhân. Chủ: lát tách hình. P2. Mở.

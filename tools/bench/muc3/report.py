@@ -1,6 +1,8 @@
 """Gộp kết quả theo phần (`test`/`dev`/`test2`) và nhóm (`all`/`vn`/`other`), dựng báo cáo và bảng chữ.
 
 Lỗi im lặng = dự đoán sai mà độ chắc >= 0,9; độ phủ = tỉ lệ dự đoán đạt mốc đó (xem `SCHEMA.md`, quy ước độ chắc).
+NHA-33 thêm hai chỉ tiêu (cốt tầng, chiều cao tầng trên cùng) và khoảng Wilson 95 % của mọi đúng/tổng (khoá `wilson`,
+khối cuối bảng chính); mọi dòng có từ trước giữ nguyên từng ký tự, dòng mới chỉ chen vào sau.
 """
 
 from __future__ import annotations
@@ -9,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.bench.muc3.io import load_json
-from tools.bench.muc3.metrics import ITEM_METRICS, Item, Json, score_set
+from tools.bench.muc3.metrics import ITEM_METRICS, Item, Json, score_set, wilson
 from tools.bench.muc3.sheets import SHEET_FIELDS, sheet_results
 
 THRESHOLDS = (0.5, 0.7, 0.9, 0.95)
@@ -22,6 +24,8 @@ NAMES = {
     "h_plan": "4b height plan",
     "stack": "5 stack (xanh)",
     "stairs": "6 stair cores",
+    "level": "7 storey level",
+    "h_top": "8 top storey height",
 }
 
 
@@ -33,6 +37,11 @@ def pct(c: int, n: int) -> str:
 def fmt_f(x: float | None) -> str:
     """Tỉ lệ (0..1) thành phần trăm nguyên; `None` thành `-`."""
     return "-" if x is None else f"{100 * x:.0f}%"
+
+
+def fmt_wilson(interval: tuple[float, float] | None) -> str:
+    """Khoảng Wilson thành `[a%-b%]`; không có mẫu thì `[-]`."""
+    return "[-]" if interval is None else f"[{100 * interval[0]:.0f}%-{100 * interval[1]:.0f}%]"
 
 
 def risk_table(items: list[Item]) -> Json:
@@ -60,21 +69,25 @@ def risk_table(items: list[Item]) -> Json:
 
 
 def aggregate(results: list[Json], part: str, grp: str) -> Json:
-    """Chỉ số tổng của các bộ thuộc một phần và một nhóm (`all`, `vn` = bộ DS-, `other`)."""
+    """Chỉ số tổng của các bộ thuộc một phần và một nhóm (`all`, `vn` = bộ DS-, `other`); mỗi chỉ tiêu kèm
+    `wilson` của đúng/tổng."""
     rs = [r for r in results if r["part"] == part and (grp == "all" or (grp == "vn") == r["vn"])]
     out: Json = {"n_sets": len(rs)}
     for m in ITEM_METRICS:
         items = [it for r in rs for it in r["items"][m]]
+        correct = sum(ok for _, ok in items)
         out[m] = {
-            "correct": sum(ok for _, ok in items),
+            "correct": correct,
             "total": len(items),
+            "wilson": wilson(correct, len(items)),
             "predicted": sum(c is not None for c, _ in items),
             "risk": risk_table(items),
             "extra": sum(r["extra"][m] for r in rs),
         }
-    out["set_exact"] = {"correct": sum(r["set_exact"] for r in rs), "total": len(rs)}
+    exact = sum(r["set_exact"] for r in rs)
+    out["set_exact"] = {"correct": exact, "total": len(rs), "wilson": wilson(exact, len(rs))}
     st = [r["stairs"] for r in rs if r["stairs"] is not None]
-    out["stairs"] = {"correct": sum(st), "total": len(st)}
+    out["stairs"] = {"correct": sum(st), "total": len(st), "wilson": wilson(sum(st), len(st))}
     return out
 
 
@@ -84,7 +97,7 @@ def _cells(report: Json, parts: list[str], fn: Any) -> str:
 
 
 def _table_lines(report: Json, parts: list[str]) -> list[str]:
-    """Bảng chính (số bộ, từng chỉ tiêu kèm số thừa), độ phủ và lỗi im lặng."""
+    """Bảng chính (số bộ, từng chỉ tiêu kèm số thừa), độ phủ, lỗi im lặng, rồi khoảng Wilson của từng chỉ tiêu."""
     cols = [(p, g) for p in parts for g in GROUPS]
     lines = [
         f"truth dir: {report['truth_dir']} (sheet labels: {report['sheets_dir']})",
@@ -110,6 +123,9 @@ def _table_lines(report: Json, parts: list[str]) -> list[str]:
                 ),
             )
         )
+    lines += ["", "wilson 95% of correct/total:"]
+    for k, name in NAMES.items():
+        lines.append(name.ljust(24) + _cells(report, parts, lambda m, k=k: fmt_wilson(m[k]["wilson"])))
     return lines
 
 

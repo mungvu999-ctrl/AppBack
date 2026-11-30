@@ -11,7 +11,7 @@ import pytest
 from tools.bench.muc3 import metrics, sheets
 from tools.bench.muc3.io import load_json
 from tools.bench.muc3.metrics import Json, score_set
-from tools.bench.muc3.report import aggregate, fmt_f, pct, render, risk_table, run
+from tools.bench.muc3.report import aggregate, fmt_f, fmt_wilson, pct, render, risk_table, run
 
 
 def truth(name: str, *, vn: bool = True, part: str = "test") -> Json:
@@ -147,7 +147,94 @@ def test_extras_are_counted_per_metric() -> None:
         "h_plan_section": 1,
         "h_plan": 1,
         "stack": 1,
+        "level": 0,
+        "h_top": 0,
     }
+
+
+def _levelled(name: str) -> tuple[Json, Json]:
+    """Đáp án có cốt tầng và chiều cao tầng trên cùng (lên `mai`), kèm dự đoán đúng cả hai."""
+    t = truth(name)
+    t["floors"][0] |= {"level_main_m": 0.0}
+    t["floors"][1] |= {"level_main_m": 3.0, "level_reviewed_m": 3.3}
+    t["floors"].append({"floor_no": None, "view_id": None, "level_main_m": 6.6, "storey_label": "mai", "scored": False})
+    t["storey_heights"].append({"from": 2, "to": "mai", "height_m": 3.3, "basis": "reviewed", "scored": False})
+    p = pred(name)
+    p["floors"][0] |= {"level_m": 0.04, "confidence": 0.95}
+    p["floors"][1] |= {"level_m": 3.3, "confidence": 0.7}
+    p["top_storey"] = {"floor_no": 2, "height_m": 3.35, "source": "section", "confidence": 0.8}
+    return t, p
+
+
+def test_levels_use_reviewed_level_first_and_tolerance_is_inclusive() -> None:
+    """Cốt tầng ghép theo `view_id`; cốt người soát thắng cốt chính; lệch 40 mm đạt, 51 mm trượt; thiếu là không
+    dự đoán; tầng không chấm hay không có cốt bị bỏ."""
+    t, p = _levelled("S")
+    assert metrics.level_items(t, p) == [(0.95, True), (0.7, True)]
+    p["floors"][1]["level_m"] = 3.0  # đúng cốt chính nhưng sai cốt người soát
+    p["floors"][0]["level_m"] = -0.051
+    assert metrics.level_items(t, p) == [(0.95, False), (0.7, False)]
+    p["floors"][1]["level_m"] = None
+    del p["floors"][0]
+    assert metrics.level_items(t, p) == [(None, False), (None, False)]
+    t["floors"][0]["scored"] = False
+    del t["floors"][1]["level_reviewed_m"], t["floors"][1]["level_main_m"]
+    assert metrics.level_items(t, p) == []
+
+
+def test_top_storey_needs_the_same_floor_and_height_within_tolerance() -> None:
+    """Chiều cao tầng trên cùng: dòng đáp án từ tầng số lớn nhất lên mốc không số (cờ `scored` của dòng bỏ qua);
+    đạt khi cùng số tầng và lệch <= 50 mm."""
+    t, p = _levelled("S")
+    assert metrics.top_items(t, p) == [(0.8, True)]
+    p["top_storey"]["floor_no"] = 3
+    assert metrics.top_items(t, p) == [(0.8, False)]
+    p["top_storey"] |= {"floor_no": 2, "height_m": 3.249}
+    assert metrics.top_items(t, p) == [(0.8, False)]
+    p["top_storey"] = {}
+    assert metrics.top_items(t, p) == [(None, False)]
+    p["top_storey"] = "rác"
+    assert metrics.top_items(t, p) == [(None, False)]
+    t["floors"][1]["scored"] = False
+    assert metrics.top_items(t, p) == []
+
+
+def test_top_row_requires_a_numbered_top_floor_going_up_to_an_unnumbered_mark() -> None:
+    """Không tầng số, dòng giữa hai tầng số, dòng không chiều cao, dòng từ tầng thấp hơn: không có tầng trên cùng."""
+    assert metrics.top_row({"floors": [{"floor_no": None}], "storey_heights": []}) is None
+    t = truth("S")
+    assert metrics.top_row(t) is None
+    t["storey_heights"] += [
+        {"from": 2, "to": None, "height_m": None},
+        {"from": 1, "to": "lung", "height_m": 2.0},
+    ]
+    assert metrics.top_row(t) is None
+    t["storey_heights"].append({"from": 2, "to": None, "height_m": 3.1})
+    found = metrics.top_row(t)
+    assert found is not None
+    assert (found[0]["floor_no"], found[1]["height_m"]) == (2, 3.1)
+
+
+def test_level_and_top_storey_extras() -> None:
+    """Thừa: tầng có cốt mà hình không thuộc tầng đáp án nào; `top_storey` có chiều cao khi đáp án không có dòng đó."""
+    t, p = _levelled("S")
+    p["floors"] += [{"floor_no": 9, "view_id": "stray", "level_m": 1.0}, {"floor_no": 8, "view_id": "x"}]
+    assert score_set(t, p)["extra"] | {"storey": 0} == dict.fromkeys(metrics.ITEM_METRICS, 0) | {"level": 1}
+    assert score_set(truth("S"), p)["extra"]["h_top"] == 1
+    p["top_storey"]["height_m"] = None
+    assert score_set(truth("S"), p)["extra"]["h_top"] == 0
+
+
+def test_wilson_interval() -> None:
+    """Wilson 95 %: không mẫu thì `None`; 0/n và n/n chạm đúng biên 0 và 1; luôn chứa tỉ lệ quan sát."""
+    assert metrics.wilson(0, 0) is None
+    low, high = metrics.wilson(1, 3) or (0.0, 0.0)
+    assert low == pytest.approx(0.0615, abs=1e-4)
+    assert high == pytest.approx(0.7923, abs=1e-4)
+    assert (metrics.wilson(0, 5) or (1.0, 0.0))[0] == 0.0
+    assert (metrics.wilson(5, 5) or (0.0, 0.0))[1] == 1.0
+    assert fmt_wilson(None) == "[-]"
+    assert fmt_wilson((0.0615, 0.7923)) == "[6%-79%]"
 
 
 def test_stairs_need_consecutive_floors_in_a_core() -> None:
@@ -167,12 +254,16 @@ def test_aggregate_and_risk() -> None:
     a = aggregate([good, bad], "test", "all")
     assert a["kind"]["correct"] == 5
     assert a["kind"]["total"] == 6
-    assert a["set_exact"] == {"correct": 1, "total": 2}
+    assert (a["set_exact"]["correct"], a["set_exact"]["total"]) == (1, 2)
     assert a["h_plan_section"]["risk"]["silent_error_rate"] == pytest.approx(0.5)
-    assert a["stairs"] == {"correct": 2, "total": 2}
+    assert (a["stairs"]["correct"], a["stairs"]["total"]) == (2, 2)
     assert aggregate([good, bad], "test", "vn")["n_sets"] == 1
     assert aggregate([good, bad], "test", "other")["n_sets"] == 1
     assert aggregate([good, bad], "dev", "all")["n_sets"] == 0
+    assert a["kind"]["wilson"] == pytest.approx(metrics.wilson(5, 6))
+    assert a["set_exact"]["wilson"] == pytest.approx(metrics.wilson(1, 2))
+    assert a["stairs"]["wilson"] == pytest.approx(metrics.wilson(2, 2))
+    assert a["level"] == a["level"] | {"correct": 0, "total": 0, "wilson": None}
 
 
 def test_risk_table_edges() -> None:
@@ -233,7 +324,11 @@ def test_run_reads_truth_dir_and_counts_missing_sheet_views_as_misses(tmp_path: 
     assert rep["truth_dir"].endswith("tr")
     assert rep["sheets"]["test/all"]["truth_major"] == 1
     assert rep["sheets"]["test/all"]["recalled"] == 0
-    assert "sheet splitting" in render(rep, ["test"])
+    text = render(rep, ["test"])
+    assert "sheet splitting" in text
+    assert "wilson 95% of correct/total:" in text
+    assert "8 top storey height" in text
+    assert "7 storey level".ljust(24) + "[-]".rjust(20) in text
     no_sheets = run(tmp_path / "pr", ["test"], split, tmp_path / "tr", tmp_path / "none")
     assert no_sheets["sheets"] == {}
     assert "sheet splitting" not in render(no_sheets, ["test"])

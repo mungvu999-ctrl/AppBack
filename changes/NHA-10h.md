@@ -199,4 +199,5 @@ dữ liệu thật chưa gặp.
 - NO-637 — Số mái im lặng chỉ có mẫu 10 mái, đều của DS-267 lặp 5 lượt; Câu 8 cần >= 30 mái sạch. Cần có mái trên
   các bộ khác (NO-625, NO-626) và lượt chạy trọn tầng 2 có hệ thống. Chủ: NHA-10b. P2. Mở.
 - NO-638 — Gộp dev + test và nhóm "bộ có trang v3" làm bằng script ngoài repo (`nha-10h-pooled.py`) vì `roof.py`
-  chỉ in theo phần của `split.json`. Lát sau cần lại thì thêm tuỳ chọn gộp vào `roof.py`. Chủ: lát thước. P3. Mở.
+  chỉ in theo phần của `split.json`. Lát sau cần lại thì thêm tuỳ chọn gộp vào `roof.py`. Chủ: lát thước. P3.
+  **Đã sửa** ở NHA-33: `roof.py --part all`; nhóm "bộ có trang v3" = `--part all` với `--split-file` chỉ liệt kê các bộ đó.

@@ -212,3 +212,9 @@ def test_typed_eave_below_the_floor_is_an_error() -> None:
     """NO-604: cốt diềm nhập thấp hơn cốt tầng nó che (mái nằm dưới sàn) là lỗi M-02, không chỉ cảnh báo."""
     low = Decisions(roofs=(RoofDecision(level_ref="f1", eave_elevation_mm=3000),))
     assert "error:M-02|f1|3000|6600" in blockers(_decided(low), low)
+
+
+def test_reviewed_storeys_reach_the_floors() -> None:
+    """Số tầng người duyệt đặt ở N59 (`storey_nos`, NHA-20) vào `floors`, như `solve_house(storey_nos=…)`."""
+    proposal = decide(None, _TWO, storey_nos={"f1": 3})
+    assert [(floor.floor_id, floor.storey_no) for floor in proposal.floors] == [("f0", 1), ("f1", 3)]

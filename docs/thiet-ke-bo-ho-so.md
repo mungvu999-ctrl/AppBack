@@ -610,7 +610,7 @@ Cờ `DRAWING_SET_ENABLED` giữ **tắt** suốt đợt đầu. Tiêu chí bậ
 
 ### Tiến độ 29/11/2026
 
-> **Đã cũ** — bảng trạng thái và thứ tự merge dưới đây đã xong; xem "Cập nhật 30/11/2026" (NO-690 phần 2).
+> **Đã cũ** — bảng trạng thái và thứ tự merge dưới đây đã xong; xem "Cập nhật 30/11/2026" (finding 1 của review PR 137).
 
 Người điều phối ghi. "Xanh" = mọi job CI GitHub qua trên đầu nhánh hiện tại; **chưa PR nào chạy `/merge-review`** (R-37,
 cần phiên riêng), và **không merge gì**. Docker Desktop trên máy sập giữa phiên và không được khởi động lại, nên các lát
@@ -728,22 +728,24 @@ NO-685 (đóng); NO-686 (P2, VNI — chặn bật cờ); NO-688, NO-689 (P3, lư
 
 ### Cập nhật 30/11/2026
 
-Thay mục "Tiến độ 29/11/2026" (bảng trạng thái và thứ tự merge ở đó đã cũ: mọi PR trong đó đều đã gộp). Mỗi PR qua
-`/merge-review` trước khi gộp, phán quyết lưu ngoài git ở `docs/reviews/2026-11-*.md` của bản sao chính; gộp squash trên
-đúng SHA đã duyệt.
+Thay mục "Tiến độ 29/11/2026" (bảng trạng thái và thứ tự merge ở đó đã cũ: mọi PR trong đó đều đã gộp). Phán quyết
+`/merge-review` lưu ngoài git ở `docs/reviews/2026-11-*.md` của bản sao chính; gộp squash. BE 137 và BE 139 gộp đúng SHA
+đã duyệt. **Hai chỗ lệch R-37** (NO-694): BE 138 gộp ở `b4ca4674`, sau một commit sửa regex (P3 LOG-02) chỉ CI kiểm, không
+review lại phần đó (bản duyệt ở `de1ad3ac`); FE 123 không có phiên review riêng — chỉ review BE 139 so hình dạng dây với
+schema FE.
 
 **1. Bảng trạng thái — mọi lát của kế hoạch đã vào nhánh chính**
 
 | Lát | PR | Commit gộp | Phán quyết; ghi chú |
 |---|---|---|---|
-| NHA-00 … NHA-14 | BE 118, 120–136; FE 114–122 | xem mục "Cập nhật cuối ngày 29/11/2026" | — |
+| NHA-00 … NHA-14 | các PR BE/FE liệt kê ở hai mục 29/11 | xem mục "Cập nhật cuối ngày 29/11/2026" | — |
 | Tài liệu 29/11 + ghim `APPFRONT_SHA` | BE 137 | `ea23d90a` | APPROVE; NO-690 phần 1 |
 | NHA-14b (NO-686: lớp chữ VNI/TCVN3 nhận theo tên phông → OCR) | BE 138 | `6ad653ae` | APPROVE 4,85; NO-691 (phông VNI bị đổi tên) |
 | NHA-15 (NO-670: `viewCode`, `roofLines` ra dây N57) | FE 123, BE 139 | `a0a279ad`, `e2874356` | BE: REQUEST CHANGES → sửa → APPROVE 4,90 → ghim lại `APPFRONT_SHA` → APPROVE 5,00; NO-692 |
 
 Không còn PR nào của kế hoạch NHA đang mở. Cờ `DRAWING_SET_ENABLED` vẫn **tắt**.
 
-**2. Thứ tự đã gộp hôm nay:** BE 137 → BE 138 → FE 123 → BE 139 (FE trước BE vì schema FE `.strict()`; `APPFRONT_SHA`
+**2. Thứ tự đã gộp** (BE 137 tối 29/11, phần còn lại 30/11): BE 137 → BE 138 → FE 123 → BE 139 (FE trước BE vì schema FE `.strict()`; `APPFRONT_SHA`
 ghim `a0a279ad`).
 
 **3. Số trước / sau:** không đổi so với mục "Tiến độ 29/11/2026" mục 3 (không lát nào đo lại). Mái tầng thấp và nét
@@ -751,8 +753,9 @@ ridge/hip/valley vẫn **chưa đo**; số mái chỉ để tham khảo (đáp �
 chỉ đưa trang VNI về OCR, NHA-15 chỉ đưa tín hiệu đã có lên dây.
 
 **4. Nợ mở mới:** NO-691 (P3, phông VNI nhúng bị đổi tên lọt qua; sửa bằng luật bigram); NO-692 (P3, FE chưa vẽ đường
-mái chồng lên ảnh hình). Đã đóng hôm nay: NO-686, NO-670, NO-693. Nợ mở cũ giữ nguyên danh sách ở mục 4 của
-"Tiến độ 29/11/2026", trừ NO-670.
+mái chồng lên ảnh hình). NO-694 (P2, hai lần gộp lệch R-37, xem đầu mục). Đã đóng hôm nay: NO-686, NO-670, NO-693.
+Nợ mở cũ: danh sách mục 4 của "Tiến độ 29/11/2026" và mục 3 của "Cập nhật cuối ngày 29/11/2026" (NO-683, NO-684,
+NO-687…689, NO-690 phần 2), trừ NO-670 và NO-686.
 
 **5. Câu hỏi cho chủ** (thay mục 4 ở trên)
 

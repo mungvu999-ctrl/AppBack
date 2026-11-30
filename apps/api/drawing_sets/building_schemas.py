@@ -4,6 +4,7 @@ Phần tầng tái dùng `FloorProposalOut` của N52 (`floorId` ở đây là m
 nguyên hình dạng của miền (`packages.domain.drawing_set.building`): mỗi trường mái là một `Measured` có nguồn, độ tin
 và các hình nó được đọc ra. FE viết câu tiếng Việt theo `code` của vi phạm. Chưa có quyết định của người duyệt trên
 dây: lát NHA-06b thêm khi N59 biết lưu chúng. Kết quả chồng tầng (NHA-11b) chỉ ra phần FE cần để căn tầng trên.
+Kết quả ráp mái chính và mái tầng thấp (NHA-34) chỉ ra mã kết quả và mã luật, không ra phần nội bộ (dấu vân, bộ ba).
 """
 
 from collections.abc import Mapping
@@ -12,6 +13,7 @@ from typing import Any, Final, Literal
 from apps.api.core.wire import WireModel
 from apps.api.drawing_sets.schemas import FloorProposalOut, house_proposal_out
 from packages.domain.drawing_set import HouseProposal
+from packages.domain.drawing_set.assembly import AssemblyCode, FloorAssembly, LowerRoof
 from packages.domain.drawing_set.building import BuildingProposal
 from packages.domain.drawing_set.decisions import Decisions, hit_key
 from packages.domain.drawing_set.stacking import FloorStack
@@ -142,18 +144,36 @@ class FloorStackOut(WireModel):
     unchecked: list[str]
 
 
+class FloorAssemblyOut(WireModel):
+    """Kết quả ráp mái máy dựng của một tầng (NHA-34, NO-595): mã kết quả (`ROOF_STALE`, `ROOF_SHAPE_COMPLEX`,
+    `NO_WALLS`…) và mã luật kiểm lúc ráp (M-04; với mái tầng thấp là gợi ý M-14). FE viết câu theo mã."""
+
+    code: AssemblyCode
+    hits: list[str]
+
+
+class LowerRoofOut(FloorAssemblyOut):
+    """Kết quả ráp mái tầng thấp của một tầng dưới (NHA-12): `upperRef` là tầng trên che nó."""
+
+    upper_ref: str
+
+
 class SetBuildingOut(WireModel):
-    """`GET …/drawing-sets/{setId}/building`: công tắc, đề xuất, quyết định đã lưu và kết quả chồng tầng.
+    """`GET …/drawing-sets/{setId}/building`: công tắc, đề xuất, quyết định đã lưu, kết quả chồng tầng và ráp mái.
 
     `proposal` vắng khi công tắc tắt (`enabled: false`, mẫu N52) hoặc bộ chưa qua phân tích. `decisions` vắng khi
     chưa ai gửi quyết định (N60 khi đó xác nhận như trước NHA-06b). `stacking` (khoá là `levelRef` tầng trên) vắng khi
-    bộ chưa được chồng tầng — chỉ bộ `confirmed` mới có, sau lượt quét `drawing_set.assemble` (NHA-11a).
+    bộ chưa được chồng tầng — chỉ bộ `confirmed` mới có, sau lượt quét `drawing_set.assemble` (NHA-11a). `assembly`
+    (khoá là `levelRef` tầng mang mái) và `lowerRoofs` (khoá là `levelRef` tầng dưới) cũng chỉ bộ `confirmed` có, sau
+    lượt ráp; vắng khi chưa có mục nào đọc được (NHA-34).
     """
 
     enabled: bool
     proposal: BuildingProposalOut | None = None
     decisions: BuildingDecisionsOut | None = None
     stacking: dict[str, FloorStackOut] | None = None
+    assembly: dict[str, FloorAssemblyOut] | None = None
+    lower_roofs: dict[str, LowerRoofOut] | None = None
 
 
 BUILDING_DISABLED: Final = SetBuildingOut(enabled=False)
@@ -177,12 +197,22 @@ def _stack_out(stack: FloorStack, fresh: bool) -> dict[str, Any]:
     }
 
 
+def _assembly_out(entry: FloorAssembly) -> dict[str, Any]:
+    """Một kết quả ráp ra dây: mã kết quả, mã luật, và tầng trên với mái tầng thấp."""
+    out: dict[str, Any] = {"code": entry.code, "hits": [hit.code for hit in entry.hits]}
+    if isinstance(entry, LowerRoof):
+        out["upper_ref"] = entry.upper_ref
+    return out
+
+
 def set_building_out(
     proposal: BuildingProposal | None,
     decisions: Decisions | None = None,
     stacking: Mapping[str, tuple[FloorStack, bool]] | None = None,
+    assembly: Mapping[str, FloorAssembly] | None = None,
+    lower_roofs: Mapping[str, LowerRoof] | None = None,
 ) -> SetBuildingOut:
-    """Đề xuất, quyết định và kết quả chồng tầng của miền ra dây (`enabled=True`); `None` → khoá tương ứng vắng.
+    """Đề xuất, quyết định, kết quả chồng tầng và ráp mái của miền ra dây (`enabled=True`); `None` → khoá vắng.
 
     Mỗi mục `stacking` là (kết quả, còn khớp tầng hiện tại) — xem `building_read.read_stacking`.
     """
@@ -199,5 +229,9 @@ def set_building_out(
             },
             "decisions": None if decisions is None else decisions.model_dump(),
             "stacking": None if stacking is None else {ref: _stack_out(*item) for ref, item in stacking.items()},
+            "assembly": None if assembly is None else {ref: _assembly_out(item) for ref, item in assembly.items()},
+            "lower_roofs": None
+            if lower_roofs is None
+            else {ref: _assembly_out(item) for ref, item in lower_roofs.items()},
         }
     )

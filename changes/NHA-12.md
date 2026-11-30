@@ -110,7 +110,8 @@ M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_RE
   dốc một mái hiện ra thành mái bằng tới khi người duyệt sửa. Gốc: chưa có nguồn đọc dạng mái phần nhà thấp; mái một dốc
   cần hướng dốc (về phía tường tầng trên) chưa tính. Chủ: lát sau (sau NO-630). P3. Mở.
 - NO-662 — `building.lowerRoofs` và gợi ý M-14 chưa ra dây, màn duyệt chưa hiện. (Phần "mái AI tầng thấp nằm lại khi
-  cặp tầng biến mất": **đã sửa** ở vòng review PR 134, finding 4.) Chủ: NHA-11b + người điều phối. P3. Mở.
+  cặp tầng biến mất": **đã sửa** ở vòng review PR 134, finding 4.) Chủ: NHA-11b + người điều phối. P3. **Đã sửa** ở
+  NHA-34 (`lowerRoofs` kèm mã M-14 trên dây, FE hiện câu).
 - NO-664 — Dọn mục cũ trên tầng có mái người vẽ khác: `settle` không ghi gì khi tầng có mái của người (M-11), nên mái
   AI tầng thấp chưa sửa nằm lại (mục đã xoá) cạnh mái người vẽ; vẫn báo `roofUnreviewed`. Gốc: `settle` dùng chung luật
   "tầng có mái người thì máy không ghi" cho cả việc gỡ. Chủ: NHA-12 lát sau. P3. Mở.

@@ -185,6 +185,24 @@ const FloorStackStrictSchema = z
   .strict()
   .refine((stack) => !stack.trusted || stack.shiftMm !== undefined, { message: 'trusted thì phải có shiftMm' });
 
+/** Kết quả ráp mái một tầng (NHA-34): mã kết quả trong tập của BE (`AssemblyCode`), mã luật chỉ M-04 / M-14. */
+const ASSEMBLY_CODES = [
+  'BUILT',
+  'NO_WALLS',
+  'ROOF_SHAPE_COMPLEX',
+  'ROOF_KEPT',
+  'ROOF_STALE',
+  'USER_REMOVED',
+  'SHIFT_UNTRUSTED',
+  'NO_LOWER_ROOF',
+  'MAIN_ROOF_PRESENT',
+  'OUT_OF_SCOPE',
+  'FAILED',
+] as const;
+const assemblyShape = { code: z.enum(ASSEMBLY_CODES), hits: z.array(z.enum(['M-04', 'M-14'])) };
+const FloorAssemblyStrictSchema = z.object(assemblyShape).strict();
+const LowerRoofStrictSchema = z.object({ ...assemblyShape, upperRef: z.string().min(1) }).strict();
+
 export const SetBuildingStrictSchema = z
   .object({
     enabled: z.boolean(),
@@ -201,9 +219,11 @@ export const SetBuildingStrictSchema = z
       .optional(),
     decisions: BuildingDecisionsStrictSchema.optional(),
     stacking: z.record(z.string().min(1), FloorStackStrictSchema).optional(),
+    assembly: z.record(z.string().min(1), FloorAssemblyStrictSchema).optional(),
+    lowerRoofs: z.record(z.string().min(1), LowerRoofStrictSchema).optional(),
   })
   .strict()
-  .refine((b) => b.enabled || (b.proposal === undefined && b.decisions === undefined && b.stacking === undefined), {
-    message: 'công tắc tắt thì không có proposal, decisions và stacking',
+  .refine((b) => b.enabled || Object.keys(b).length === 1, {
+    message: 'công tắc tắt thì chỉ có enabled',
     path: ['proposal'],
   });

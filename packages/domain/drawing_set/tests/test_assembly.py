@@ -118,13 +118,17 @@ def test_fingerprint_ignores_key_order_and_follows_the_geometry() -> None:
 
 
 def test_floor_assembly_round_trips_as_camel_case_jsonb() -> None:
-    """Hình dạng lưu JSONB là camelCase và đọc lại ra đúng giá trị; khoá lạ bị từ chối (JSONB hỏng không lọt)."""
+    """Hình dạng lưu JSONB là camelCase và đọc lại ra đúng giá trị. Khoá lạ (mục do mã mới hơn ghi) bị bỏ qua để
+    mục cũ/mới đọc được qua lại (NO-600); thiếu trường bắt buộc vẫn bị từ chối (JSONB hỏng không lọt)."""
     entry = _previous(_roof(), user_removed=False)
     stored = entry.model_dump(mode="json", by_alias=True)
     assert set(stored) >= {"levelId", "runId", "heightMm", "roofIds", "userRemoved", "fingerprint", "hits"}
     assert FloorAssembly.model_validate(stored) == entry
-    with pytest.raises(ValueError, match="Extra inputs"):
-        FloorAssembly.model_validate(stored | {"rac": 1})
+    assert FloorAssembly.model_validate(stored | {"rac": 1}) == entry
+    lower = {**stored, "upperRef": "V2", "stackRevisions": [1, 2], "shiftMm": None, "rac": 1}
+    assert LowerRoof.model_validate(lower).upper_ref == "V2"
+    with pytest.raises(ValueError, match="Field required"):
+        FloorAssembly.model_validate({key: value for key, value in stored.items() if key != "runId"})
 
 
 @pytest.mark.parametrize(
@@ -201,7 +205,24 @@ def test_m11_never_touches_a_roof_of_its_own_that_a_person_approved_or_edited(ma
     assert (stale.roofs, stale.code, stale.roof_ids) == ((touched,), "ROOF_STALE", (OWN,))
     assert stale.fingerprint == fingerprint(built.nodes)  # dấu vân lúc dựng được giữ để lượt sau vẫn thấy lệch
     assert settle((touched,), OWN, "NO_WALLS", _previous(built)).code == "ROOF_STALE"
-    assert settle((touched,), OWN, built, None).code == "ROOF_STALE"  # mái đã sửa của bộ cũ: không rõ lúc dựng
+
+
+def test_no600_an_approved_roof_without_history_is_judged_by_its_own_shape() -> None:
+    """NO-600: mái máy dựng đã duyệt (chưa sửa) mà tầng chưa có kết quả ráp (hay mục cũ không mang dấu vân) — hình mái
+    chính là cái máy đã ghi, nên khớp tường → `BUILT`, lệch → `ROOF_STALE`; dấu vân của nó được lưu cho lượt sau.
+    Mái đã sửa thì không biết lúc dựng ra sao: vẫn `ROOF_STALE`."""
+    built = _roof()
+    approved = _roof(reviewed=True)
+    for previous in (None, _previous(code="ROOF_KEPT")):
+        same = settle((approved,), OWN, built, previous)
+        assert (same.roofs, same.code, same.roof_ids, same.fingerprint) == (
+            (approved,),
+            "BUILT",
+            (OWN,),
+            fingerprint(built.nodes),
+        )
+        assert settle((approved,), OWN, _roof(width=9.5), previous).code == "ROOF_STALE"
+    assert settle((_roof(edited=True),), OWN, built, None).code == "ROOF_STALE"
 
 
 def test_m11_writes_nothing_on_a_floor_with_a_hand_drawn_roof() -> None:

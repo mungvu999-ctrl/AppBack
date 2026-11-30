@@ -49,7 +49,7 @@ DS-571 và DS-264 còn mang `OPEN_ENVELOPE` nên bị M-15 từ chối trước 
   Chủ: bước tách tường (`apps/ml/walls`). P2. Mở.
 - NO-627 — Mã kết quả ráp (`ROOF_SHAPE_COMPLEX`, `NO_WALLS`) chỉ nằm trong `drawing_sets.building`; không route nào
   trả nó và AppFront không có câu nào cho nó. Người dùng xác nhận xong, không thấy mái và không được báo vì sao.
-  Chủ: lát màn bộ hồ sơ (AppBack trả mã, AppFront nói thành câu). P2. Mở.
+  Chủ: lát màn bộ hồ sơ (AppBack trả mã, AppFront nói thành câu). P2. **Đã sửa** ở NHA-34.
 - NO-628 — Mặt cắt thành tầng `is_section` và chạy pipeline là đường đã thiết kế (`apps/api/drawing_sets/confirm.py`).
   Vấn đề thấy được là ở màn Xử lý của AppFront: tầng mặt cắt đứng lẫn trong danh sách tầng như tầng thật (DS-396: năm
   dòng "MAT cat …"). Chưa xem chúng có được tính vào "đã xong k/N tầng" hay không. Chủ: màn Xử lý (AppFront). P3. Mở.

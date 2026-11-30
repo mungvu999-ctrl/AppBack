@@ -113,7 +113,7 @@ Test thêm: chèn ngược thứ tự / cùng cốt, hình bị loại và tần
 
 - NO-650 — Kết quả chồng tầng (`building.stacking`) chưa ra dây nên FE chưa dùng được độ dời và chưa hiện luật X; cần
   trường mới trong `SetBuildingOut` cùng lúc FE nới `SetBuildingSchema` (đổi hợp đồng). Chủ: NHA-11b + người điều phối.
-  P2. Mở.
+  P2. **Đã sửa** ở NHA-34 (dây ở NHA-11b, phần màn ở NHA-34).
 - NO-651 — Dữ liệu tầng thiếu cho luật X: lớp tầng không có cột (X-02 chỉ tính tường; pipeline thường không gắn
   `loadBearing` nên X-02 lùi về tường bao), không có nhãn thông tầng (X-05), không có bộ dò thang đếm bậc (X-04, NO-528),
   tường cong vẽ như dây cung, tầng chưa có tỉ lệ vẫn được chồng theo mm suy ra. Chủ: pipeline (K-32e/NO-528) + lát sau.

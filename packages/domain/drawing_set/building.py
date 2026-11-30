@@ -69,6 +69,9 @@ _ROOFTOP: Final = frozenset({"tum", "attic", "roof_terrace"})
 _BARE_FEET: Final = re.compile(
     "[+\\-\N{MINUS SIGN}\N{EN DASH}]?\\s*\\d{1,3}\\s*['\N{RIGHT SINGLE QUOTATION MARK}\N{PRIME}]"
 )
+# Số không dấu viết dấu phẩy + đúng ba chữ số (`1,500`): cốt mét viết dấu phẩy, hay số hàng nghìn của bản vẽ Mỹ
+# (bảng diện tích, khoảng cách). Mơ hồ nên không là bằng chứng hệ mét (NHA-16); cốt có dấu và `3.600` vẫn tính.
+_THOUSANDS: Final = re.compile(r"\d{1,2},\d{3}")
 _UNIT_SURE: Final = 0.9
 _UNIT_MIXED: Final = 0.5
 _UNIT_UNKNOWN: Final = 0.3
@@ -227,7 +230,8 @@ def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit 
     for texts in pages:
         feet = [item for item in texts if parse_feet_inch(item.text) is not None]
         imperial += sum(_BARE_FEET.fullmatch(item.text.strip()) is None for item in feet)
-        metric += len(levels_from_texts([item for item in texts if item not in feet]))
+        marks = levels_from_texts([item for item in texts if item not in feet])
+        metric += sum(_THOUSANDS.fullmatch(mark.text.strip()) is None for mark in marks)
     hit = t06_units(metric, imperial)
     confidence = _UNIT_SURE if hit is None else _UNIT_MIXED if metric or imperial else _UNIT_UNKNOWN
     value = "imperial" if imperial > metric else "metric"

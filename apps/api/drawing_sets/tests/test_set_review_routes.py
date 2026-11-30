@@ -32,10 +32,11 @@ from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.projects import ProjectMembership
 from packages.storage.keys import drawing_set_original
 from packages.storage.local import LocalDiskStorage
+from packages.storage.port import read_all_capped
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.api import make_api_client
-from packages.vision.preprocess.pdf_vector import PdfPageVectors
+from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
 from packages.vision.preprocess.tests.synthetic import make_pdf
 
 NFD_FLOOR: Final = unicodedata.normalize("NFD", "Tầng trệt")
@@ -429,7 +430,7 @@ async def test_replace_views_reads_roof_lines_of_views_turned_into_roofs(
     """NO-675: hình máy người duyệt đổi sang `roof` và hình mái người vẽ thêm có `roofLines` ngay trong lượt lưu (mỗi
     trang mở PDFium một lần), `machine` cũ giữ nguyên; hình không phải mái không có. Lượt lưu sau không đọc lại."""
     pages: list[int] = []
-    real = analysis.pdf_page_vectors
+    real = pdf_page_vectors
 
     def counted(data: bytes, page_index: int, *, with_text: bool = True) -> PdfPageVectors:
         """Ghi lại trang được mở rồi đọc thật."""
@@ -475,7 +476,7 @@ async def test_replace_views_saves_even_when_roof_lines_cannot_be_read(
         """Kho không trả lời (app dựng kho riêng, nên thay ở chỗ `analysis` đọc tệp gốc)."""
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
 
-    healthy = analysis.read_all_capped
+    healthy = read_all_capped
     monkeypatch.setattr(analysis, "read_all_capped", unavailable)
     path = views_path(stage.project_id, seeded.drawing_set.id)
     edit = edit_of(seeded.views[0], kind="roof")

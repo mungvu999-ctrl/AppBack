@@ -4815,12 +4815,14 @@
       },
       "LevelSource": {
         "enum": [
-          "plan",
           "plan+section",
+          "roofPlan",
           "section",
-          "dims",
+          "elevation",
+          "plan",
           "convention",
-          "default"
+          "default",
+          "dims"
         ],
         "type": "string"
       },

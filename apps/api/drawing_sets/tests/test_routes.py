@@ -316,7 +316,7 @@ def test_wire_enums_cover_what_the_domain_can_produce() -> None:
     assert set(get_args(titles.Kind)) <= set(get_args(FloorKind.__value__))
     assert set(get_args(storeys.StoreyLabel)) <= set(get_args(StoreyLabel.__value__))
     sources = set(get_args(LevelSource.__value__))
-    assert set(get_args(heights.LevelSource)) | set(get_args(heights.HeightSource)) <= sources
+    assert set(get_args(heights.LevelSource)) <= sources
     codes = {value for name, value in vars(domain).items() if name.isupper() and value == name}
     assert codes == set(ALL_CODES)
 

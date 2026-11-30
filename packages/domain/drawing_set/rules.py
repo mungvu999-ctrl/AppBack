@@ -30,6 +30,7 @@ FLAT_MAX_DEG: Final = math.degrees(math.atan(0.05))  # dưới 5 % là dốc tho
 # Độ dốc tối thiểu theo vật liệu (cao/ngang), IRC chương 9; tôn chưa có ngưỡng xác minh được nên không kiểm.
 _MIN_SLOPE: Final[Mapping[str, float]] = {"tile": 2.5 / 12, "shingle": 2 / 12}
 TUM_LABELS: Final = frozenset({"tum", "attic"})
+EXISTING_FLOOR: Final = "existingFloor"  # dấu cuối của T-05 so với tầng có sẵn (`t05_existing_floor`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +122,15 @@ def t05_sources(ref: str, values_mm: Sequence[int]) -> RuleHit | None:
     tolerance = RULES["T-05"].tolerance or 0
     spread = max(values_mm, default=0) - min(values_mm, default=0)
     return None if spread <= tolerance else _hit("T-05", (ref,), values_mm)
+
+
+def t05_existing_floor(ref: str, drawn_mm: int, stored_mm: int) -> RuleHit | None:
+    """T-05 với tầng có sẵn (NO-593): cốt đang hiệu lực của hình `ref` khớp cốt đang lưu của tầng có sẵn nó được gán
+    (≤ 250 mm). Máy không tự đổi cốt tầng có sẵn (thiết kế §2.E): người duyệt bấm "Đã xem" hoặc sửa ở màn Quản lý
+    tầng. Vi phạm kèm cốt bản vẽ, cốt tầng có sẵn, rồi dấu `existingFloor` để FE viết câu riêng (không bảo chọn nguồn).
+    """
+    clash = t05_sources(ref, (drawn_mm, stored_mm))
+    return None if clash is None else _hit("T-05", (ref,), (drawn_mm, stored_mm, EXISTING_FLOOR))
 
 
 def t06_units(metric: int, imperial: int) -> RuleHit | None:

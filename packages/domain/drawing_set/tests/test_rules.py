@@ -20,6 +20,7 @@ from packages.domain.drawing_set.rules import (
     t01_stack,
     t02_storey_count,
     t03_height,
+    t05_existing_floor,
     t05_sources,
     t06_units,
     t07_assumed,
@@ -105,6 +106,18 @@ def test_t05_warns_when_sources_disagree() -> None:
     """Lệch quá 250 mm: cảnh báo kèm mọi giá trị ứng viên, theo thứ tự truyền vào."""
     hit = RuleHit(code="T-05", level="warning", floor_refs=("V2",), values=(3600, 3900))
     assert t05_sources("V2", (3600, 3900)) == hit
+
+
+@pytest.mark.parametrize(("drawn", "stored"), [(3300, 3050), (3300, 3550), (0, 0)])
+def test_t05_existing_floor_passes_within_250_mm(drawn: int, stored: int) -> None:
+    """Cốt bản vẽ lệch cốt tầng có sẵn không quá 250 mm: không hỏi."""
+    assert t05_existing_floor("V2", drawn, stored) is None
+
+
+def test_t05_existing_floor_warns_one_millimetre_past_the_tolerance() -> None:
+    """Lệch 251 mm: cảnh báo T-05 kèm cốt bản vẽ, cốt tầng có sẵn, rồi dấu `existingFloor` để FE viết câu riêng."""
+    hit = RuleHit(code="T-05", level="warning", floor_refs=("V2",), values=(3300, 3049, "existingFloor"))
+    assert t05_existing_floor("V2", 3300, 3049) == hit
 
 
 # T-06: hệ đơn vị xác định và nhất quán

@@ -376,6 +376,40 @@ async def test_conflict_blocks_confirm_until_the_reviewer_picks_a_source(
     assert (roof["pitchDeg"]["source"], roof["pitchDeg"]["value"]) == ("section", 31.0)
 
 
+async def test_existing_floor_off_the_drawing_level_must_be_seen_and_is_not_moved(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+) -> None:
+    """Hình tầng 2 (+3.300) gán vào tầng có sẵn đang ở cốt 0 (NO-593): route đọc báo T-05 `existingFloor`, N60 chặn
+    tới khi người duyệt xem; xác nhận rồi cốt của tầng có sẵn vẫn giữ nguyên (thiết kế §2.E: máy không tự đổi)."""
+    stage, seeded = await _house(db_session, local_storage)
+    stage.scene.floor.elevation_mm = 0
+    await db_session.commit()
+    upper = seeded.views[1].id
+    target = {"target": {"mode": "floor", "floorId": stage.level_id}}
+    assert (await _save(api_client, stage, seeded, 0, {}, **target)).status_code == 200
+    wire = await _building(api_client, stage, seeded)
+    clash = [hit for hit in wire["proposal"]["violations"] if hit["code"] == "T-05"]
+    assert clash == [
+        {
+            "key": f"T-05|{upper}|3300|0|existingFloor",
+            "code": "T-05",
+            "level": "warning",
+            "floorRefs": [upper],
+            "values": [3300, 0, "existingFloor"],
+        }
+    ]
+    assert (await _confirm(api_client, stage, seeded, 1)).json()["field"] == "building.warnings"
+    seen = {"seen": _warning_keys(wire)}
+    assert (await _save(api_client, stage, seeded, 1, seen, **target)).status_code == 200
+    assert (await _confirm(api_client, stage, seeded, 2)).status_code == 200
+    async with db_sessionmaker() as session:
+        stored = await session.scalar(select(FloorRow.elevation_mm).where(FloorRow.level_id == stage.level_id))
+    assert stored == 0
+
+
 @pytest.mark.parametrize("broken", ["version", "shape", "missing"])
 async def test_unreadable_frozen_copy_falls_back_to_a_fresh_proposal(
     api_client: httpx.AsyncClient,

@@ -113,8 +113,8 @@ _CLEAN_LINES = b"".join(b"BT /F2 10 Tf 100 %d Td (3600 4200 3900) Tj ET\n" % (10
 @pytest.mark.parametrize("label", [b"Ta\\340ng 2", b"Ca\\340u thang", b"T\\300NG"])
 def test_pdf_page_texts_legacy_font_with_accents_is_none(font: bytes, label: bytes) -> None:
     """NO-686: VNI ghi dấu bằng chính chữ Việt Unicode hợp lệ (`Taàng`), nên bảng ký tự không bắt được. Chữ có dấu
-    của phông VNI/TCVN3 (kể cả nhúng tập con `ABCDEF+`) bỏ cả trang (OCR đọc lại), dù chỉ một nhãn giữa ~1 000 chữ
-    sạch — dưới ngưỡng rác 1 %."""
+    của phông VNI/TCVN3 (kể cả nhúng tập con `ABCDEF+`) bỏ cả trang (OCR đọc lại), dù chỉ một nhãn giữa 480 chữ
+    sạch (nhãn không có ký tự rác nào, nên ngưỡng 1 % không cứu được)."""
     assert _texts(_CLEAN_LINES + b"BT /%s 10 Tf 300 50 Td (%s) Tj ET\n" % (font, label)) is None
 
 
@@ -123,6 +123,25 @@ def test_pdf_page_texts_legacy_font_ascii_is_kept() -> None:
     texts = _texts(_CLEAN_LINES + b"BT /F3 10 Tf 300 50 Td (A-3600) Tj ET\n")
     assert texts is not None
     assert texts[-1].text == "A-3600"
+
+
+@pytest.mark.parametrize(
+    ("name", "legacy"),
+    [
+        ("VNI-Times", True),
+        (".VnTime", True),
+        ("VnArial", True),
+        ("ABCDEF+.VnTimeH", True),
+        ("VNF-Futura", False),
+        ("VNM-Sans", False),
+        ("Vnpro", False),
+        ("ABCDEF+Arial", False),
+        ("Helvetica", False),
+    ],
+)
+def test_legacy_font_name_pattern(name: str, legacy: bool) -> None:
+    """VNI/TCVN3 khớp (cả sau tiền tố tập con); phông Unicode tên bắt đầu bằng `VN`/`Vn` thì không."""
+    assert (pdf_text._LEGACY_FONT.match(name) is not None) is legacy
 
 
 @pytest.mark.parametrize(("clean", "expected"), [(99, None), (199, "\N{COPYRIGHT SIGN}")])

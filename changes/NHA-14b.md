@@ -11,7 +11,7 @@ Thiết kế: `docs/thiet-ke-bo-ho-so.md` §5 (NHA-14, lớp chữ PDF thay OCR)
    ký tự ngoài ASCII → bỏ cả trang (`None`, OCR đọc lại) — đúng mặc định "không chữ còn hơn chữ sai", không theo ngưỡng
    1 % vì một nhãn sai dấu đã đủ làm sai chuỗi đề xuất. Dòng chỉ ASCII của cùng phông (số đo, mã trục) đúng nên không tính.
 3. **Test** (`packages/vision/preprocess/tests/test_pdf_text.py`): `Taàng 2`, `Caàu thang`, `TÀNG` qua ba phông
-   `VNI-Times`, `.VnTime`, `ABCDEF+VNI-Helve` giữa ~1 000 ký tự sạch (dưới ngưỡng rác) → `None`; `A-3600` bằng
+   `VNI-Times`, `.VnTime`, `ABCDEF+VNI-Helve` giữa 480 ký tự sạch (dưới ngưỡng rác) → `None`; `A-3600` bằng
    `VNI-Times` → giữ trang. `synthetic.make_pdf` thêm `/F3`…`/F5` cho các phông đó.
 
 **Không làm**: luật bigram "nguyên âm + nguyên âm có dấu" (review NHA-14 gợi ý): tên phông là gốc; bigram chỉ cần khi
@@ -38,3 +38,10 @@ Phạm vi kiểm: đích — chỉ chạm `packages/vision/preprocess/**` (mã +
 - NO-691 — PDF nhúng phông VNI nhưng đổi `/BaseFont` (vd `F1`, `TT0`, tên do trình xuất tự đặt) thì không nhận ra:
   vẫn ra chữ sai dấu như NO-686. Hướng sửa: thêm luật bigram "nguyên âm + nguyên âm mang dấu VNI" (`aà`, `aù`,
   `oâ`) mà tiếng Việt Unicode không có. Chưa có mẫu thật để đo tần suất. Chủ: `pdf_text.py`. P3. Mở.
+
+## Vòng review (2026-11-30)
+
+/merge-review lượt 1 (`docs/reviews/2026-11-30-feature-nha-14b-vni-font.md`): APPROVE 4,85/5. Đã sửa P3 LOG-02:
+regex không phân biệt hoa thường bắt nhầm phông Unicode `VNF-*`, `VNM-*`, `Vnpro` (trang đúng chữ bị đẩy sang OCR) —
+nay phân biệt hoa thường (`VNI-`, `.Vn`/`Vn` + chữ hoa), thêm `test_legacy_font_name_pattern`; sửa docstring test
+"~1 000" → 480 ký tự. Không sửa (Nit): nhánh `if not font` chưa có test; trang bị bỏ vì phông không ghi log.

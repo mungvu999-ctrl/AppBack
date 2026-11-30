@@ -47,9 +47,10 @@ _SYMBOLS: Final = frozenset("°±²³µ·¼½¾\N{MULTIPLICATION SIGN}")
 """Ký hiệu bản vẽ hợp lệ trong cùng khoảng (độ, cộng trừ, mũ, nhân, phân số)."""
 _PUA: Final = range(0xE000, 0xF900)
 """Vùng dùng riêng: phông nhúng không có bảng `ToUnicode` hay trả mã glyph ở đây."""
-_LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI[-_ ]|\.?VN[A-Z])", re.IGNORECASE)
+_LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI-|\.?Vn[A-Z])")
 """Tên phông tiếng Việt 8-bit cũ: VNI (`VNI-Times`), TCVN3/ABC (`.VnTime`, `VnArial`), có thể sau tiền tố tập con
-`ABCDEF+`. VNI vẽ dấu bằng mã Latin-1 trùng chữ Việt Unicode (`Taàng`), nên chỉ tên phông mới bắt được (NO-686)."""
+`ABCDEF+`. VNI vẽ dấu bằng mã Latin-1 trùng chữ Việt Unicode (`Taàng`), nên chỉ tên phông mới bắt được (NO-686).
+Phân biệt hoa thường: phông Unicode `VNF-*`, `VNM-*`, `Vnpro` không khớp (chúng có lớp chữ đúng)."""
 
 
 def _is_junk(char: str) -> bool:

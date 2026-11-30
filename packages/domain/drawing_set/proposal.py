@@ -33,7 +33,7 @@ tầng khác, hoặc cốt riêng lệch cốt đại diện cùng tầng), `LEV
 án, chữ trên bản vẽ nói khác thì giữ thứ tự và hỏi, lý do ở `FloorProposal.order_conflict`; xem `order.py`).
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
@@ -349,11 +349,22 @@ def _storey_questions(choice: StoreyChoice, conflict: bool = False, order: bool 
     return asked or ((STOREY_UNSURE,) if unsure(choice.confidence) else ())
 
 
-def _plan_floor(read: _Read, choice: StoreyChoice, values: _Values, order: OrderConflict | None) -> FloorProposal:
-    """Đề xuất của một mặt bằng: tầng từ `solve_storeys` (hoặc thứ tự dự án), cốt/chiều cao từ `values`."""
+def _plan_floor(
+    read: _Read, choice: StoreyChoice, values: _Values, order: OrderConflict | None, pinned: bool = False
+) -> FloorProposal:
+    """Đề xuất của một mặt bằng: tầng từ `solve_storeys` (hoặc thứ tự dự án), cốt/chiều cao từ `values`.
+
+    `pinned`: số tầng do người duyệt đặt (NHA-20) — không hạ độ tin, không hỏi về tầng hay thứ tự; cốt lệch đại
+    diện vẫn hỏi qua câu hỏi của cốt (`values.questions`).
+    """
     guess = read.guess
     kind_conf = guess.confidence if guess is not None and guess.kind == "plan" else _KNOWN_PLAN_CONF
-    storey_conf = min(choice.confidence, _CONFLICT_CAP) if values.level_conflict else choice.confidence
+    asked: tuple[str, ...] = ()
+    if pinned:
+        storey_conf, order = choice.confidence, None
+    else:
+        storey_conf = min(choice.confidence, _CONFLICT_CAP) if values.level_conflict else choice.confidence
+        asked = _storey_questions(choice, read.title_conflict or values.level_conflict, order is not None)
     return FloorProposal(
         read.view.floor_id,
         "plan",
@@ -367,10 +378,7 @@ def _plan_floor(read: _Read, choice: StoreyChoice, values: _Values, order: Order
         values.height_mm,
         values.height_confidence,
         values.height_source,
-        (
-            *_storey_questions(choice, read.title_conflict or values.level_conflict, order is not None),
-            *values.questions,
-        ),
+        (*asked, *values.questions),
         order,
     )
 
@@ -384,13 +392,18 @@ def _bare_floor(read: _Read) -> FloorProposal:
 
 
 def _floor(
-    read: _Read, choices: dict[str, StoreyChoice], values: dict[str, _Values], order: dict[str, OrderConflict]
+    read: _Read,
+    choices: dict[str, StoreyChoice],
+    values: dict[str, _Values],
+    order: dict[str, OrderConflict],
+    pinned: Collection[str] = (),
 ) -> FloorProposal:
-    """Đề xuất của một hình đã đọc; hình không rõ tầng (không vào `solve_heights`) không có cốt."""
+    """Đề xuất của một hình đã đọc; hình không rõ tầng (không vào `solve_heights`) không có cốt. `pinned`: mã các
+    hình có số tầng người duyệt đặt."""
     if read.plan is None:
         return _bare_floor(read)
     vid = read.plan.view_id
-    return _plan_floor(read, choices[vid], values.get(vid, _Values()), order.get(vid))
+    return _plan_floor(read, choices[vid], values.get(vid, _Values()), order.get(vid), vid in pinned)
 
 
 def _slots(reads: Sequence[_Read], choices: dict[str, StoreyChoice]) -> list[Slot]:
@@ -425,10 +438,11 @@ def _propose(
     order: dict[str, OrderConflict] = {}
     if follow:
         choices, order = follow_order(_slots(reads, choices))
-    choices = _pin_reviewed(_cap_title_conflicts(reads, choices), storey_nos or {})
+    pinned = storey_nos or {}
+    choices = _pin_reviewed(_cap_title_conflicts(reads, choices), pinned)
     sides = [found for s in sections if (found := side_levels(s.texts, s.size))]
     values = _values_by_view(plans, choices, sides)
-    return HouseProposal(tuple(_floor(r, choices, values, order) for r in reads))
+    return HouseProposal(tuple(_floor(r, choices, values, order, pinned) for r in reads))
 
 
 def solve_house(

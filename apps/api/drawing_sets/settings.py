@@ -14,7 +14,8 @@ class DrawingSetSettings(BaseSettings):
     """`drawing_set_enabled` mặc định tắt: N52 trả `enabled: false`, lệnh ghi N54/N55/N56/N59/N60 trả 503.
 
     `drawing_set_create_rate_*`: hạn mức N54 theo người (C11, mặc định 10 bộ / 10 phút). `drawing_set_building_rate_*`:
-    hạn mức route đọc `building` theo người (C11, mặc định 30 lượt / phút; NHA-20). `drawing_set_list_limit`:
+    hạn mức route đọc `building` theo người (C11, mặc định 120 lượt / phút; NHA-20: AppFront đọc lại sau mỗi lần N59
+    tự lưu, trễ 800 ms, lượt huỷ vẫn tính — sửa liên tục ~75 lượt/phút). `drawing_set_list_limit`:
     trần một trang N58 (C15 đặt 3 trong test). `drawing_set_analysis_stall_s`: lượt phân tích quá ngần này giây
     coi như treo → `failed` `DRAWING_SET_ANALYSIS_FAILED`.
     """
@@ -24,7 +25,7 @@ class DrawingSetSettings(BaseSettings):
     drawing_set_enabled: bool = False
     drawing_set_create_rate_limit: int = Field(default=10, ge=1)
     drawing_set_create_rate_window_s: int = Field(default=600, ge=1)
-    drawing_set_building_rate_limit: int = Field(default=30, ge=1)
+    drawing_set_building_rate_limit: int = Field(default=120, ge=1)
     drawing_set_building_rate_window_s: int = Field(default=60, ge=1)
     drawing_set_list_limit: int = Field(default=20, ge=1, le=200)
     drawing_set_analysis_stall_s: int = Field(default=900, ge=60)

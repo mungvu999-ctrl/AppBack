@@ -74,7 +74,7 @@ hợp đồng đọc bảng thao tác từ `docs/charter/BE-BIND.md` (tệp bả
 - NO-591 — Route đọc `building` không có hạn mức: mỗi lượt đọc lại kết quả của mọi trang từ kho rồi giải trong nhóm
   2 luồng; một thành viên gọi dồn làm người khác nhận 503 sau 12 s. Chủ: `apps/api/drawing_sets` (thêm `rate_limit`
   theo người dùng, hoặc đệm theo `revision`). P3. Mở.
-  **Đã sửa** ở NHA-20: `rate_limit` theo người (`drawing_set_building_rate_*`, mặc định 30 lượt / 60 s), case C11.
+  **Đã sửa** ở NHA-20: `rate_limit` theo người (`drawing_set_building_rate_*`, mặc định 120 lượt / 60 s), case C11.
 
 ## Vòng sửa sau merge-review (PR 120, phán quyết REQUEST CHANGES ngày 2026-11-25)
 

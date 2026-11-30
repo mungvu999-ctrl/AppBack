@@ -735,3 +735,16 @@ def test_reviewed_storey_wins_over_project_order() -> None:
         (2, False),
         (5, True),
     ]
+
+
+def test_reviewed_storey_is_not_capped_by_a_level_dispute() -> None:
+    """Người duyệt đặt hình "TẦNG 2" (+3.300) là tầng 1, cùng tầng với hình "TẦNG 1" (±0.000): số ghim giữ độ tin 1
+    và không hỏi `STOREY_CONFLICT`/`ORDER_TEXT_CONFLICT`; cốt lệch đại diện vẫn hỏi ở cốt (`LEVEL_MISSING`). Hình
+    không ghim vẫn bị hạ 0,65 và hỏi như trước."""
+    views = _stack("±0.000", "+3.300")
+    got = _by_id(solve_house(views, order_known=True, storey_nos={"f1": 1}))
+    pinned, other = got["f1"], got["f0"]
+    assert (pinned.storey_no, pinned.storey_confidence, pinned.order_conflict) == (1, 1.0, None)
+    assert not {"STOREY_CONFLICT", "STOREY_UNSURE", ORDER_TEXT_CONFLICT} & set(pinned.questions)
+    assert "LEVEL_MISSING" in pinned.questions
+    assert (other.storey_confidence, "STOREY_CONFLICT" in other.questions) == (0.65, True)

@@ -43,6 +43,10 @@ ORD_SHIFT: Final = 100_000
 """Dời `ord` của mọi hình trước khi đánh lại 0..n-1: tránh vấp UNIQUE `(set_id, ord)` giữa chừng."""
 USER_CONFIDENCE: Final = 1.0
 """Độ tin của giá trị người duyệt gõ (loại, số tầng) — người là nguồn chắc nhất."""
+ROOF_CROP_TOLERANCE: Final = 1e-4
+"""Lệch khung (tỉ lệ trang) vẫn coi là cùng khung khi quyết đọc lại `roofLines` (NO-750). Client gửi lại khung qua số
+thực JS (canvas float32, sai ~1e-7), so tuyệt đối thì lượt lưu nào cũng đọc lại PDF; 1e-4 trang (~0,08 mm trên khổ
+A1, dưới một điểm ảnh của màn duyệt) nhỏ hơn mọi lần kéo khung thật."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,28 +148,48 @@ def _check_building(building: BuildingDecisionsIn, edits: Sequence[ViewEditIn]) 
 
 async def _new_roof_lines(
     storage: ObjectStorage, edits: Sequence[ViewEditIn], context: _Context
-) -> dict[int, dict[str, Any]]:
-    """NO-675: `roofLines` cho hình xếp `roof` mà chưa có (người duyệt đổi loại sang mái, hình người vẽ mới), theo
-    chỉ số trong `edits`.
+) -> dict[int, dict[str, Any] | None]:
+    """`roofLines` mới theo chỉ số trong `edits`; giá trị `None` = bỏ `roofLines` cũ của hình đó.
 
-    Hình đã có `roofLines` (kể cả `notPdf`/`missing`/`error`) không đọc lại, nên lượt lưu thường không chạm kho. Chạy
-    **trước** câu giành `revision`: đọc tệp gốc + PDFium không giữ khoá dòng bộ. Lỗi kho → hình bỏ qua (`None`).
-    Giới hạn: khung người duyệt sửa trên hình mái đã có `roofLines` không làm đọc lại (NO-750).
+    Đọc cho hình xếp `roof` mà chưa có (NO-675: người duyệt đổi loại sang mái, hình người vẽ mới) hay có nhưng đã cũ
+    (NO-750, `_stale_roof_lines`). Hình cũ đọc hỏng, hay không còn là mái, thì bỏ nét cũ để lượt lưu sau đọc lại. Hình
+    không đổi vùng không đọc lại, nên lượt lưu thường không chạm kho. Chạy **trước** câu giành `revision`: đọc tệp gốc +
+    PDFium không giữ khoá dòng bộ. Lỗi kho → `None` từ `review_roof_lines` (hình mới thì vắng khỏi kết quả).
     """
+    stored = [context.views.get(edit.id) if edit.id is not None else None for edit in edits]
+    stale = {index for index, edit in enumerate(edits) if _stale_roof_lines(stored[index], edit)}
     wanted = sorted(
         (edit.file_id, edit.page_index, index)
         for index, edit in enumerate(edits)
-        if edit.kind == "roof" and not _has_roof_lines(context.views.get(edit.id) if edit.id is not None else None)
+        if edit.kind == "roof" and (index in stale or not _has_roof_lines(stored[index]))
     )
     crops = [(file_id, page, edits[index].crop) for file_id, page, index in wanted]
     views = [(file_id, page, (c.x_ratio, c.y_ratio, c.width_ratio, c.height_ratio)) for file_id, page, c in crops]
     docs = await review_roof_lines(storage, context.pdf_keys, views)
-    return {index: doc for (_, _, index), doc in zip(wanted, docs, strict=True) if doc is not None}
+    out: dict[int, dict[str, Any] | None] = dict.fromkeys(stale)
+    return out | {index: doc for (_, _, index), doc in zip(wanted, docs, strict=True) if doc is not None}
 
 
 def _has_roof_lines(view: DrawingSetViewRow | None) -> bool:
     """Hình đã lưu có `machine.roofLines` (đọc rồi, bất kể kết quả); hình mới (`None`) thì chưa."""
     return view is not None and isinstance(view.machine, dict) and "roofLines" in view.machine
+
+
+def _stale_roof_lines(view: DrawingSetViewRow | None, edit: ViewEditIn) -> bool:
+    """NO-750: hình đã có `roofLines` mà tệp, trang hay khung (lệch quá `ROOF_CROP_TOLERANCE`) đổi → nét ứng với vùng cũ.
+
+    `excluded` không tính: nét mái chỉ phụ thuộc vùng ảnh, bỏ ra rồi dùng lại hình không đổi vùng. Khung đã lưu thiếu
+    khoá hay không phải số → coi là đổi (đọc lại an toàn hơn giữ nét sai).
+    """
+    if view is None or not _has_roof_lines(view):
+        return False
+    if (view.file_id, view.page_index) != (edit.file_id, edit.page_index):
+        return True
+    saved = view.crop if isinstance(view.crop, dict) else {}
+    return any(
+        not isinstance(saved.get(key), int | float) or abs(saved[key] - value) > ROOF_CROP_TOLERANCE
+        for key, value in edit.crop.model_dump().items()
+    )
 
 
 def _target_columns(edit: ViewEditIn, floors: Mapping[str, int]) -> dict[str, Any]:
@@ -205,10 +229,10 @@ async def _rewrite_views(
     edits: Sequence[ViewEditIn],
     context: _Context,
     clock: Clock,
-    roof_lines: Mapping[int, dict[str, Any]],
+    roof_lines: Mapping[int, dict[str, Any] | None],
 ) -> None:
     """Thay danh sách hình theo luật ở docstring module (đã kiểm hợp lệ trước đó); `roof_lines` (chỉ số → nét mái mới
-    đọc) thêm vào `machine` của hình đó, phần còn lại của `machine` giữ nguyên."""
+    đọc, `None` = bỏ nét cũ) thay `machine.roofLines` của hình đó, phần còn lại của `machine` giữ nguyên."""
     listed = {edit.id for edit in edits if edit.id is not None}
     dropped = [view_id for view_id, view in context.views.items() if view.source == "user" and view_id not in listed]
     if dropped:
@@ -228,7 +252,9 @@ async def _rewrite_views(
             db.add(view)
         _apply_edit(view, edit, ord_, context.floors)
         if ord_ in roof_lines:
-            view.machine = (view.machine or {}) | {"roofLines": roof_lines[ord_]}
+            kept_machine = {key: value for key, value in (view.machine or {}).items() if key != "roofLines"}
+            doc = roof_lines[ord_]
+            view.machine = kept_machine if doc is None else kept_machine | {"roofLines": doc}
     kept = sorted(
         (view for view in context.views.values() if view.source == "ai" and view.id not in listed), key=lambda v: v.ord
     )
@@ -269,7 +295,8 @@ async def replace_views(
     """N59 — lưu bản duyệt nếu `base_version` còn khớp; lượt lặp của chính người ghi → 200 không đổi gì (C09b).
 
     Quyết định của người duyệt (`body.building`, NHA-06b) lưu vào `building.decisions` trong cùng `revision`. Hình
-    mới xếp `roof` được đọc nét mái từ PDF (`_new_roof_lines`, NO-675); đọc hỏng không làm hỏng lượt lưu.
+    mới xếp `roof`, hay hình mái đổi vùng (NO-750), được đọc nét mái từ PDF (`_new_roof_lines`, NO-675); đọc hỏng
+    không làm hỏng lượt lưu.
 
     Lỗi: 404 bộ; 409 `DRAWING_SET_CONFIRMED`/`DRAWING_SET_NOT_READY`; 422 `VALIDATION` `field` `body.views.<i>.<khoá>`
     hay `body.building.<nhóm>.<i>.levelRef`;

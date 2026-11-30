@@ -11,6 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import analysis
+from apps.api.drawing_sets.set_review import _stale_roof_lines
+from apps.api.drawing_sets.set_schemas import ViewEditIn
 from apps.api.drawing_sets.settings import reset_drawing_set_settings_cache
 from apps.api.drawing_sets.tests._set_helpers import (
     CROP_FULL,
@@ -420,15 +422,8 @@ async def _pdf_review_set(db: AsyncSession, storage: LocalDiskStorage) -> tuple[
     return stage, seeded
 
 
-async def test_replace_views_reads_roof_lines_of_views_turned_into_roofs(
-    api_client: httpx.AsyncClient,
-    db_session: AsyncSession,
-    db_sessionmaker: async_sessionmaker[AsyncSession],
-    local_storage: LocalDiskStorage,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """NO-675: hình máy người duyệt đổi sang `roof` và hình mái người vẽ thêm có `roofLines` ngay trong lượt lưu (mỗi
-    trang mở PDFium một lần), `machine` cũ giữ nguyên; hình không phải mái không có. Lượt lưu sau không đọc lại."""
+def _count_pages(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Danh sách trang PDFium mở (theo thứ tự) khi `analysis` đọc nét mái; vẫn đọc thật."""
     pages: list[int] = []
     real = pdf_page_vectors
 
@@ -438,6 +433,24 @@ async def test_replace_views_reads_roof_lines_of_views_turned_into_roofs(
         return real(data, page_index, with_text=with_text)
 
     monkeypatch.setattr(analysis, "pdf_page_vectors", counted)
+    return pages
+
+
+async def _storage_down(*_args: object, **_kwargs: object) -> bytes:
+    """Kho không trả lời (app dựng kho riêng, nên thay ở chỗ `analysis` đọc tệp gốc)."""
+    raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
+
+
+async def test_replace_views_reads_roof_lines_of_views_turned_into_roofs(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NO-675: hình máy người duyệt đổi sang `roof` và hình mái người vẽ thêm có `roofLines` ngay trong lượt lưu (mỗi
+    trang mở PDFium một lần), `machine` cũ giữ nguyên; hình không phải mái không có. Lượt lưu sau không đọc lại."""
+    pages = _count_pages(monkeypatch)
     stage, seeded = await _pdf_review_set(db_session, local_storage)
     first, second = seeded.views
     drawn = {"fileId": seeded.file.id, "pageIndex": 1, "crop": CROP_FULL, "excluded": False, "kind": "roof"}
@@ -471,13 +484,8 @@ async def test_replace_views_saves_even_when_roof_lines_cannot_be_read(
     """NO-675: kho không trả lời khi đọc tệp gốc → lượt lưu vẫn 200, hình mái chưa có `roofLines`; lượt lưu sau (kho
     đã lành) đọc lại được."""
     stage, seeded = await _pdf_review_set(db_session, local_storage)
-
-    async def unavailable(*_args: object, **_kwargs: object) -> bytes:
-        """Kho không trả lời (app dựng kho riêng, nên thay ở chỗ `analysis` đọc tệp gốc)."""
-        raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
-
     healthy = read_all_capped
-    monkeypatch.setattr(analysis, "read_all_capped", unavailable)
+    monkeypatch.setattr(analysis, "read_all_capped", _storage_down)
     path = views_path(stage.project_id, seeded.drawing_set.id)
     edit = edit_of(seeded.views[0], kind="roof")
     response = await api_client.put(path, json=views_body(0, edit), headers=stage.headers)
@@ -487,3 +495,81 @@ async def test_replace_views_saves_even_when_roof_lines_cannot_be_read(
     monkeypatch.setattr(analysis, "read_all_capped", healthy)
     healed = await api_client.put(path, json=views_body(1, edit), headers=stage.headers)
     assert healed.json()["views"][0]["roofLines"]["hint"] == "hip"
+
+
+# ---------------------------------------------------------------------- NO-750: nét mái theo vùng hình đang có
+
+NOISY_FULL: Final = {"xRatio": 3e-8, "yRatio": 0.0, "widthRatio": 1.0 - 3e-8, "heightRatio": 0.99999997}
+"""Khung cả trang lệch nhiễu số thực của client (dưới `ROOF_CROP_TOLERANCE`)."""
+
+
+async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NO-750: khung lệch trong dung sai hay chỉ đổi `excluded` → không đọc lại; khung hình mái đổi, trang hình người
+    vẽ đổi → đọc lại theo vùng mới; vùng đổi mà đọc hỏng, hay hình không còn là mái → bỏ nét cũ, `machine` khác giữ."""
+    pages = _count_pages(monkeypatch)
+    stage, seeded = await _pdf_review_set(db_session, local_storage)
+    path = views_path(stage.project_id, seeded.drawing_set.id)
+
+    async def save(version: int, *edits: dict[str, object]) -> list[dict[str, object]]:
+        """Một lượt lưu phải 200; trả danh sách hình trên dây."""
+        response = await api_client.put(path, json=views_body(version, *edits), headers=stage.headers)
+        assert response.status_code == 200, response.text
+        views: list[dict[str, object]] = response.json()["views"]
+        return views
+
+    roof = edit_of(seeded.views[0], kind="roof")
+    drawn = {"fileId": seeded.file.id, "pageIndex": 1, "crop": CROP_FULL, "excluded": False, "kind": "roof"}
+    wire = await save(0, roof, drawn)
+    drawn["id"] = wire[1]["id"]
+    assert pages == [0, 1]
+    await save(1, roof | {"crop": NOISY_FULL}, drawn | {"excluded": True})
+    assert pages == [0, 1]
+    wire = await save(2, roof | {"crop": HALF}, drawn | {"pageIndex": 0})
+    assert pages[2:] == [0]
+    assert all("roofLines" in view for view in wire)
+    monkeypatch.setattr(analysis, "read_all_capped", _storage_down)
+    wire = await save(3, roof | {"kind": "other"}, drawn | {"pageIndex": 1})
+    assert pages[2:] == [0]
+    assert [view.get("roofLines") for view in wire] == [None, None]
+    rows = await _views(db_sessionmaker, seeded.drawing_set.id)
+    assert ["roofLines" in (row.machine or {}) for row in rows] == [False, False]
+    assert rows[0].machine["questions"] == ["NO_TEXT", "UNKNOWN_CODE"]
+
+
+def _stored_roof(crop: object, machine: object = None) -> DrawingSetViewRow:
+    """Hình mái đã lưu trên trang 0 của tệp `f`, mặc định đã có `roofLines`."""
+    saved = {"roofLines": {"status": "ok"}} if machine is None else machine
+    return DrawingSetViewRow(id="dwv_1", file_id="f", page_index=0, crop=crop, machine=saved, kind="roof")
+
+
+_SAVED_FULL: Final = {"x_ratio": 0.0, "y_ratio": 0.0, "width_ratio": 1.0, "height_ratio": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("view", "changes", "stale"),
+    [
+        (None, {}, False),
+        (_stored_roof(_SAVED_FULL, machine={"questions": []}), {"crop": HALF}, False),
+        (_stored_roof(_SAVED_FULL), {}, False),
+        (_stored_roof(_SAVED_FULL), {"crop": NOISY_FULL, "excluded": True}, False),
+        (_stored_roof(_SAVED_FULL), {"crop": {**CROP_FULL, "xRatio": 2e-4, "widthRatio": 0.9998}}, True),
+        (_stored_roof(_SAVED_FULL), {"pageIndex": 1}, True),
+        (_stored_roof(_SAVED_FULL), {"fileId": "g"}, True),
+        (_stored_roof({**_SAVED_FULL, "x_ratio": "0"}), {}, True),
+        (_stored_roof(None), {}, True),
+    ],
+)
+def test_stale_roof_lines_follows_the_view_region(
+    view: DrawingSetViewRow | None, changes: dict[str, object], stale: bool
+) -> None:
+    """NO-750: chỉ tệp, trang, khung (ngoài `ROOF_CROP_TOLERANCE`) làm nét mái cũ; khung đã lưu hỏng → coi là đổi."""
+    edit = ViewEditIn.model_validate(
+        {"fileId": "f", "pageIndex": 0, "crop": CROP_FULL, "excluded": False, "kind": "roof"} | changes
+    )
+    assert _stale_roof_lines(view, edit) is stale

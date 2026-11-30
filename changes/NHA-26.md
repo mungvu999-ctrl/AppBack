@@ -82,6 +82,8 @@ Phần đính chính, NO-752 và dòng lượt 5 viết sau lượt 5 (chỉ tà
   đổi với hình người vẽ): nét mái ứng với khung cũ. Nguyên nhân gốc: N59 chỉ đọc khi hình chưa có `roofLines`; so khung
   để đọc lại cần chịu được nhiễu số thực của client, không thì mỗi lượt lưu đọc lại PDF. Chủ: `apps/api/drawing_sets`
   (`set_review`). P3. Mở.
+  **Đóng 30/11/2026** (NHA-37): N59 đọc lại nét mái khi tệp, trang hay khung (dung sai `ROOF_CROP_TOLERANCE` = 1e-4)
+  của hình đã có `roofLines` đổi; đọc hỏng hay hình không còn là mái thì bỏ nét cũ. `excluded` không làm đọc lại.
 - NO-751 — Đọc nét mái ở N59 nằm trên đường request: tệp gốc tới `ORIGINAL_MAX_BYTES` (100 MB) vào RAM và một lần
   PDFium cho mỗi trang có hình mới thành mái, trong lúc giao dịch DB mở (chưa giữ khoá dòng bộ). Chỉ xảy ra một lần mỗi
   hình; chưa đo độ trễ trên PDF CAD thật. Đường nâng cấp: việc nền sau commit. Chủ: `apps/api/drawing_sets`. P3. Mở.

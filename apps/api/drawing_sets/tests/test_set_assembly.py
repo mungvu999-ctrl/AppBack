@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import assembly, jobs
@@ -494,6 +495,84 @@ async def test_assemble_marks_a_code_level_sql_error_like_any_other(
     assert (await _assembly(db_sessionmaker, house))[house.floors[0].view_id]["code"] == "FAILED"
 
 
+async def test_assemble_finishes_the_batch_then_raises_the_first_unknown_error(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review PR 147 finding 1: hai tầng lỗi lạ khác nhau → cả hai mang mục `FAILED`, tầng lành sau chúng vẫn có mái,
+    và lỗi **đầu tiên** nổi lên sau khi cả lô đã chạy; lượt sau không còn việc."""
+    house = await _house(db_sessionmaker, fake_clock, _Plan(), _Plan(), _Plan())
+    first, second, good = house.floors
+    errors: dict[str, Exception] = {first.row.level_id: TypeError("đầu"), second.row.level_id: KeyError("sau")}
+    real = assembly.build_roof
+
+    def flaky(layer: SpatialLayer, spec: RoofSpec, level: LevelSpec | None, **kwargs: Any) -> Any:
+        """Dựng mái thật, trừ hai tầng đầu ném lỗi lạ."""
+        if kwargs["level_id"] in errors:
+            raise errors[kwargs["level_id"]]
+        return real(layer, spec, level, **kwargs)
+
+    monkeypatch.setattr(assembly, "build_roof", flaky)
+    with pytest.raises(TypeError, match="đầu"):
+        await assemble_sets(db_sessionmaker, fake_clock)
+    stored = await _assembly(db_sessionmaker, house)
+    assert [stored[floor.view_id]["code"] for floor in house.floors] == ["FAILED", "FAILED", "BUILT"]
+    assert len((await _document(db_sessionmaker, good)).layer.roofs) == 1
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter()
+
+
+@pytest.mark.parametrize(
+    ("error", "deferred"),
+    [(PoolTimeoutError("QueuePool limit reached"), True), (ConnectionResetError("kho ngoài DB"), False)],
+)
+async def test_assemble_defers_only_database_infrastructure_errors(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch, error: Exception, deferred: bool
+) -> None:
+    """Review PR 147 finding 2: hết pool kết nối (`sqlalchemy.exc.TimeoutError`, không phải `DBAPIError`) → `DEFERRED`,
+    không lưu gì; lỗi kết nối **ngoài** DB (`OSError`) là lỗi lạ: mục `FAILED` rồi nổi lên."""
+    house = await _house(db_sessionmaker, fake_clock)
+
+    async def failing(*_: object) -> str:
+        """Lượt ráp giả ném `error`."""
+        raise error
+
+    monkeypatch.setattr(assembly, "_assemble_floor", failing)
+    if deferred:
+        assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"DEFERRED": 1})
+        assert await _assembly(db_sessionmaker, house) == {}
+    else:
+        with pytest.raises(ConnectionResetError):
+            await assemble_sets(db_sessionmaker, fake_clock)
+        assert (await _assembly(db_sessionmaker, house))[house.floors[0].view_id]["code"] == "FAILED"
+
+
+async def test_mark_failed_keeps_a_result_another_sweep_just_stored(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """Review PR 147 finding 3: mục đang lưu đã mang đúng bộ ba của tầng hỏng với mã khác `FAILED` (lượt quét chồng
+    vừa ráp xong) → giữ nguyên; bộ ba khác, hay mục đang lưu cũng là `FAILED`, thì ghi mục đánh dấu hỏng như cũ."""
+    house = await _house(db_sessionmaker, fake_clock)
+    (floor,) = house.floors
+    await assemble_sets(db_sessionmaker, fake_clock)
+    entry = (await _assembly(db_sessionmaker, house))[floor.view_id]
+    item = assembly._Planned(
+        house.set_id,
+        floor.view_id,
+        floor.row.pk,
+        floor.row.level_id,
+        entry["runId"],
+        entry["revision"],
+        entry["heightMm"],
+    )
+    await assembly._mark_failed(db_sessionmaker, item)
+    assert (await _assembly(db_sessionmaker, house))[floor.view_id] == entry
+    later = replace(item, revision=item.revision + 1)
+    await assembly._mark_failed(db_sessionmaker, later)
+    marker = (await _assembly(db_sessionmaker, house))[floor.view_id]
+    assert marker == entry | {"code": "FAILED", "revision": later.revision, "hits": []}
+    await assembly._mark_failed(db_sessionmaker, later)
+    assert (await _assembly(db_sessionmaker, house))[floor.view_id] == marker
+
+
 async def test_assemble_marks_nothing_on_a_set_that_left_confirmed(
     db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -554,6 +633,36 @@ async def test_assemble_respects_the_batch_limit(db_sessionmaker: Maker, fake_cl
     assert len(await _assembly(db_sessionmaker, house)) == 3
 
 
+async def _newer_set(maker: Maker, house: _House, *floors: _Floor, roofs: bool | None) -> tuple[str, list[str]]:
+    """Bộ `confirmed` mới hơn `house` nhắm lại các tầng `floors` (mỗi tầng một hình); trả id bộ và id các hình.
+
+    `roofs`: `True` — bản đóng băng mang mái `hip` cho mọi hình; `False` — bản đóng băng đọc được mà không mái nào
+    (người duyệt bỏ mái, NO-602); `None` — không có `building` (xác nhận của FE cũ).
+    """
+    async with maker() as db:
+        newer = await make_drawing_set(db, project=house.project, status="confirmed")
+        file = await make_set_file(db, drawing_set=newer, status="complete")
+        views: list[str] = []
+        for ord_, floor in enumerate(floors):
+            upload = await make_upload(db, project=house.project, floor=floor.row, status="complete")
+            view = await make_set_view(
+                db,
+                file=file,
+                ord=ord_,
+                kind="plan",
+                kind_confidence=1.0,
+                target_mode="floor",
+                target_floor_pk=floor.row.pk,
+                upload_id=upload.id,
+            )
+            views.append(view.id)
+        if roofs is not None:
+            newer.building = _frozen([_spec(view_id, _Plan(form="hip")) for view_id in views] if roofs else [])
+        await db.commit()
+        assert newer.id > house.set_id
+        return newer.id, views
+
+
 async def test_assemble_only_the_newest_confirmed_set_roofs_a_shared_floor(
     db_sessionmaker: Maker, fake_clock: FakeClock
 ) -> None:
@@ -562,30 +671,14 @@ async def test_assemble_only_the_newest_confirmed_set_roofs_a_shared_floor(
     house = await _house(db_sessionmaker, fake_clock)
     (floor,) = house.floors
     await assemble_sets(db_sessionmaker, fake_clock)
-    async with db_sessionmaker() as db:
-        newer = await make_drawing_set(db, project=house.project, status="confirmed")
-        file = await make_set_file(db, drawing_set=newer, status="complete")
-        upload = await make_upload(db, project=house.project, floor=floor.row, status="complete")
-        view = await make_set_view(
-            db,
-            file=file,
-            kind="plan",
-            kind_confidence=1.0,
-            target_mode="floor",
-            target_floor_pk=floor.row.pk,
-            upload_id=upload.id,
-        )
-        newer.building = _frozen([_spec(view.id, _Plan(form="hip"))])
-        await db.commit()
-        newer_id = newer.id
-    assert newer_id > house.set_id
+    newer_id, (view_id,) = await _newer_set(db_sessionmaker, house, floor, roofs=True)
 
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
     (roof,) = (await _document(db_sessionmaker, floor)).layer.roofs
     assert (roof.id, roof.nodes[1]["roofType"]) == (roof_id(floor.row.pk), "hip")
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter()
     stored = await _assembly(db_sessionmaker, _House(newer_id, house.project, house.user, ()))
-    assert stored[view.id]["code"] == "BUILT"
+    assert stored[view_id]["code"] == "BUILT"
 
 
 async def test_assemble_a_newer_set_without_a_roof_does_not_take_the_floor(
@@ -596,27 +689,44 @@ async def test_assemble_a_newer_set_without_a_roof_does_not_take_the_floor(
     house = await _house(db_sessionmaker, fake_clock)
     (floor,) = house.floors
     await assemble_sets(db_sessionmaker, fake_clock)
-    async with db_sessionmaker() as db:
-        newer = await make_drawing_set(db, project=house.project, status="confirmed")
-        file = await make_set_file(db, drawing_set=newer, status="complete")
-        upload = await make_upload(db, project=house.project, floor=floor.row, status="complete")
-        await make_set_view(
-            db,
-            file=file,
-            kind="plan",
-            kind_confidence=1.0,
-            target_mode="floor",
-            target_floor_pk=floor.row.pk,
-            upload_id=upload.id,
-        )
-        await db.commit()
-        assert newer.id > house.set_id
+    await _newer_set(db_sessionmaker, house, floor, roofs=None)
 
     await _human_write(db_sessionmaker, house, floor, fake_clock, rooms=(_room(floor.row.level_id, WIDER),))
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
     (roof,) = (await _document(db_sessionmaker, floor)).layer.roofs
     assert roof.nodes[1]["width"] == 9.7
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter()
+
+
+async def test_assemble_a_newer_set_that_drops_the_roof_retires_the_old_ai_roof(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """NO-602: bộ mới hơn nhắm hai tầng mà bản đóng băng không mang mái → bộ cũ gỡ mái AI chưa sửa, mái đã duyệt giữ
+    nguyên (M-11), cả hai lưu `OUT_OF_SCOPE`; lượt sau im; bộ mới bị xoá thì mái AI được dựng lại."""
+    house = await _house(db_sessionmaker, fake_clock, _Plan(), _Plan())
+    untouched, approved = house.floors
+    await assemble_sets(db_sessionmaker, fake_clock)
+    (roof,) = (await _document(db_sessionmaker, approved)).layer.roofs
+    kept = roof.model_copy(update={"source": "human", "reviewed": True})
+    await _human_write(db_sessionmaker, house, approved, fake_clock, roofs=(kept,))
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})  # chỉ lưu bộ ba mới
+    newer_id, _ = await _newer_set(db_sessionmaker, house, untouched, approved, roofs=False)
+
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"OUT_OF_SCOPE": 2})
+    assert (await _document(db_sessionmaker, untouched)).layer.roofs == ()
+    assert (await _document(db_sessionmaker, approved)).layer.roofs == (kept,)
+    entry = (await _assembly(db_sessionmaker, house))[untouched.view_id]
+    assert (entry["code"], entry["roofIds"], entry["userRemoved"]) == ("OUT_OF_SCOPE", [], False)
+    held = (await _assembly(db_sessionmaker, house))[approved.view_id]  # mái đã duyệt: lịch sử M-11 vẫn giữ
+    assert (held["code"], held["roofIds"]) == ("OUT_OF_SCOPE", [roof.id])
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter()
+
+    async with db_sessionmaker() as db:
+        row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == newer_id))).scalar_one()
+        row.deleted_at = fake_clock.now()
+        await db.commit()
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 2})
+    assert len((await _document(db_sessionmaker, untouched)).layer.roofs) == 1
 
 
 async def test_assemble_two_sweeps_at_once_write_one_roof(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
@@ -887,3 +997,29 @@ def test_assemble_drawing_sets_smoke(
     assert len(document.layer.roofs) == 1
     logged = [record.__dict__["floors"] for record in caplog.records if record.msg == "drawing_sets_assembled"]
     assert logged == [{"BUILT": 1}]
+
+
+@pytest.mark.parametrize("broken", ["assemble", "stack"])
+def test_assemble_drawing_sets_runs_every_step_when_one_raises(monkeypatch: pytest.MonkeyPatch, broken: str) -> None:
+    """Review PR 147 finding 1: bước ráp mái (hay chồng tầng) ném lỗi lạ → các bước sau của hàm lịch vẫn chạy trong
+    chu kỳ đó, rồi lỗi nổi lên (R-16)."""
+    calls: list[str] = []
+
+    def step(name: str) -> Callable[..., Awaitable[Counter[str]]]:
+        """Bước giả: ghi tên, ném khi là bước `broken`."""
+
+        async def run(*_: object) -> Counter[str]:
+            """Một lượt của bước giả."""
+            calls.append(name)
+            if name == broken:
+                raise TypeError(name)
+            return Counter()
+
+        return run
+
+    monkeypatch.setattr(jobs, "worker_sessionmaker", lambda: None)
+    for name, attr in (("assemble", "assemble_sets"), ("stack", "stack_sets"), ("lower", "roof_lower_floors")):
+        monkeypatch.setattr(jobs, attr, step(name))
+    with pytest.raises(TypeError, match=broken):
+        jobs.assemble_drawing_sets()
+    assert calls == ["assemble", "stack", "lower"]

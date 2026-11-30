@@ -9,7 +9,7 @@ nhận (N59); ở đây chỉ giữ kiểu dữ liệu để JSONB hỏng bị t
 import hashlib
 import unicodedata
 from collections.abc import Mapping, Sequence
-from typing import Final, Literal
+from typing import Final
 
 from pydantic import Field
 
@@ -18,8 +18,7 @@ from packages.domain.drawing_set.building import BuildingProposal, Source, propo
 from packages.domain.drawing_set.proposal import HouseView, SectionView
 from packages.domain.drawing_set.rules import RuleHit
 from packages.domain.spatial.model import DomainModel
-
-type RoofForm = Literal["flat", "shed", "gable", "hip"]
+from packages.domain.spatial.roof_build import RoofForm
 
 ROOF_FIELDS: Final = (
     "form",

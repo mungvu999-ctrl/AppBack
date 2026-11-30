@@ -37,8 +37,9 @@ jobs:
     timeout-minutes: 20
     env:
       BENCH_GATE: ${{ vars.BENCH_GATE || 'auto' }}
-      BENCH_ROOT: ${{ runner.temp }}/bench-data
     steps:
+      # `env` cấp job không có ngữ cảnh `runner` (tệp workflow hỏng, đỏ sau 0 giây): đặt `BENCH_ROOT` cho các bước sau.
+      - run: echo "BENCH_ROOT=$RUNNER_TEMP/bench-data" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # job chỉ đọc, không push

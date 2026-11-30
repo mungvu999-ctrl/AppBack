@@ -199,14 +199,15 @@ def dominant(levels: Sequence[float], near_zero: bool = False) -> float | None:
 
 # ---------------------------------------------------------------- quy ước đánh số của bộ
 def _has(views: Sequence[PlanView], pattern: str) -> bool:
-    """Có tên hình nào khớp mẫu."""
-    return any(re.search(pattern, _norm(v)) for v in views)
+    """Có tên mặt bằng (`kind == "plan"`) nào khớp mẫu. Hình loại khác được giữ làm `PlanView` (mặt cắt độ tin thấp)
+    không nêu quy ước của bộ: `SECTION A-A MAIN LEVEL` là nhãn cốt trên mặt cắt, không phải trệt kiểu Mỹ (NO-609)."""
+    return any(v.title is not None and v.title.kind == "plan" and re.search(pattern, v.title.norm) for v in views)
 
 
 def _decide(views: Sequence[PlanView]) -> str:
     """Quy ước do tên hình nêu: "trệt" và "tầng/lầu 1" trên HAI hình khác nhau -> "tret_plus_tang1" (một tên
     nêu cả hai, "TẦNG 1 (TRỆT)", là tầng trệt và không bật quy ước: soát mã F1); first floor hoặc main
-    floor/level (trệt kiểu Mỹ/Canada, `titles._GROUND`) mà không có ground -> "us_english"."""
+    floor/level (trệt kiểu Mỹ/Canada, `titles._GROUND`) trên tên mặt bằng mà không có ground -> "us_english"."""
     marks = [(bool(re.search(_GROUND_WORD, n)), bool(re.search(_FIRST_WORD, n))) for n in map(_norm, views)]
     if any(g and not f for g, f in marks) and any(f and not g for g, f in marks):
         return "tret_plus_tang1"

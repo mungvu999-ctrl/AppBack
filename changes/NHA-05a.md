@@ -63,6 +63,7 @@ hình ghi `+5.200`, đề xuất 3300, nguồn `section`). Trước lát này vi
 ## Nợ và việc chưa làm
 
 - NO-580 — `propose_building`, `rules.py` chưa có nơi dùng trong mã sản phẩm (lệch R-10 theo thiết kế §5). Chủ:
-  NHA-05b / NHA-06. P3. Mở.
+  NHA-05b / NHA-06. P3. **Đã sửa** 30/11/2026: `propose_building` có nơi dùng từ NHA-06a; phần còn lại
+  (`t04_one_plan_per_storey`) xoá ở NHA-18.
 - NO-581 — Đếm tầng trên thang cốt (T-02) và suy hệ đơn vị (T-06) chưa đo trên bộ thật nào; chỉ có ca tổng hợp. Chủ:
   NHA-05b (từ khoá cốt) và NHA-10 (đo). P2. Mở.

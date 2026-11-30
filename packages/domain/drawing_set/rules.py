@@ -55,7 +55,7 @@ RULES: Final[Mapping[str, Rule]] = {
         Rule("T-01", "error", 50),  # chồng lấn là lỗi; hở cùng dung sai chỉ là cảnh báo
         Rule("T-02", "warning"),
         Rule("T-03", "warning"),
-        Rule("T-04", "error"),
+        Rule("T-04", "error"),  # không có hàm ở đây: N60 (`confirm._plan`) trả 422 khi hai hình cùng một tầng đích
         Rule("T-05", "warning", 250),
         Rule("T-06", "warning"),
         Rule("T-07", "warning"),
@@ -112,14 +112,6 @@ def t03_height(ref: str, height_mm: int) -> RuleHit | None:
     """T-03: chiều cao tầng nằm trong 2,4-4,6 m."""
     low, high = HEIGHT_OK_MM
     return None if low <= height_mm <= high else _hit("T-03", (ref,), (height_mm,))
-
-
-def t04_one_plan_per_storey(targets: Mapping[str, str]) -> list[RuleHit]:
-    """T-04: mỗi tầng một mặt bằng đại diện. `targets`: hình → đích tầng người duyệt gán; hai hình một đích là lỗi."""
-    views: dict[str, list[str]] = {}
-    for view, target in targets.items():
-        views.setdefault(target, []).append(view)
-    return [_hit("T-04", refs, (target,)) for target, refs in views.items() if len(refs) > 1]
 
 
 def t05_sources(ref: str, values_mm: Sequence[int]) -> RuleHit | None:

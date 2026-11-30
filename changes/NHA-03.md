@@ -92,4 +92,4 @@ Chẩn đoán trên **tập dev** (không nhìn tập test), 78 hình có đáp 
   được giữ làm `PlanView`, kể cả hình loại khác mặt bằng có độ tin thấp: mặt cắt tên `SECTION A-A MAIN LEVEL` trong bộ
   có `SECOND FLOOR PLAN` và không có chữ trệt cũng bật `us_english` (merge-review PR 123 lượt 2). Có cốt thì
   `_level_ok` sửa lại; không có cốt thì tầng bị hỏi (độ tin dưới 0,7). Lỗ có sẵn với `FIRST FLOOR`. Sửa: chỉ xét hình
-  `kind == "plan"`. Chủ: lát riêng. P3. Mở.
+  `kind == "plan"`. Chủ: lát riêng. P3. **Đã sửa** 30/11/2026 (NHA-18): `_has` chỉ xét tên mặt bằng.

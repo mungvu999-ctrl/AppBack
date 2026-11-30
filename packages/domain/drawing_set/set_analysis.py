@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+from packages.domain.drawing_set.building import level_texts
 from packages.domain.drawing_set.page_kind import PageKind, classify_page
 from packages.domain.drawing_set.proposal import (
     NO_TEXT,
@@ -246,6 +247,9 @@ def solve_set(pages: Sequence[PageReading]) -> tuple[list[ViewGuess], dict[int, 
     (`tools/bench/muc3/predict.py`, NHA-00) không đo được nếu chỉ có `guess_views`. Bộ không có mặt bằng → `{}`.
     """
     views = [view for index, page in enumerate(pages) for view in _views(index, page)]
+    # Bộ imperial: `1,500` là số hàng nghìn, không phải cốt cho loại hình hay số tầng (NHA-17).
+    kept = level_texts([view.texts for view in views])
+    views = [replace(view, texts=tuple(texts)) for view, texts in zip(views, kept, strict=True)]
     blocks = [_block(read_title_block(page.texts)) if page.read else {} for page in pages]
     guesses = [_guess(view, pages[view.page].size, blocks[view.page]) for view in views]
     plans = [(i, view) for i, (view, guess) in enumerate(zip(views, guesses, strict=True)) if guess.kind == "plan"]

@@ -245,13 +245,35 @@ def test_bare_feet_axis_labels_do_not_make_the_set_imperial() -> None:
     assert propose_building([_view("a", "FIRST FLOOR PLAN", "EL. 100'")]).unit_system.value == "imperial"
 
 
-@pytest.mark.parametrize("thousands", ["1,500", "3,780", "9,215"])
+@pytest.mark.parametrize("thousands", ["1,500", "3,780", "9,215", "1, 500", "1 ,500"])
 def test_us_thousands_are_not_metric_levels(thousands: str) -> None:
     """NHA-16: số Mỹ có dấu phẩy hàng nghìn (`1,500`) mơ hồ giữa hàng nghìn và cốt mét viết dấu phẩy, nên không là bằng
-    chứng hệ mét: một chữ feet-inch vẫn cho imperial 0,9, không T-06 (bộ Carpinteria lật sang mét vì chuỗi này)."""
+    chứng hệ mét: một chữ feet-inch vẫn cho imperial 0,9, không T-06 (bộ Carpinteria lật sang mét vì chuỗi này).
+    NHA-17: OCR chèn khoảng trắng (`1, 500`) vẫn là cốt 1,5 m với `parse_level` nên cũng phải bị loại."""
     proposal = propose_building([_view("a", "FIRST FLOOR PLAN", "10'-6\"", thousands)])
     assert (proposal.unit_system.value, proposal.unit_system.confidence) == ("imperial", 0.9)
     assert "T-06" not in codes(proposal)
+
+
+@pytest.mark.parametrize("thousands", ["1,500", "1, 500"])
+def test_imperial_set_does_not_read_thousands_as_levels(thousands: str) -> None:
+    """NHA-17: trên bộ imperial, `1,500` không là cốt 1,5 m cho tầng, ứng viên cốt hay thang cốt mặt cắt: đề xuất y như
+    khi chuỗi đó vắng mặt (mặt cắt chỉ có các số đó thành mặt cắt không chữ)."""
+    feet = "10'-6\""
+    numbers = (thousands, "4,500", "7,500")
+    side = _section(*zip(numbers, (1000.0, 670.0, 340.0), strict=True))
+    noisy = [_view("f0", "FIRST FLOOR PLAN", feet, *numbers), _view("f1", "SECOND FLOOR PLAN", feet, position=1)]
+    clean = [_view("f0", "FIRST FLOOR PLAN", feet), _view("f1", "SECOND FLOOR PLAN", feet, position=1)]
+    proposal = propose_building(noisy, [side], order_known=True)
+    assert proposal.unit_system.value == "imperial"
+    assert proposal == propose_building(clean, [SectionView((), side.size)], order_known=True)
+
+
+def test_metric_set_still_reads_comma_levels() -> None:
+    """NHA-17 không đổi bản vẽ Việt Nam: bộ hệ mét vẫn đọc cốt không dấu dấu phẩy (`3,300`) làm cốt tầng."""
+    proposal = propose_building(_stack("±0.000", "3,300"), order_known=True)
+    assert proposal.unit_system.value == "metric"
+    assert [floor.elevation_mm for floor in proposal.floors] == [0, 3300]
 
 
 def test_metric_level_marks_still_count() -> None:

@@ -531,6 +531,7 @@ Ba giới hạn phải ghi trong báo cáo cuối: (1) dữ liệu là bản v�
 | M-17 | Thông số mái tự nhất quán | Lỗi | Đề xuất | Cốt đỉnh > cốt diềm; dạng dốc thì độ dốc ≥ 5 %; độ dốc < 85° | Chặn xác nhận, người dùng sửa số |
 | M-18 | Bộ có hình mặt bằng mái thì mái không được là mặc định | Cảnh báo | Đề xuất | Có hình loại `roof` mà `RoofSpec` vắng hoặc dạng đến từ mặc định | `ROOF_FORM_UNSURE` kèm hình mái để người dùng chọn dạng |
 | M-19 | Độ dốc ghi dạng nhập nhằng phải được chọn | Cảnh báo | Đề xuất | Parser báo dạng `a:b` không có mẫu số 12 | `ROOF_SLOPE_AMBIGUOUS`, người dùng chọn cách đọc |
+| M-20 | Số mái người duyệt nhập phải áp được vào một mái | Cảnh báo | Đề xuất | Quyết định mái có số (không `skip`) cho hình mặt bằng không được đề xuất mái (NHA-17, NO-603) | Số bị bỏ; cảnh báo kèm tên các trường, người duyệt "Đã xem" |
 
 ---
 

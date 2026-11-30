@@ -14,6 +14,7 @@ import itertools
 import math
 import re
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from typing import Final, Literal, Self, cast
 
 from pydantic import Field, model_validator
@@ -36,6 +37,7 @@ from packages.domain.drawing_set.rules import (
     m17_consistent,
     m18_roof_plan,
     m19_ambiguous,
+    m20_orphan_roof,
     t01_stack,
     t02_storey_count,
     t03_height,
@@ -70,7 +72,8 @@ _BARE_FEET: Final = re.compile(
     "[+\\-\N{MINUS SIGN}\N{EN DASH}]?\\s*\\d{1,3}\\s*['\N{RIGHT SINGLE QUOTATION MARK}\N{PRIME}]"
 )
 # Số không dấu viết dấu phẩy + đúng ba chữ số (`1,500`): cốt mét viết dấu phẩy, hay số hàng nghìn của bản vẽ Mỹ
-# (bảng diện tích, khoảng cách). Mơ hồ nên không là bằng chứng hệ mét (NHA-16); cốt có dấu và `3.600` vẫn tính.
+# (bảng diện tích, khoảng cách). Mơ hồ nên không là bằng chứng hệ mét (NHA-16), và trên bộ imperial không là cốt
+# (NHA-17); cốt có dấu và `3.600` vẫn tính. So trên chữ đã bỏ mọi khoảng trắng như `levels.parse_level` (`1, 500`).
 _THOUSANDS: Final = re.compile(r"\d{1,2},\d{3}")
 _UNIT_SURE: Final = 0.9
 _UNIT_MIXED: Final = 0.5
@@ -224,18 +227,40 @@ def _section_storeys(rungs_mm: Sequence[int]) -> int | None:
     return count or None
 
 
+def _thousands(text: str) -> bool:
+    """Chữ là số không dấu dạng `d,ddd` (kể cả OCR chèn khoảng trắng: `1, 500`, `1 ,500`): mơ hồ giữa hai hệ."""
+    return _THOUSANDS.fullmatch("".join(text.split())) is not None
+
+
 def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit | None]:
-    """Hệ đơn vị của cả bộ từ chữ: đếm chữ feet-inch và cốt mét. Lẫn hai hệ hoặc không có gì thì kèm vi phạm T-06."""
+    """Hệ đơn vị của cả bộ từ chữ: đếm chữ feet-inch và cốt mét. Lẫn hai hệ hoặc không có gì thì kèm vi phạm T-06.
+
+    Feet trần (`1'`) không tính là feet-inch; cốt không dấu dạng `d,ddd` (`1,500`, `1, 500`) không tính là cốt mét
+    vì có thể là số hàng nghìn của bản vẽ Mỹ (NHA-16, NHA-17). Hoà số lượng thì giữ mét.
+    """
     metric = imperial = 0
     for texts in pages:
         feet = [item for item in texts if parse_feet_inch(item.text) is not None]
         imperial += sum(_BARE_FEET.fullmatch(item.text.strip()) is None for item in feet)
         marks = levels_from_texts([item for item in texts if item not in feet])
-        metric += sum(_THOUSANDS.fullmatch(mark.text.strip()) is None for mark in marks)
+        metric += sum(not _thousands(mark.text) for mark in marks)
     hit = t06_units(metric, imperial)
     confidence = _UNIT_SURE if hit is None else _UNIT_MIXED if metric or imperial else _UNIT_UNKNOWN
     value = "imperial" if imperial > metric else "metric"
     return Measured(value=value, confidence=confidence, source="plan" if metric or imperial else "default"), hit
+
+
+def level_texts[T: OcrText](pages: Sequence[Sequence[T]], unit: Measured | None = None) -> list[Sequence[T]]:
+    """Chữ của từng hình để đọc cốt: bộ imperial bỏ chữ `d,ddd` không dấu, vì ở đó đó là số hàng nghìn chứ không phải
+    cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt. `unit`: hệ đã quyết trên chính `pages` (người gọi đã
+    có thì truyền vào để khỏi đếm lại); vắng thì tính bằng `_unit_system`.
+
+    Lọc ở nơi đã thấy cả bộ (`propose_building`, `set_analysis.solve_set`), không ở `levels.py`: đọc một hình riêng lẻ
+    không biết hệ đơn vị, và bản vẽ Việt Nam viết cốt dấu phẩy thập phân.
+    """
+    if (unit or _unit_system(pages)[0]).value != "imperial":
+        return list(pages)
+    return [tuple(item for item in texts if not _thousands(item.text)) for texts in pages]
 
 
 def _assumed(value: float | str, source: Literal["convention", "default"]) -> Measured:
@@ -346,8 +371,13 @@ def _wall_top(level: LevelSpec | None) -> Measured | None:
     return Measured(value=top, confidence=height.confidence, source=height.source, view_ids=(level.level_ref,))
 
 
-def _roof_asks(spec: RoofSpec, reading: RoofReading, top: Measured | None) -> list[RuleHit | None]:
-    """Luật của riêng một mái, kiểm trên giá trị đang hiệu lực (kể cả số người duyệt nhập): M-07, M-09, M-17, M-02."""
+def _roof_asks(spec: RoofSpec, reading: RoofReading, level: LevelSpec | None) -> list[RuleHit | None]:
+    """Luật của riêng một mái, kiểm trên giá trị đang hiệu lực (kể cả số người duyệt nhập): M-07, M-09, M-17, M-02.
+
+    M-02 cần đỉnh tường (`_wall_top`), tức tầng `level` có cả cốt lẫn chiều cao.
+    """
+    top = _wall_top(level)
+    floor = None if level is None or level.elevation_mm is None else int(level.elevation_mm.value)
     view, form, pitch = spec.level_ref, str(spec.form.value), float(spec.pitch_deg.value)
     eave = None if spec.eave_elevation_mm is None else int(spec.eave_elevation_mm.value)
     ridge = None if spec.ridge_elevation_mm is None else int(spec.ridge_elevation_mm.value)
@@ -356,7 +386,7 @@ def _roof_asks(spec: RoofSpec, reading: RoofReading, top: Measured | None) -> li
         m07_flat_drain(view, form, drains=reading.drains),
         None if form == "flat" else m09_min_pitch(view, pitch, material),
         m17_consistent(view, form, pitch, eave, ridge),
-        None if eave is None or top is None else m02_eave(view, eave, int(top.value)),
+        None if eave is None or top is None or floor is None else m02_eave(view, eave, int(top.value), floor_mm=floor),
     ]
 
 
@@ -422,7 +452,7 @@ def _roofs(
         )
         typed = {field: _reviewed(value, view) for field, value in edits.get(view, {}).items()}
         roofs.append(machine.model_copy(update=typed))
-        asks += _roof_asks(roofs[-1], reading, top)
+        asks += _roof_asks(roofs[-1], reading, levels.get(view))
     if targets and not roofs:  # người duyệt bỏ hết mái: không còn gì để hỏi hay để chọn nguồn
         return [], [], []
     sources = [spec.form.source for spec in roofs]
@@ -450,7 +480,7 @@ def propose_building(
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
     `order_known` như `solve_house`. Các hình trong `roofs` và mọi mặt cắt là nguồn chữ của mái; hình máy tự xếp là
-    mái trong `views` thì không (NHA-06a).
+    mái trong `views` thì không (NHA-06a). Bộ imperial đọc cốt trên chữ đã lọc của `level_texts` (NHA-17).
 
     Quyết định của người duyệt (NHA-06b; gói sẵn ở `decisions.decide`): `picks` = khoá mâu thuẫn
     (`elevationMm:<hình>`, `pitchDeg:<hình>`) → nguồn đã chọn; `levels` = hình → (cốt, chiều cao) họ nhập, `None` là
@@ -459,11 +489,16 @@ def propose_building(
     `roofs` của kết quả, và mọi luật kiểm trên giá trị đó: nhập cốt khác thì chiều cao tầng dưới không còn khớp,
     phải thấy ngay ở T-01. Số đã nhập thì trường đó hết mâu thuẫn và hết câu hỏi "giá trị giả định".
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn), T-06, T-07 và M-02, M-03, M-05, M-06, M-07,
-    M-09, M-17, M-18, M-19. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
+    M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
     Raises:
         ValueError: hai hình trùng `floor_id` (từ `solve_house`).
     """
+    original = [*(view.texts for view in views), *(section.texts for section in sections)]
+    unit_system, unit_hit = _unit_system(original)
+    pages = level_texts(original, unit_system)
+    views = [replace(view, texts=texts) for view, texts in zip(views, pages[: len(views)], strict=True)]
+    sections = [replace(section, texts=texts) for section, texts in zip(sections, pages[len(views) :], strict=True)]
     floors = solve_house(views, order_known=order_known, sections=sections).floors
     sides = [side_levels(section.texts, section.size) for section in sections]
     rungs_mm = sorted({round(level * 1000) for side in sides for level in side})
@@ -512,15 +547,20 @@ def propose_building(
             if floor.storey_no is not None and floor.storey_no >= 1 and floor.storey_label not in _ROOFTOP
         }
     )
-    unit_system, unit_hit = _unit_system([*texts.values(), *(section.texts for section in sections)])
     for hit in (t02_storey_count(plans, _section_storeys(rungs_mm)), unit_hit):
         if hit is not None:
             hits.append(hit)
     reading = read_roof({view.floor_id: view.texts for view in roofs}, sections)
     imperial = unit_system.value == "imperial"
+    edits = roof_edits or {}
     specs, roof_conflicts, roof_hits = _roofs(
-        floors, storeys, reading, current, imperial=imperial, picked=picked, edits=roof_edits or {}, skipped=skip_roofs
+        floors, storeys, reading, current, imperial=imperial, picked=picked, edits=edits, skipped=skip_roofs
     )
+    roofed = {spec.level_ref for spec in specs}
+    for ref, fields in edits.items():  # hình đã mất khỏi bộ thì `decisions.blockers` chặn, không báo ở đây
+        lost = ref in current and ref not in roofed and ref not in skip_roofs
+        if lost and (orphan := m20_orphan_roof(ref, list(fields))) is not None:
+            roof_hits.append(orphan)
     return BuildingProposal(
         unit_system=unit_system,
         floors=floors,

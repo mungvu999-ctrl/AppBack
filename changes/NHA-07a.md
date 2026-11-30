@@ -125,9 +125,9 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   trên cùng ở bộ đó, không gỡ mái AI chưa sửa của bộ cũ trên tầng ấy (mái vẫn được dựng lại theo tường). Chủ: lát
   riêng. P3. Mở.
 - NO-603 — Quyết định mái (không phải `skip`) cho hình không được đề xuất mái bị bỏ qua im lặng: không chặn, số người
-  duyệt nhập mất (finding 8; `building.py:406`, `decisions.py:117-120`). Chủ: NHA-06b. P3. Mở.
+  duyệt nhập mất (finding 8; `building.py:406`, `decisions.py:117-120`). Chủ: NHA-06b. P3. **Đã sửa** ở NHA-17.
 - NO-604 — Cốt diềm người duyệt nhập (finding 9): tầng không có cốt thì bị thay im lặng bằng chiều cao tầng; thấp hơn
-  cốt tầng thì mái nằm dưới sàn (M-02 chỉ là cảnh báo). Chủ: NHA-06b / `roof_nodes`. P3. Mở.
+  cốt tầng thì mái nằm dưới sàn (M-02 chỉ là cảnh báo). Chủ: NHA-06b / `roof_nodes`. P3. **Đã sửa** ở NHA-17.
 - NO-605 — Khoá cảnh báo M-19 ghép chữ OCR thô; chữ có ký tự điều khiển thì client không gửi lại được trong `seen`
   (mẫu `PRINTABLE` từ chối 422), N60 kẹt ở `building.warnings` trừ khi nhập độ dốc (finding 10, chưa lần OCR có trả ký
   tự ấy không). Chủ: NHA-06b. P3. Mở.

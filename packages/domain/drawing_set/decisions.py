@@ -107,9 +107,22 @@ def hit_key(hit: RuleHit) -> str:
     return key if len(key) <= KEY_MAX else f"{hit.code}|sha256:{hashlib.sha256(key.encode()).hexdigest()}"
 
 
+def _unplaced_eave(roof: RoofDecision, proposal: BuildingProposal) -> bool:
+    """Cốt diềm nhập cho một mái đang đề xuất mà tầng của nó chưa có cốt (NO-604): lúc ráp không đặt được diềm so với
+    sàn và nó bị thay bằng chiều cao tầng, nên chặn tới khi người duyệt nhập cốt tầng (thẻ mái và dòng tầng đều hiện).
+
+    Số mái cho hình không có mái không chặn ở đây mà là cảnh báo M-20 của đề xuất: AppFront không có ô để xoá số đó.
+    """
+    if roof.skip or roof.eave_elevation_mm is None or roof.level_ref not in {s.level_ref for s in proposal.roofs}:
+        return False
+    level = next((level for level in proposal.levels if level.level_ref == roof.level_ref), None)
+    return level is None or level.elevation_mm is None
+
+
 def blockers(proposal: BuildingProposal, decisions: Decisions | None) -> list[str]:
-    """Những gì còn chặn xác nhận, theo thứ tự: quyết định trỏ tới hình không còn (`decision:<hình>`), mâu thuẫn chưa
-    chọn nguồn (`conflict:<khoá>`), vi phạm mức lỗi (`error:<khoá>`), cảnh báo chưa xem (`warning:<khoá>`).
+    """Những gì còn chặn xác nhận, theo thứ tự: quyết định trỏ tới hình không còn hay cốt diềm chưa đặt được
+    (`decision:<hình>`, `_unplaced_eave`), mâu thuẫn chưa chọn nguồn (`conflict:<khoá>`), vi phạm mức lỗi
+    (`error:<khoá>`), cảnh báo chưa xem (`warning:<khoá>`, kể cả M-20 số mái bị bỏ).
 
     `proposal` phải là kết quả của `decide` với chính `decisions` này. Gợi ý (`hint`) không bao giờ chặn.
     """
@@ -118,6 +131,11 @@ def blockers(proposal: BuildingProposal, decisions: Decisions | None) -> list[st
     seen = set(chosen.seen)
     refs = [level.level_ref for level in chosen.levels] + [roof.level_ref for roof in chosen.roofs]
     found = [f"decision:{ref}" for ref in refs if ref not in views]
+    found += [
+        f"decision:{roof.level_ref}"
+        for roof in chosen.roofs
+        if roof.level_ref in views and _unplaced_eave(roof, proposal)
+    ]
     found += [f"conflict:{conflict.key}" for conflict in proposal.conflicts if conflict.chosen_source is None]
     found += [f"error:{hit_key(hit)}" for hit in proposal.violations if hit.level == "error"]
     found += [

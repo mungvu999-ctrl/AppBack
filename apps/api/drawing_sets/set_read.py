@@ -48,6 +48,8 @@ _CODES: Final = frozenset(get_args(QuestionCode.__value__))
 _CODED_KINDS: Final = frozenset({"section", "elevation"})
 """Loại hình mà mã `1-1`/`A-A` trong tên là mã hình (NO-670)."""
 _LINE_ENDS: Final = ("x1", "y1", "x2", "y2")
+_ROOF_UNREAD: Final = frozenset({"scan", "degenerate", "notPdf", "missing", "error"})
+"""`machine.roofLines.status` khi hình mái không đọc được nét (`lines.view_roof_lines`, `analysis._RoofReader.doc`)."""
 _log: Final = logging.getLogger(__name__)
 
 
@@ -117,15 +119,16 @@ def _view_code(view: DrawingSetViewRow) -> str | None:
 
 def _roof_lines(view: DrawingSetViewRow) -> RoofLinesOut | None:
     """`machine.roofLines` đã đọc (`status: ok`) của hình mái ra dây, toạ độ kẹp vào [0, 1] (NHA-13 giữ đường chạm mép
-    khung trong dung sai). Trạng thái khác (`scan`, `notPdf`…) → vắng; dữ liệu lưu lạ → vắng kèm một dòng log, không
-    500 cả bộ (mẫu `building_read._stored_entries`)."""
+    khung trong dung sai). Trạng thái "không đọc" đã biết (`_ROOF_UNREAD`) → vắng; trạng thái lạ hay dữ liệu lưu lạ →
+    vắng kèm một dòng log, không 500 cả bộ (mẫu `building_read._stored_entries`)."""
     raw = view.machine.get("roofLines") if isinstance(view.machine, dict) else None
     if view.kind != "roof" or raw is None:
         return None
-    if isinstance(raw, dict) and isinstance(raw.get("status"), str) and raw["status"] != "ok":
+    status = raw.get("status") if isinstance(raw, dict) else None
+    if isinstance(status, str) and status in _ROOF_UNREAD:
         return None
     try:
-        if not isinstance(raw, dict) or "status" not in raw:
+        if not isinstance(raw, dict) or status != "ok":
             raise TypeError("roofLines")
         lines = [{"kind": kind, **dict(zip(_LINE_ENDS, map(_unit, ends), strict=True))} for kind, *ends in raw["lines"]]
         counts = {name: raw[name] for name in ("hips", "valleys", "ridges")}

@@ -98,20 +98,29 @@ _ROOF_LINES: Final = {
 }
 
 
-async def test_read_set_view_code_and_roof_lines(
+async def test_drawing_sets_read_set__C01_view_code_roof_lines(
     api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
 ) -> None:
-    """NO-670: `viewCode` chỉ ở mặt cắt/mặt đứng, `roofLines` (`status: ok`) chỉ ở hình mái; toạ độ kẹp vào [0, 1]."""
+    """NO-670: `viewCode` chỉ ở mặt cắt/mặt đứng, `roofLines` (`status: ok`) chỉ ở hình mái; toạ độ kẹp vào [0, 1];
+    < 2 hip → `hint` vắng. Tên theo mẫu golden để bước hợp đồng giải mã hai khoá bằng schema FE."""
     stage = await make_stage(db_session)
-    seeded = await seed_review_set(db_session, local_storage, stage, views=4, pages=4)
-    kinds = ["section", "plan", "roof", "elevation"]
+    seeded = await seed_review_set(db_session, local_storage, stage, views=5, pages=5)
+    kinds = ["section", "plan", "roof", "elevation", "roof"]
     for view, kind in zip(seeded.views, kinds, strict=True):
         view.kind = kind
         view.machine = {"viewCode": "1-1", "roofLines": _ROOF_LINES}
+    no_hint = {"status": "ok", "hint": None, "hips": 0, "valleys": 1, "ridges": 0, "lines": [["valley", 0, 0, 1, 1]]}
+    seeded.views[4].machine = {"roofLines": no_hint}
     await db_session.commit()
     wire = (await api_client.get(set_path(stage.project_id, seeded.drawing_set.id), headers=stage.headers)).json()
-    assert [view.get("viewCode") for view in wire["views"]] == ["1-1", None, None, "1-1"]
-    assert ["roofLines" in view for view in wire["views"]] == [False, False, True, False]
+    assert [view.get("viewCode") for view in wire["views"]] == ["1-1", None, None, "1-1", None]
+    assert ["roofLines" in view for view in wire["views"]] == [False, False, True, False, True]
+    assert wire["views"][4]["roofLines"] == {
+        "hips": 0,
+        "valleys": 1,
+        "ridges": 0,
+        "lines": [{"kind": "valley", "x1": 0.0, "y1": 0.0, "x2": 1.0, "y2": 1.0}],
+    }
     assert wire["views"][2]["roofLines"] == {
         "hint": "hip",
         "hips": 2,
@@ -131,6 +140,12 @@ async def test_read_set_view_code_and_roof_lines(
         {"status": "scan"},
         {"status": "degenerate"},
         {"status": "notPdf"},
+        {"status": "missing"},
+        {"status": "error"},
+        {**_ROOF_LINES, "status": "later"},
+        {**_ROOF_LINES, "status": None},
+        {**_ROOF_LINES, "status": 1},
+        {**_ROOF_LINES, "status": ["ok"]},
         {**_ROOF_LINES, "lines": [["eave", 0, 0, 1, 1]]},
         {**_ROOF_LINES, "hips": -1},
         {**_ROOF_LINES, "lines": [["hip", "0", 0, 1, 1]]},
@@ -159,7 +174,9 @@ async def test_read_set_roof_lines_unreadable_is_absent(
     view = response.json()["views"][0]
     assert "roofLines" not in view
     assert "viewCode" not in view
-    readable_status = isinstance(roof_lines, dict) and roof_lines.get("status") in {"scan", "degenerate", "notPdf"}
+    known = {"scan", "degenerate", "notPdf", "missing", "error"}
+    status = roof_lines.get("status") if isinstance(roof_lines, dict) else None
+    readable_status = isinstance(status, str) and status in known
     assert ("set_roof_lines_unreadable" in caplog.text) is not readable_status
 
 

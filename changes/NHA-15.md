@@ -13,7 +13,8 @@ Thiết kế: `docs/thiet-ke-bo-ho-so.md` §5 "Lát chạm hai repo". Trả NO-6
      dung sai nên có thể lệch nhẹ ra ngoài). Trạng thái khác (`scan`, `degenerate`, `notPdf`, `missing`, `error`) → vắng.
 2. **Đọc an toàn**: dữ liệu lưu lạ (thiếu trường, loại đường lạ, toạ độ không phải số, số đếm âm) → khoá vắng + một dòng
    log `set_roof_lines_unreadable`, không 500 cả bộ (mẫu `building_read._stored_entries`).
-3. **Test route** `test_set_read_routes.py`: bốn loại hình cùng `machine` → khoá đúng loại, toạ độ kẹp; 10 trường hợp
+3. **Test route** `test_set_read_routes.py`: năm hình (bốn loại) → khoá đúng loại, toạ độ kẹp, `hint` vắng khi < 2 hip
+   (tên `test_drawing_sets_read_set__C01_…` để mẫu golden mang hai khoá); 15 trường hợp
    không đọc được → vắng, log chỉ khi dữ liệu lạ.
 4. **FE** (PR 123): `DrawingSetViewSchema` nhận hai khoá (vẫn `.strict()`), thẻ duyệt hiện "Mã hình". Nét mái chỉ nhận,
    chưa vẽ.
@@ -39,7 +40,7 @@ Thiết kế: `docs/thiet-ke-bo-ho-so.md` §5 "Lát chạm hai repo". Trả NO-6
 
 Tệp: `apps/api/drawing_sets/set_schemas.py` (`RoofLineOut`, `RoofLinesOut`, hai trường của `DrawingSetViewOut`),
 `set_read.py` (`_view_code`, `_roof_lines`), test `apps/api/drawing_sets/tests/test_set_read_routes.py` (2 test, một tham
-số hoá 10 trường hợp), `packages/domain/drawing_set/set_analysis.py` (chỉ sửa chú thích "chưa lên dây"),
+số hoá 15 trường hợp), `packages/domain/drawing_set/set_analysis.py` (chỉ sửa chú thích "chưa lên dây"),
 `docs/contracts/openapi.json`, `tools/contract/APPFRONT_SHA`.
 
 **Số đo**: không có. Mã hình và nét mái vẫn **chưa đo** trên đường sản phẩm (NO-671, NO-676); lát này chỉ đưa tín hiệu
@@ -53,7 +54,12 @@ Phạm vi kiểm: đầy đủ — đổi hình dạng dây, chạm `packages/do
 |---|---|
 | `run.sh openapi` | đạt (mã thoát 0) |
 | `run.sh verify --fast` | đạt (mã thoát 0; lượt 1 hỏng ruff format, lượt 2 hỏng E501 ở test — sửa; lượt 3: 8 bước đạt, pytest cả bộ 13038 đạt, cov `apps/api/drawing_sets`, `packages/domain`) |
-| CI (cổng đầy đủ) | chờ PR |
+| CI lượt 1 (`e47c7199`, run 46354657459) | hỏng: `ml-shards (1)` treo tới trần 20 phút ở `apps/ml` (diff không chạm; 15 lượt trước đạt) → `ml`, `coverage` hỏng/bỏ; mọi job khác đạt |
+| `run.sh verify --fast` lượt 4 (vòng sửa) | đạt (mã thoát 0; 8 bước, pytest 13044 đạt; bước 7 với AppFront @ `98de23f0`) |
+| CI lượt 2 (vòng sửa review) | chờ |
+
+Lượt 3 của cổng nhanh chạy bước 7 với ghim **cũ** `0abcc48d` (`APPFRONT_SHA` đổi khi lượt đang chạy) và chưa có mẫu golden
+mang hai khoá mới (review P2 #1, #2); vòng sửa thêm mẫu golden, nên bước hợp đồng của CI lượt 2 kiểm ghim mới.
 
 `APPFRONT_SHA` tạm ghim commit đầu nhánh FE `98de23f0` (đã đẩy lên `origin`) vì PR 123 chưa gộp: lệnh gộp bị bộ phân
 loại auto mode chặn, chờ chủ dự án gộp. Sau khi PR 123 gộp (squash), ghim lại commit gộp trên `master`.
@@ -64,3 +70,14 @@ loại auto mode chặn, chờ chủ dự án gộp. Sau khi PR 123 gộp (squas
 - NO-692 — FE nhận `roofLines` nhưng chưa vẽ đường mái chồng lên ảnh hình ở màn duyệt; người duyệt chưa thấy bằng chứng
   hip. Nguyên nhân gốc: lát chỉ nối dây; vẽ chồng cần quy đổi tỉ lệ khung → khung ảnh `object-contain`. Chủ: AppFront
   (`DrawingSetViewCard`). P3. Mở.
+- NO-693 — `tools/contract/APPFRONT_SHA` ghim commit nhánh FE `98de23f0` (AppFront PR 123 chưa gộp); `deploy.yml` dựng ảnh FE
+  từ ghim này. Gộp BE trước FE thì FE `master` (schema `.strict()` cũ) không giải mã được bộ có hình mặt cắt/mặt đứng mang
+  `viewCode` hay hình mái `status: ok`. Nguyên nhân gốc: lệnh gộp PR 123 bị auto mode chặn. Sửa: gộp PR 123, ghim lại commit
+  gộp trên `master`. Chủ: người điều phối. P2. Mở.
+
+## Vòng review 1 (2026-11-30)
+
+Phán quyết `docs/reviews/2026-11-30-feature-nha-15-wire-roof-lines.md`: REQUEST CHANGES 4,68 (không P0/P1; chặn bởi CI đỏ
+và PR 123 chưa gộp). Đã sửa: P2 #2 (đổi tên test để có mẫu golden, thêm hình mái không `hint`), P3 #3 (trạng thái lạ hay
+không phải chuỗi đi đường log; liệt kê trạng thái "không đọc" `_ROOF_UNREAD`, thêm 6 trường hợp), Nit #4, #5 (số trường hợp,
+bảng cổng). P2 #1: NO-693, chờ gộp PR 123.

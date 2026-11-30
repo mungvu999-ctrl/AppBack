@@ -113,6 +113,20 @@ def test_cli_builds_cache_for_one_part(
     assert sorted(p.name for p in out.glob("*__s*.json")) == ["S__s00.json", "T__s00.json"]
 
 
+def test_cli_reads_sheets_from_another_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--sheets` đọc tờ từ thư mục khác (vd. `sheets_v3`) thay cho `<gốc>/sheets`."""
+    _write(tmp_path / "split.json", {"test": ["S"], "dev": []})
+    _sheets_dir(tmp_path, "S__s00")
+    other = tmp_path / "sheets_v3"
+    other.mkdir()
+    (other / "S__s01.png").write_bytes(_png())
+    monkeypatch.setenv("BENCH_MUC3_ROOT", str(tmp_path))
+    monkeypatch.setattr(readings, "wheel_reader", lambda folder: _Reader())
+    out = tmp_path / "cache"
+    assert main(["--out", str(out), "--sheets", str(other)]) == 0
+    assert sorted(p.name for p in out.glob("*__s*.json")) == ["S__s01.json"]
+
+
 def test_cli_fails_when_split_is_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

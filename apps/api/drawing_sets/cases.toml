@@ -70,7 +70,9 @@ type = "GV"
 lock = "floor.upload"
 
 # Đề xuất ngôi nhà của một bộ (NHA-06a). Chỉ đọc, Loại Đ; công tắc tắt (200 `enabled: false`) có test `__disabled`.
+# Có hạn mức theo người (NHA-20) nên thêm C11.
 [[endpoint]]
 op = "drawing_sets_read_building"
 type = "Đ"
 lock = "thành viên"
+extra = ["C11"]

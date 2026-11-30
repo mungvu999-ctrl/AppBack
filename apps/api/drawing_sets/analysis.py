@@ -62,8 +62,11 @@ def _no_reading() -> Exception:
     return _NoReadingError()
 
 
-def _to_domain(doc: PageReadingDoc) -> PageReading:
-    """Kết quả đọc trên kho → đầu vào của gói domain (toạ độ điểm ảnh trang)."""
+def reading_to_domain(doc: PageReadingDoc) -> PageReading:
+    """Kết quả đọc trên kho → đầu vào của gói domain (toạ độ điểm ảnh trang).
+
+    Công khai vì thước Mức 3 (`tools/bench/muc3/predict.py`) đổi đệm đọc trang bằng đúng hàm này (NO-589).
+    """
     return PageReading(
         size=(doc.width_px, doc.height_px),
         boxes=tuple(((b.x0, b.y0, b.x1, b.y1), b.score) for b in doc.boxes),
@@ -80,7 +83,7 @@ async def _reading(storage: ObjectStorage, key: str) -> PageReading:
         data = await read_all_capped(
             storage, key, max_bytes=ARTIFACT_JSON_MAX_BYTES, too_large=_no_reading, on_missing=_no_reading
         )
-        return _to_domain(reading_from_json(data))
+        return reading_to_domain(reading_from_json(data))
     except (_NoReadingError, ValueError) as exc:
         _log.warning("drawing_set_reading_unusable", extra={"key": key, "error": type(exc).__name__})
         return UNREAD_PAGE

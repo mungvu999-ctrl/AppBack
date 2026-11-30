@@ -8,10 +8,12 @@ from typing import Any, Final, get_args
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.drawing_sets import building_read
 from apps.api.drawing_sets.building_schemas import BuildingSource, ConflictField, RuleLevel, set_building_out
+from apps.api.drawing_sets.set_review import USER_CONFIDENCE
 from apps.api.drawing_sets.settings import reset_drawing_set_settings_cache
 from apps.api.drawing_sets.tests._set_helpers import MISSING_SET, ReviewSet, seed_review_set, set_path
 from apps.api.drawing_sets.tests._set_helpers import (
@@ -19,6 +21,7 @@ from apps.api.drawing_sets.tests._set_helpers import (
 )
 from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stage
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
+from packages.db.models.drawing_sets import DrawingSetRow
 from packages.domain.drawing_set import building, heights, rules
 from packages.domain.drawing_set.stacking import FloorStack
 from packages.ml_contracts.artifacts import BoxPx, TextPx
@@ -453,3 +456,71 @@ def test_trusted_needs_a_shift_no_x06_and_a_fresh_entry() -> None:
         "stale": (False, {"x": 10, "y": 20}),
         "sure": (True, {"x": 10, "y": 20}),
     }
+
+
+async def test_reviewer_storey_number_drives_the_proposal(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NHA-20 (NO-584): số tầng người duyệt đặt ở N59 (độ tin 1) vào đề xuất; số máy ghi lúc phân tích (độ tin < 1)
+    không ghim gì — số vẫn đọc từ chữ."""
+    stage, seeded = await _house(db_session, local_storage)
+    ground, upper = seeded.views[0], seeded.views[1]
+    ground.storey_no, ground.storey_confidence = 5, 0.9
+    upper.storey_no, upper.storey_confidence = 3, USER_CONFIDENCE
+    await db_session.commit()
+    floors = (await _get(api_client, stage, seeded))["proposal"]["floors"]
+    assert [(f["floorId"], f["storeyNo"], f["storeyConfidence"]) for f in floors] == [
+        (ground.id, 1, floors[0]["storeyConfidence"]),
+        (upper.id, 3, 1.0),
+    ]
+    assert floors[0]["storeyConfidence"] < 1.0
+
+
+async def test_drawing_sets_read_building__C11(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NHA-20 (NO-591): quá `DRAWING_SET_BUILDING_RATE_LIMIT` lượt đọc của một người → 429 `RATE_LIMITED` +
+    `Retry-After`, không đọc kho thêm lần nào."""
+    monkeypatch.setenv("DRAWING_SET_BUILDING_RATE_LIMIT", "1")
+    reset_drawing_set_settings_cache()
+    stage, seeded = await _house(db_session, local_storage)
+    await _get(api_client, stage, seeded)
+    second = await api_client.get(_path(stage, seeded.drawing_set.id), headers=stage.headers)
+    assert (second.status_code, second.json()["code"]) == (429, "RATE_LIMITED")
+    assert "retry-after" in second.headers
+
+
+_UNREADABLE: Final = {"levels": [{"levelRef": 1}], "obsolete": True}
+"""`building.decisions` mà mô hình `Decisions` hiện tại không còn đọc được (mã mới đổi trường)."""
+
+
+async def test_unreadable_decisions_of_a_confirmed_set_are_an_absent_key(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """NHA-20 (NO-607): bộ đã xác nhận mà quyết định lưu không còn khớp mô hình → 200, khoá `decisions` vắng kèm một
+    dòng log; đề xuất vẫn ra (không 500 mãi cho bộ đã xác nhận)."""
+    stage, seeded = await _house(db_session, local_storage)
+    seeded.drawing_set.status, seeded.drawing_set.building = "confirmed", {"decisions": _UNREADABLE}
+    await db_session.commit()
+    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
+        wire = await _get(api_client, stage, seeded)
+    assert ("decisions" in wire, "proposal" in wire) == (False, True)
+    (record,) = caplog.records
+    assert (record.message, vars(record)["set_id"], vars(record)["error"]) == (
+        "set_decisions_unreadable",
+        seeded.drawing_set.id,
+        "ValidationError",
+    )
+
+
+def test_unreadable_decisions_of_an_unconfirmed_set_still_fail() -> None:
+    """Bộ chưa xác nhận: quyết định không đọc được vẫn ném, để N60 không xác nhận bằng quyết định đọc thiếu."""
+    drawing_set = DrawingSetRow(id="dws_x", status="review", building={"decisions": _UNREADABLE})
+    with pytest.raises(ValidationError):
+        building_read.stored_decisions(drawing_set)

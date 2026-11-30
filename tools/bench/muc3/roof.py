@@ -13,7 +13,9 @@ NHA-10h thêm, không đổi số cũ: phân bố |dự đoán - đáp án| (m) 
 câu, trung vị, P90), và recall mái dốc tách khỏi accuracy (trường `pitched`: trong các bộ đáp án dốc hay hỗn hợp, bao
 nhiêu bộ được đoán dốc hay hỗn hợp) — Câu 8 đòi báo riêng vì mái bằng chiếm đa số nên accuracy che mất mái dốc.
 
-CLI: `BENCH_MUC3_ROOT=... python -X utf8 -m tools.bench.muc3.roof --pred <thư mục> [--part dev|test]
+NHA-33: `--part all` chấm dev + test gộp thành một nhóm (khoá `all/all`, `all/sure`; NO-638), thay script ngoài repo.
+
+CLI: `BENCH_MUC3_ROOT=... python -X utf8 -m tools.bench.muc3.roof --pred <thư mục> [--part dev|test|all]
 [--split-file <tệp>] [--roof-truth <tệp>] [--json <tệp>]`.
 """
 
@@ -30,7 +32,8 @@ from typing import Final
 
 from tools.bench.muc3.config import muc3_root
 from tools.bench.muc3.io import load_json
-from tools.bench.muc3.metrics import Json
+from tools.bench.muc3.metrics import Json, wilson
+from tools.bench.muc3.report import fmt_wilson
 
 TOL_M: Final = 0.2
 FIELDS: Final = ("type", "base", "top")
@@ -40,21 +43,12 @@ PITCHED: Final = frozenset({"pitched", "mixed"})
 """Loại thô có phần mái dốc; recall mái dốc đếm trúng khi cả đáp án lẫn dự đoán thuộc tập này."""
 CONFIDENT: Final = (0.9, 0.7)
 """Mốc độ chắc để đếm "sai mà chắc" (quy ước ở `SCHEMA.md`)."""
-_Z95: Final = 1.959964
+POOLED: Final = ("dev", "test")
+"""Các phần mà `--part all` gộp; cũng là các phần mặc định khi không chọn `--part`."""
 _BASELINES: Final[Mapping[str, Json]] = {"none": {}, "always_flat": {"type": "flat", "confidence": 0.0}}
 
 type Verdict = tuple[bool, bool, float, float | None]
 """Một trường của một bộ: (có trả lời, đúng, độ chắc, sai số m so với đáp án gần nhất — chỉ cốt đã trả lời)."""
-
-
-def wilson(k: int, n: int) -> tuple[float, float] | None:
-    """Khoảng tin cậy Wilson 95 % của tỉ lệ `k/n`; `n = 0` thì `None`."""
-    if n == 0:
-        return None
-    z2 = _Z95**2
-    centre = (k / n + z2 / (2 * n)) / (1 + z2 / n)
-    half = _Z95 * math.sqrt(k * (n - k) / n**3 + z2 / (4 * n * n)) / (1 + z2 / n)
-    return max(0.0, centre - half), min(1.0, centre + half)
 
 
 def draft_of(pred: Json | None) -> Json:
@@ -137,15 +131,22 @@ def tally(rows: Sequence[Mapping[str, Verdict]]) -> Json:
     return out
 
 
+def part_sets(split: Json, part: str) -> set[str]:
+    """Các bộ của một phần trong `split.json`; `all` là hợp các phần `POOLED`. Phần vắng là rỗng."""
+    return {name for p in (POOLED if part == "all" else (part,)) for name in split.get(p) or []}
+
+
 def run(pred_dir: Path, refs: Sequence[Json], split: Json, parts: Sequence[str]) -> Json:
-    """Báo cáo `{"<phần>/<all|sure>": {sets, missing, fields, baselines}}` cho các bộ có đáp án mái thuộc từng phần.
+    """Báo cáo `{"<phần>/<all|sure>": {sets, missing, fields, baselines}}` cho các bộ có đáp án mái thuộc từng phần
+    (`part_sets`: phần `all` là dev + test gộp).
 
     `sure` là các bộ người gắn nhãn đánh dấu chắc. Bộ thiếu tệp dự đoán, hay tệp hỏng, tính là "không trả lời" và được
     đếm ở `missing`: một lượt dự đoán ghi dở không được trông như mô hình ít trả lời đi.
     """
     report: Json = {}
     for part in parts:
-        members = [ref for ref in refs if ref["set"] in (split.get(part) or [])]
+        chosen_sets = part_sets(split, part)
+        members = [ref for ref in refs if ref["set"] in chosen_sets]
         for label, chosen in (("all", members), ("sure", [ref for ref in members if ref.get("sure")])):
             preds = [load_json(pred_dir / f"{ref['set']}.json") for ref in chosen]
             drafts = [draft_of(pred) for pred in preds]
@@ -156,11 +157,6 @@ def run(pred_dir: Path, refs: Sequence[Json], split: Json, parts: Sequence[str])
                 "baselines": {name: tally([judge(ref, fixed) for ref in chosen]) for name, fixed in _BASELINES.items()},
             }
     return report
-
-
-def _percent(interval: Sequence[float] | None) -> str:
-    """Khoảng Wilson thành `[a%-b%]`; không có mẫu thì `[-]`."""
-    return "[-]" if interval is None else f"[{100 * interval[0]:.0f}%-{100 * interval[1]:.0f}%]"
 
 
 def _errors(cell: Json) -> str:
@@ -184,11 +180,11 @@ def render(report: Json) -> str:
             cell = block["fields"][name]
             wrong = "   ".join(f"sai@{mark} {bad}/{n}" for mark, (bad, n) in cell["wrong_at"].items())
             counts = f"{cell['correct']}/{cell['answered']}/{cell['total']}"
-            lines.append(f"  {name:5s} {counts} {_percent(cell['wilson'])}   {wrong}")
+            lines.append(f"  {name:5s} {counts} {fmt_wilson(cell['wilson'])}   {wrong}")
         none, flat = (block["baselines"][name]["type"] for name in ("none", "always_flat"))
         lines.append(
             f"  mốc trước — không có mái: type {none['correct']}/{none['total']}"
-            f" · luôn mái bằng: type {flat['correct']}/{flat['total']} {_percent(flat['wilson'])}"
+            f" · luôn mái bằng: type {flat['correct']}/{flat['total']} {fmt_wilson(flat['wilson'])}"
         )
         fields = block["fields"]
         lines.append(
@@ -198,7 +194,7 @@ def render(report: Json) -> str:
         hit, none, flat = fields["pitched"], baselines["none"]["pitched"], baselines["always_flat"]["pitched"]
         lines.append(
             f"  recall mái dốc (đáp án dốc/hỗn hợp, đoán dốc/hỗn hợp): {hit['correct']}/{hit['total']}"
-            f" {_percent(hit['wilson'])} · mốc không có mái {none['correct']}/{none['total']}"
+            f" {fmt_wilson(hit['wilson'])} · mốc không có mái {none['correct']}/{none['total']}"
             f" · luôn mái bằng {flat['correct']}/{flat['total']}"
         )
     return "\n".join(lines)
@@ -219,7 +215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Chấm một thư mục dự đoán; trả 0, hoặc 2 khi không đọc được `split.json` hay tệp đáp án mái."""
     ap = argparse.ArgumentParser(prog="python -m tools.bench.muc3.roof", description=__doc__)
     ap.add_argument("--pred", type=Path, required=True, help="thư mục dự đoán, mỗi bộ một <bộ>.json")
-    ap.add_argument("--part", choices=("dev", "test"), help="một phần; mặc định dev và test")
+    ap.add_argument("--part", choices=(*POOLED, "all"), help="một phần, hay all = dev + test gộp; mặc định dev và test")
     ap.add_argument("--split-file", type=Path, help="mặc định <BENCH_MUC3_ROOT>/split.json")
     ap.add_argument("--roof-truth", type=Path, help="mặc định <BENCH_MUC3_ROOT>/truth_review/roof_review.json")
     ap.add_argument("--json", type=Path, help="ghi báo cáo đầy đủ ra tệp JSON")
@@ -231,7 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if split is None or refs is None:
         sys.stderr.write(f"không đọc được {split_path if split is None else truth_path}\n")
         return 2
-    report = run(a.pred, refs, split, [a.part] if a.part else ["dev", "test"])
+    report = run(a.pred, refs, split, [a.part] if a.part else list(POOLED))
     sys.stdout.write(render(report) + "\n")
     if a.json:
         a.json.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n")

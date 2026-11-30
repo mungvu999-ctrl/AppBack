@@ -1,5 +1,7 @@
 """Lớp chữ của trang PDF vector (NHA-14): toạ độ khớp ảnh dựng, chuỗi giữ nguyên, trang không dùng được → `None`."""
 
+import unicodedata
+
 import numpy as np
 import pytest
 
@@ -137,6 +139,59 @@ def test_pdf_page_texts_vni_pair_under_renamed_font_is_none(label: bytes) -> Non
 
 
 @pytest.mark.parametrize(
+    "label",
+    [
+        b"L\\364\\371p",
+        b"M\\364\\371i",
+        b"Gi\\364\\371i",
+        b"Kh\\364\\371p",
+        b"C\\364\\365",
+        b"G\\364\\365",
+        b"L\\324\\331P",
+        b"Ky\\371",
+        b"Ly\\371",
+        b"ky\\365",
+        b"KY\\331",
+    ],
+)
+def test_pdf_page_texts_vni_horn_o_and_y_marks_under_renamed_font_is_none(label: bytes) -> None:
+    """NO-770: VNI ghi `ơ` bằng `ô` (chữ Việt hợp lệ) nên `ớ ỡ` = `ôù ôõ` (`Lôùp` = Lớp, `Côõ` = Cỡ, cả hoa `LÔÙP`),
+    `ý ỹ` = `yù yõ` (`Kyù` = Ký, `kyõ` = kỹ); tiếng Việt Unicode không có hai cặp đó → bỏ trang dưới phông đổi tên."""
+    assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "Lớp",
+        "Mới",
+        "Khớp",
+        "Cỡ",
+        "Gỡ",
+        "Ký",
+        "Lý",
+        "kỹ",
+        "yêu",
+        "tôi",
+        "cố",
+        "ồn",
+        "Tôn",
+        "Ôm",
+        "khuỷu",
+        "LỚP",
+        "KỸ",
+        unicodedata.normalize("NFD", "Lớp Cỡ Ký"),
+        "Lơ\N{COMBINING ACUTE ACCENT}p",
+        "ô\N{COMBINING ACUTE ACCENT}",
+    ],
+)
+def test_bad_line_keeps_unicode_horn_o_and_y(word: str) -> None:
+    """Chữ Việt Unicode có `ô ơ y` (dựng sẵn hay tách dấu NFD — dấu tách là ký tự tổ hợp, không phải `ù õ`) không bị cặp
+    `ô`/`y` + `ù õ` của NO-770 bắt. Gọi thẳng `_bad_line` vì `ơ ớ ỡ ỹ` không có trong mã WinAnsi của phông thử."""
+    assert not pdf_text._bad_line(list(word))
+
+
+@pytest.mark.parametrize(
     ("label", "text"),
     [
         (b"Ho\\340", "Hoà"),
@@ -148,11 +203,16 @@ def test_pdf_page_texts_vni_pair_under_renamed_font_is_none(label: bytes) -> Non
         (b"Gi\\342y", "Giây"),
         (b"K\\351o", "Kéo"),
         (b"S\\341u", "Sáu"),
+        (b"T\\364i", "Tôi"),
+        (b"\\324n", "Ôn"),
+        (b"Y\\352u", "Yêu"),
+        (b"K\\375", "Ký"),
     ],
 )
 def test_pdf_page_texts_unicode_vowel_pairs_are_kept(label: bytes, text: str) -> None:
     """Cặp nguyên âm có thật trong tiếng Việt Unicode (`oà` kiểu dấu cũ, `oá` vần đóng, `uà`/`uâ` sau `q`, `iù`/`iâ`
-    sau `g`, dấu ở nguyên âm đầu của `eo`/`au`) không bị luật bigram NO-691 bắt nhầm: trang giữ, chữ ra đúng."""
+    sau `g`, dấu ở nguyên âm đầu của `eo`/`au`; `ôi`, `yê`, `ý` của NO-770) không bị luật bigram bắt nhầm: trang giữ,
+    chữ ra đúng."""
     texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
     assert texts is not None
     assert texts[-1].text == text

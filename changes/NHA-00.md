@@ -53,9 +53,11 @@ từng byte.
 - NO-570 — Thước không chấm cốt tầng và chiều cao tầng trên cùng (chỉ cặp `(from, to)` ± 50 mm), không in khoảng tin
   cậy Wilson, và "lỗi im lặng" của nó là "sai ở độ chắc >= 0,9" chứ không phải "sai mà không kèm câu hỏi" của K-32a.
   Gốc: giữ nguyên bộ chấm K-33 để số so được. Chủ: `tools/bench/muc3` (K-33/NHA-10). P2 (nâng từ P3 theo merge-review
-  2026-11-25: NHA-04 đổi đúng hai thứ thước này không chấm). Mở.
+  2026-11-25: NHA-04 đổi đúng hai thứ thước này không chấm). **Đã sửa** ở NHA-33: chỉ tiêu `7 storey level`,
+  `8 top storey height` và khoảng Wilson của mọi chỉ tiêu; định nghĩa lỗi im lặng giữ nguyên có chủ ý để số so được.
 - NO-589 — Thước nhập ba hàm riêng tư của module khác: `apps.api.drawing_sets.jobs._render_page`,
   `apps.ml.drawing_set_read.tasks._read_one`, `apps.api.drawing_sets.analysis._to_domain`
   (`tools/bench/muc3/readings.py`, `predict.py`). Chủ module đổi tên hay thêm bước ngoài ba hàm này thì thước hỏng
   hoặc lệch khỏi đường sản phẩm mà không ai biết. Gốc: ba module chưa có hàm công khai cho việc đó. Chủ: K-32a
-  (`apps/api/drawing_sets`, `apps/ml/drawing_set_read`). P2. Mở.
+  (`apps/api/drawing_sets`, `apps/ml/drawing_set_read`). P2. **Đã sửa** ở NHA-33: `jobs.render_page`,
+  `tasks.read_page_image`, `analysis.reading_to_domain` công khai, thước gọi tên công khai.

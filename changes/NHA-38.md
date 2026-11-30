@@ -30,7 +30,8 @@ Lát sửa nợ của lịch `drawing_set.assemble` (NHA-07a, NHA-12). Chỉ bac
 | # | Lệnh | Mã thoát | Trạng thái |
 |---|---|---|---|
 | 0 | pytest đích (`-k "restore or user_removed"`) qua `run.sh shell` | 0 | đạt — 4 test |
-| 1 | `bash tools/verify/run.sh verify --fast` | — | chưa chạy (chạy sau khi mở PR) |
+| 1 | `bash tools/verify/run.sh verify --fast` (lượt đầu) | 1 | hỏng — bước 1 `ruff format` (chữ ký `forget_restored`), sửa ở `889ffd81` |
+| 2 | `bash tools/verify/run.sh verify --fast` | 0 | đạt — bước 1, 2, 3, 4, 5, 8; 72 tệp test; độ phủ `apps/api/drawing_sets`, `packages/domain` |
 
 Phạm vi kiểm: fast + CI — CI của PR.
 

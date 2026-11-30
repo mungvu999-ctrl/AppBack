@@ -610,6 +610,8 @@ Cờ `DRAWING_SET_ENABLED` giữ **tắt** suốt đợt đầu. Tiêu chí bậ
 
 ### Tiến độ 29/11/2026
 
+> **Đã cũ** — bảng trạng thái và thứ tự merge dưới đây đã xong; xem "Cập nhật 30/11/2026" (NO-690 phần 2).
+
 Người điều phối ghi. "Xanh" = mọi job CI GitHub qua trên đầu nhánh hiện tại; **chưa PR nào chạy `/merge-review`** (R-37,
 cần phiên riêng), và **không merge gì**. Docker Desktop trên máy sập giữa phiên và không được khởi động lại, nên các lát
 đợt sau chỉ có CI làm cổng — cổng nhanh ở máy ghi "chưa chạy".
@@ -723,6 +725,44 @@ NO-685 (đóng); NO-686 (P2, VNI — chặn bật cờ); NO-688, NO-689 (P3, lư
 4. *§6 câu 7 — cờ:* **Khuyến nghị:** giữ tắt; thêm điều kiện: NO-686 phải đóng trước.
 5. *`bench.yml`:* **Khuyến nghị:** một lát nhỏ sửa tệp workflow.
 6. *Lát kế:* **Khuyến nghị:** NO-686 (nhận VNI theo tên phông) trước, rồi NO-670 (đưa mã hình/nét mái lên dây).
+
+### Cập nhật 30/11/2026
+
+Thay mục "Tiến độ 29/11/2026" (bảng trạng thái và thứ tự merge ở đó đã cũ: mọi PR trong đó đều đã gộp). Mỗi PR qua
+`/merge-review` trước khi gộp, phán quyết lưu ngoài git ở `docs/reviews/2026-11-*.md` của bản sao chính; gộp squash trên
+đúng SHA đã duyệt.
+
+**1. Bảng trạng thái — mọi lát của kế hoạch đã vào nhánh chính**
+
+| Lát | PR | Commit gộp | Phán quyết; ghi chú |
+|---|---|---|---|
+| NHA-00 … NHA-14 | BE 118, 120–136; FE 114–122 | xem mục "Cập nhật cuối ngày 29/11/2026" | — |
+| Tài liệu 29/11 + ghim `APPFRONT_SHA` | BE 137 | `ea23d90a` | APPROVE; NO-690 phần 1 |
+| NHA-14b (NO-686: lớp chữ VNI/TCVN3 nhận theo tên phông → OCR) | BE 138 | `6ad653ae` | APPROVE 4,85; NO-691 (phông VNI bị đổi tên) |
+| NHA-15 (NO-670: `viewCode`, `roofLines` ra dây N57) | FE 123, BE 139 | `a0a279ad`, `e2874356` | BE: REQUEST CHANGES → sửa → APPROVE 4,90 → ghim lại `APPFRONT_SHA` → APPROVE 5,00; NO-692 |
+
+Không còn PR nào của kế hoạch NHA đang mở. Cờ `DRAWING_SET_ENABLED` vẫn **tắt**.
+
+**2. Thứ tự đã gộp hôm nay:** BE 137 → BE 138 → FE 123 → BE 139 (FE trước BE vì schema FE `.strict()`; `APPFRONT_SHA`
+ghim `a0a279ad`).
+
+**3. Số trước / sau:** không đổi so với mục "Tiến độ 29/11/2026" mục 3 (không lát nào đo lại). Mái tầng thấp và nét
+ridge/hip/valley vẫn **chưa đo**; số mái chỉ để tham khảo (đáp án là nhãn thô). NHA-14b và NHA-15 không có số mới: NHA-14b
+chỉ đưa trang VNI về OCR, NHA-15 chỉ đưa tín hiệu đã có lên dây.
+
+**4. Nợ mở mới:** NO-691 (P3, phông VNI nhúng bị đổi tên lọt qua; sửa bằng luật bigram); NO-692 (P3, FE chưa vẽ đường
+mái chồng lên ảnh hình). Đã đóng hôm nay: NO-686, NO-670, NO-693. Nợ mở cũ giữ nguyên danh sách ở mục 4 của
+"Tiến độ 29/11/2026", trừ NO-670.
+
+**5. Câu hỏi cho chủ** (thay mục 4 ở trên)
+
+1. *ML GPU:* như trên. **Khuyến nghị:** nâng ảnh GPU lên onnxruntime-gpu khớp 1.32, hoặc ghim bản CPU.
+2. *§6 câu 2 — nhãn mái:* **Khuyến nghị:** gắn nhãn 30 bộ, ưu tiên 22 bộ `DN3-`; thêm nhãn đường mái để đo NHA-13.
+3. *§6 câu 11 — feet-inch:* **Khuyến nghị:** gửi 1–2 bộ Mỹ/Canada nếu có.
+4. *§6 câu 7 — cờ:* NO-686 đã đóng. **Khuyến nghị:** vẫn giữ tắt tới khi có số mái trên nhóm sạch (cần câu 2).
+5. *`bench.yml`* đỏ sau 0 giây ở mọi nhánh feature. **Khuyến nghị:** một lát nhỏ sửa tệp workflow.
+6. *Quyền gộp:* lệnh `gh pr merge` của người điều phối bị bộ phân loại auto mode chặn nhiều lần hôm nay. **Khuyến nghị:**
+   thêm quy tắc cho phép `gh pr merge` trong cài đặt quyền, nếu chủ muốn người điều phối tự gộp sau khi đã duyệt.
 
 ---
 

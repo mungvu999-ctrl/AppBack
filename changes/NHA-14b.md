@@ -37,7 +37,8 @@ Phạm vi kiểm: đích — chỉ chạm `packages/vision/preprocess/**` (mã +
 
 - NO-691 — PDF nhúng phông VNI nhưng đổi `/BaseFont` (vd `F1`, `TT0`, tên do trình xuất tự đặt) thì không nhận ra:
   vẫn ra chữ sai dấu như NO-686. Hướng sửa: thêm luật bigram "nguyên âm + nguyên âm mang dấu VNI" (`aà`, `aù`,
-  `oâ`) mà tiếng Việt Unicode không có. Chưa có mẫu thật để đo tần suất. Chủ: `pdf_text.py`. P3. Mở.
+  `oâ`) mà tiếng Việt Unicode không có. Chưa có mẫu thật để đo tần suất. Chủ: `pdf_text.py`. P3. **Đã sửa** ở NHA-21
+  (luật bigram `_VNI_MARKS`, tên `VNI[-_ ]?`; cặp va chữ Unicode còn ở NO-741).
 
 ## Vòng review (2026-11-30)
 

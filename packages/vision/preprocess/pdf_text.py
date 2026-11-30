@@ -7,13 +7,16 @@ thật, nên tỉ lệ và `/Rotate` khớp kể cả khi ảnh bị hạ dpi ha
 
 Trang không dùng được → `None` (người gọi giữ OCR): không có ký tự nhìn thấy nào (chữ ẩn `3 Tr` — lớp OCR của PDF
 quét — bị bỏ), ≥ `_JUNK_RATIO` ký tự là glyph không ánh xạ hay mã 8-bit cũ (VNI/TCVN3 dựng bằng phông Latin ra
-"Maët baèng"), có chữ ngoài ASCII của phông VNI/TCVN3 (nhận theo tên phông: `Taàng` toàn ký tự Việt hợp lệ
-nhưng sai dấu), không còn dòng nào dùng được, hoặc chạm trần ký tự/dòng (không cắt cụt im lặng: OCR đọc cả trang).
+"Maët baèng"), một dòng có ký tự rác dính liền chữ cái (`PHOØNG`, NO-641) hay cặp "nguyên âm + byte dấu VNI" mà
+tiếng Việt Unicode không có (`Taàng`, NO-691), có chữ ngoài ASCII của phông VNI/TCVN3 (nhận theo tên phông: `Taàng`
+toàn ký tự Việt hợp lệ nhưng sai dấu), không còn dòng nào dùng được, hoặc chạm trần ký tự/dòng (không cắt cụt im
+lặng: OCR đọc cả trang).
 Mọi lời gọi PDFium nằm trong `PDF_LOCK`, dùng chung `_open_document`/`_open_page` nên tệp hỏng cho đúng mã lỗi của
 đường dựng ảnh (kể cả lỗi pdfium khi mở trang chữ: `_open_page` đổi thành `FILE_CORRUPT`).
 """
 
 import ctypes
+import itertools
 import logging
 import re
 import unicodedata
@@ -43,14 +46,24 @@ _JUNK_RATIO: Final = 0.01
 Một `©` ở khung tên giữa vài trăm ký tự sạch vẫn qua; trang ghi `Ø` đường kính dày đặc sẽ quay về OCR như cũ."""
 _VIETNAMESE: Final = frozenset("ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝàáâãèéêìíòóôõùúýĂăĐđĨĩŨũƠơƯư")
 """Chữ tiếng Việt Unicode nằm trong khoảng Latin-1 Supplement … Latin Extended-B (phần còn lại ở U+1EA0+)."""
-_SYMBOLS: Final = frozenset("°±²³µ·¼½¾\N{MULTIPLICATION SIGN}")
-"""Ký hiệu bản vẽ hợp lệ trong cùng khoảng (độ, cộng trừ, mũ, nhân, phân số)."""
+_SYMBOLS: Final = frozenset("°±²³·¼½¾\N{MULTIPLICATION SIGN}")
+"""Ký hiệu bản vẽ hợp lệ trong cùng khoảng (độ, cộng trừ, mũ, chấm nhân `kN·m`, nhân, phân số feet-inch).
+
+Đã đối chiếu bảng TCVN3 (NO-643): `µ` (= `à`) bị bỏ vì bản vẽ xây dựng đo mm/m, không dùng µm. `·` (= `ã`), dấu
+nhân (= `ì`), `¼ ½ ¾` (= `ẳ ẵ ắ`) cũng là chữ TCVN3 nhưng dùng thật trên bản vẽ nên giữ — chữ TCVN3 chỉ gồm chúng còn
+lọt (NO-740)."""
 _PUA: Final = range(0xE000, 0xF900)
 """Vùng dùng riêng: phông nhúng không có bảng `ToUnicode` hay trả mã glyph ở đây."""
-_LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI-|\.?Vn[A-Z])")
-"""Tên phông tiếng Việt 8-bit cũ: VNI (`VNI-Times`), TCVN3/ABC (`.VnTime`, `VnArial`), có thể sau tiền tố tập con
+_LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI[-_ ]?[A-Za-z]|\.?Vn[A-Z])")
+"""Tên phông tiếng Việt 8-bit cũ: VNI (`VNI-Times`, `VNI Times`, `VNI_Times`, `VNITimes`), TCVN3/ABC (`.VnTime`,
+`VnArial`), có thể sau tiền tố tập con
 `ABCDEF+`. VNI vẽ dấu bằng mã Latin-1 trùng chữ Việt Unicode (`Taàng`), nên chỉ tên phông mới bắt được (NO-686).
 Phân biệt hoa thường: phông Unicode `VNF-*`, `VNM-*`, `Vnpro` không khớp (chúng có lớp chữ đúng)."""
+_VNI_MARKS: Final = {"a": "àáâãèéêùúõ", "e": "àáâãèéêùúõ", "o": "âùõ", "u": "ùõ"}
+"""Byte dấu VNI (chữ thường) trùng chữ Việt Unicode mà không bao giờ đứng sau nguyên âm ASCII đó trong tiếng Việt
+Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn ở nguyên âm đầu, không có `oâ uù uõ`. Bỏ có chủ
+ý `o` + `à á ã` (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i`/`y` (`giùm`, `già`, `giây`, `yên`): VNI ghi
+`ồ ố ỗ` bằng đúng các cặp đó nên chữ VNI chỉ gồm chúng còn lọt (NO-741)."""
 
 
 def _is_junk(char: str) -> bool:
@@ -126,10 +139,26 @@ def _has_legacy_text(runs: list[Run]) -> bool:
     return any(not "".join(text).isascii() and _legacy_font(obj) for obj, text, _ in runs)
 
 
+def _bad_line(text: list[str]) -> bool:
+    """Dòng có dấu hiệu chữ mã 8-bit cũ, dù cả trang dưới `_JUNK_RATIO`: một nhãn sai đủ làm sai chuỗi đề xuất.
+
+    Hai luật, không ngưỡng số: ký tự rác dính liền chữ cái (`PHOØNG`, `nhµ` — byte dấu VNI/TCVN3 nằm trong từ, còn
+    ký hiệu bản vẽ đứng riêng hay cạnh chữ số: `© CTY`, `2Ø12`; NO-641), và cặp `_VNI_MARKS` (`Taàng`; NO-691).
+    """
+    return any(
+        char.lower() in _VNI_MARKS.get(prev.lower(), "")
+        or (_is_junk(prev) and char.isalpha())
+        or (_is_junk(char) and prev.isalpha())
+        for prev, char in itertools.pairwise(text)
+    )
+
+
 def _usable(runs: list[Run]) -> bool:
-    """Có ký tự không trắng và rác dưới `_JUNK_RATIO` của chúng."""
+    """Có ký tự không trắng, rác dưới `_JUNK_RATIO` của chúng và không dòng nào `_bad_line`."""
     visible = [char for _, text, _ in runs for char in text if not char.isspace()]
-    return bool(visible) and sum(map(_is_junk, visible)) < _JUNK_RATIO * len(visible)
+    if not visible or sum(map(_is_junk, visible)) >= _JUNK_RATIO * len(visible):
+        return False
+    return not any(_bad_line(text) for _, text, _ in runs)
 
 
 def _to_px(box: Box, display: Affine, scale: tuple[float, float], size: tuple[int, int]) -> BoxPx | None:

@@ -126,9 +126,61 @@ def test_pdf_page_texts_legacy_font_ascii_is_kept() -> None:
 
 
 @pytest.mark.parametrize(
+    "label",
+    [b"Ta\\340ng 2", b"Kha\\371ch", b"Co\\342ng", b"Be\\341p", b"TA\\300NG", b"Hie\\342n", b"Mu\\365i"],
+)
+def test_pdf_page_texts_vni_pair_under_renamed_font_is_none(label: bytes) -> None:
+    """NO-691: phông VNI bị đổi `/BaseFont` (`F1`, `TT0`) thì luật tên phông không bắt được; `/F2` (Helvetica) đứng
+    thay cho phông đó. Cặp "nguyên âm + byte dấu VNI" (`aà` = ầ, `aù` = á, `oâ` = ô, `eá` = ế, `eâ` = ê, `uõ` = ũ,
+    cả chữ hoa `AÀ`) không có trong tiếng Việt Unicode → bỏ cả trang, dù chỉ một nhãn giữa 480 chữ sạch."""
+    assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "text"),
+    [
+        (b"Ho\\340", "Hoà"),
+        (b"Kho\\341", "Khoá"),
+        (b"To\\341n", "Toán"),
+        (b"Qu\\340", "Quà"),
+        (b"Qu\\342n", "Quân"),
+        (b"Gi\\371m", "Giùm"),
+        (b"Gi\\342y", "Giây"),
+        (b"K\\351o", "Kéo"),
+        (b"S\\341u", "Sáu"),
+    ],
+)
+def test_pdf_page_texts_unicode_vowel_pairs_are_kept(label: bytes, text: str) -> None:
+    """Cặp nguyên âm có thật trong tiếng Việt Unicode (`oà` kiểu dấu cũ, `oá` vần đóng, `uà`/`uâ` sau `q`, `iù`/`iâ`
+    sau `g`, dấu ở nguyên âm đầu của `eo`/`au`) không bị luật bigram NO-691 bắt nhầm: trang giữ, chữ ra đúng."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+@pytest.mark.parametrize("label", [b"PHO\\330NG", b"NGU\\333", b"nh\\265"])
+def test_pdf_page_texts_one_legacy_word_among_many_clean_is_none(label: bytes) -> None:
+    """NO-641: một nhãn VNI (`PHOØNG`, `NGUÛ`) hay TCVN3 (`nhµ` = nhà, NO-643) giữa 480 chữ sạch chỉ là 0,2 % rác —
+    dưới ngưỡng trang — nhưng ký tự rác dính liền chữ cái nên dòng đó sai chữ → bỏ cả trang (OCR đọc lại)."""
+    assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(("label", "text"), [(b"\\33012", "Ø12"), (b"2\\33012a200", "2Ø12a200")])
+def test_pdf_page_texts_diameter_beside_digits_is_kept(label: bytes, text: str) -> None:
+    """Ký hiệu đường kính `Ø` cạnh chữ số (không dính chữ cái) vẫn chỉ tính vào ngưỡng trang: thưa thì trang giữ."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+@pytest.mark.parametrize(
     ("name", "legacy"),
     [
         ("VNI-Times", True),
+        ("VNI Times", True),
+        ("VNI_Times", True),
+        ("VNITimes", True),
+        ("ABCDEF+VNI-Helve", True),
         (".VnTime", True),
         ("VnArial", True),
         ("ABCDEF+.VnTimeH", True),
@@ -140,7 +192,8 @@ def test_pdf_page_texts_legacy_font_ascii_is_kept() -> None:
     ],
 )
 def test_legacy_font_name_pattern(name: str, legacy: bool) -> None:
-    """VNI/TCVN3 khớp (cả sau tiền tố tập con); phông Unicode tên bắt đầu bằng `VN`/`Vn` thì không."""
+    """VNI (`VNI-`, `VNI `, `VNI_`, `VNI` liền tên) và TCVN3 khớp, cả sau tiền tố tập con; phông Unicode tên bắt đầu
+    bằng `VN`/`Vn` (`VNF-*`, `VNM-*`, `Vnpro`) thì không."""
     assert (pdf_text._LEGACY_FONT.match(name) is not None) is legacy
 
 
@@ -158,6 +211,8 @@ def test_is_junk_marks_lone_surrogates() -> None:
     assert pdf_text._is_junk("\ud800")
     assert pdf_text._is_junk("\udfff")
     assert not any(map(pdf_text._is_junk, "Ặ3ư°"))
+    # NO-643: `µ` là chữ `à` của TCVN3, không còn trong danh sách ký hiệu cho phép.
+    assert pdf_text._is_junk("\N{MICRO SIGN}")
 
 
 def test_pdf_page_texts_skip_invisible_text() -> None:

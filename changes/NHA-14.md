@@ -116,13 +116,13 @@ cũ không đổi: `git diff origin/main -- apps/worker/pipeline_orchestrate` r�
 - NO-641 — Ngưỡng rác 1 % tính trên cả trang: vài nhãn VNI (`PHOØNG NGUÛ`) giữa hàng trăm chữ số kích thước bị pha
   loãng dưới 1 %, trang được nhận và các nhãn rác thay chỗ OCR. Nguyên nhân gốc: phán xét theo trang, không theo dòng
   (đường sửa: bỏ dòng có ký tự rác, hay bỏ trang khi một dòng chữ có dấu là rác). Chủ: `packages/vision/preprocess/
-  pdf_text.py` (NHA-14). Mức P2. Mở (review PR 133).
+  pdf_text.py` (NHA-14). Mức P2. **Đã sửa** ở NHA-21 (dòng có rác dính chữ cái bỏ cả trang, `changes/NHA-21.md`).
 - NO-642 — PDF CAD có kích thước xuất thành đường cong (chữ SHX/outline) mà khung tên là chữ thật: lớp chữ được nhận
   dù chỉ phủ khung tên, trang mất OCR cho phần kích thước. Nguyên nhân gốc: chưa đo độ phủ của lớp chữ so với mực trên
   trang. Chủ: `pdf_text.py` + `apps/ml/drawing_set_read` (NHA-14). Mức P2. Mở (review PR 133).
 - NO-643 — `µ` đang được phép như ký hiệu bản vẽ nhưng cũng là chữ `à` của TCVN3; trang TCVN3 chỉ dùng `µ` (hiếm)
   lọt qua bộ dò. Nguyên nhân gốc: danh sách ký hiệu cho phép chọn tay, chưa đối chiếu bảng TCVN3. Chủ: `pdf_text.py`
-  (NHA-14). Mức P3. Mở (review PR 133).
+  (NHA-14). Mức P3. **Đã sửa** ở NHA-21 (`µ` bỏ khỏi `_SYMBOLS`; `· × ¼ ½ ¾` còn ở NO-740).
 - NO-686 — Bộ dò chữ rác bỏ sót phần lớn chữ VNI: VNI ghi dấu bằng những ký tự cũng là chữ Việt Unicode hợp lệ, nên
   `Taàng 2`, `Caàu thang` ra `Taàng 2`, `Caàu thang` (review /merge-review 2026-11-29 tái hiện qua `run.sh shell`):
   chữ sai, độ tin 1,0, OCR bị bỏ qua. Mặc định "không chữ còn hơn chữ sai" chỉ đúng với nhãn VNI tình cờ có `ø ö ñ û`.

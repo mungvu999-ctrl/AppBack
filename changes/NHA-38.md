@@ -42,4 +42,5 @@ Phạm vi kiểm: fast + CI — CI của PR.
   một lần phục hồi xảy ra trước lượt hỏng; lượt ráp sau so `> revision` nên không thấy lần phục hồi đó và mái vắng vì
   phục hồi lại ra `USER_REMOVED`. Gốc: mục hỏng giữ lịch sử của mục cũ nhưng thay `revision`. Cần ba điều cùng lúc
   (phục hồi bỏ mái → lượt ráp kế tiếp hỏng → khoá đổi). Chủ: `apps/api/drawing_sets` (NHA-07a). P3. Mở.
+  **Đóng 30/11/2026** (NHA-40): `_mark_failed` gọi `forget_restored` trước khi ghi mục hỏng (cả mái tầng thấp).
 - Mái tầng thấp chưa có test phục hồi riêng (đường gọi `forget_restored` chung với mái chính, đã phủ).

@@ -542,6 +542,8 @@ async def _mark_failed(sessionmaker: async_sessionmaker[AsyncSession], item: _Pl
         triple = (item.run_id, item.revision, item.height_mm)
         if previous is not None and previous.code != "FAILED" and _triple(previous) == triple:
             return
+        # NO-805: mục hỏng thay `revision`, nên lần phục hồi trước lượt hỏng phải được tính vào lịch sử ngay bây giờ.
+        previous = await forget_restored(db, item.floor_pk, roof_id(item.floor_pk), previous)
         marker = FloorAssembly(
             level_id=item.level_id,
             run_id=item.run_id,

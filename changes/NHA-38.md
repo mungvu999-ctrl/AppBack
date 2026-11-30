@@ -38,7 +38,7 @@ Phạm vi kiểm: fast + CI — CI của PR.
 ## Nợ và việc chưa làm
 
 - NO-601 — **Đóng** ở lát này (dòng ở `changes/NHA-07a.md`).
-- NO-804 — Mục đánh dấu hỏng (`_mark_failed`, NO-599) mang `revision` lúc chọn, có thể đã bằng `floor_revision` của
+- NO-805 — Mục đánh dấu hỏng (`_mark_failed`, NO-599) mang `revision` lúc chọn, có thể đã bằng `floor_revision` của
   một lần phục hồi xảy ra trước lượt hỏng; lượt ráp sau so `> revision` nên không thấy lần phục hồi đó và mái vắng vì
   phục hồi lại ra `USER_REMOVED`. Gốc: mục hỏng giữ lịch sử của mục cũ nhưng thay `revision`. Cần ba điều cùng lúc
   (phục hồi bỏ mái → lượt ráp kế tiếp hỏng → khoá đổi). Chủ: `apps/api/drawing_sets` (NHA-07a). P3. Mở.

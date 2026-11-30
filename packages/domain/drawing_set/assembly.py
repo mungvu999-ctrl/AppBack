@@ -163,6 +163,7 @@ def settle(roofs: Sequence[Roof], own_id: str, built: Roof | Refusal, previous: 
     tại, hoặc lý do không dựng được. `previous`: kết quả lượt ráp trước của tầng. Theo thứ tự:
 
     1. Mái máy dựng từng có mà nay vắng → người đã xoá: không bao giờ tạo lại (cờ dính, kể cả khi tường đổi sau đó).
+       Mái vắng vì phục hồi phiên bản không phải người xoá: tầng API quên lịch sử đó trước khi gọi (NO-601).
     2. Dọn (`OUT_OF_SCOPE`) mà mái máy dựng của tầng chưa ai chạm → gỡ nó, kể cả khi tầng có mái khác của người
        (NO-664): gỡ mái AI chưa sửa không đụng việc của ai.
     3. Tầng có bất kỳ mái nào do người vẽ, đã duyệt hoặc đã sửa → không ghi gì. Mái của máy còn đó mà dấu vân lệch

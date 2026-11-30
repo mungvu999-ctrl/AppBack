@@ -25,6 +25,7 @@ from packages.domain.drawing_set.levels import levels_from_texts, main_floor_lev
 from packages.domain.drawing_set.proposal import FloorProposal, HouseView, SectionView, solve_house
 from packages.domain.drawing_set.roof_reading import RoofReading, read_roof
 from packages.domain.drawing_set.rules import (
+    ASSUMED_SOURCES,
     FLAT_MAX_DEG,
     HEIGHT_OK_MM,
     TUM_LABELS,
@@ -347,9 +348,6 @@ def _roof_storeys(
     return covered, [floor.floor_id for floor in terraces]
 
 
-_GUESSED_SOURCES: Final = ("convention", "default")  # nguồn không đọc từ bản vẽ (cùng tập với luật T-07)
-
-
 def _reviewed(value: float | str | None, ref: str) -> Measured | None:
     """Giá trị người duyệt nhập cho hình `ref` (độ tin 1, nguồn `reviewer`); `None` khi họ không nhập."""
     return None if value is None else Measured(value=value, confidence=1.0, source="reviewer", view_ids=(ref,))
@@ -458,7 +456,7 @@ def _roofs(
     if targets and not roofs:  # người duyệt bỏ hết mái: không còn gì để hỏi hay để chọn nguồn
         return [], [], []
     sources = [spec.form.source for spec in roofs]
-    guessed = next((source for source in sources if source in _GUESSED_SOURCES), None)
+    guessed = next((source for source in sources if source in ASSUMED_SOURCES), None)
     unsure = m18_roof_plan(reading.roof_view_ids, (guessed or sources[0]) if sources else None)
     asks.append(unsure)
     for spec in roofs if unsure is None else ():

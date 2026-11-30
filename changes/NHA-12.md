@@ -113,7 +113,8 @@ M-14 **bỏ có chủ ý** khi kết quả là `ROOF_KEPT`/`ROOF_STALE`/`USER_RE
   cặp tầng biến mất": **đã sửa** ở vòng review PR 134, finding 4.) Chủ: NHA-11b + người điều phối. P3. Mở.
 - NO-664 — Dọn mục cũ trên tầng có mái người vẽ khác: `settle` không ghi gì khi tầng có mái của người (M-11), nên mái
   AI tầng thấp chưa sửa nằm lại (mục đã xoá) cạnh mái người vẽ; vẫn báo `roofUnreviewed`. Gốc: `settle` dùng chung luật
-  "tầng có mái người thì máy không ghi" cho cả việc gỡ. Chủ: NHA-12 lát sau. P3. Mở.
+  "tầng có mái người thì máy không ghi" cho cả việc gỡ. Chủ: NHA-12 lát sau. P3. **Đã sửa** ở NHA-29 (`settle` với
+  lý do `OUT_OF_SCOPE` gỡ mái AI chưa sửa của mình kể cả khi tầng có mái người; `changes/NHA-29.md`).
 - NO-665 — Mỗi lượt đọc và kiểm `BuildingProposal` đóng băng của mọi bộ có mục chồng tầng (tới `SET_CAP`) để biết nhãn
   tầng và `RoofSpec`; chưa đo thời gian trên dữ liệu thật. Cùng gốc NO-652/NO-653. Chủ: lát riêng. P3. Mở.
 - NO-689 — Dọn mái tầng thấp (tầng không còn là tầng dưới của cặp nào) không kiểm lại `building.stacking` dưới khoá

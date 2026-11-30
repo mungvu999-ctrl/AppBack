@@ -18,14 +18,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from packages.domain.drawing_set.slope import MAX_PITCH_DEG
 from packages.domain.spatial.model import DomainModel
 
 type RuleLevel = Literal["error", "warning", "hint"]
 
 HEIGHT_OK_MM: Final = (2400, 4600)  # chiều cao một tầng "còn hợp lý"; cùng dải với `heights._LOOSE`
-_ASSUMED_SOURCES: Final = frozenset({"default", "convention"})
+ASSUMED_SOURCES: Final = frozenset({"default", "convention"})
+"""Nguồn không đọc từ bản vẽ (mặc định, quy ước): luật T-07 đòi người duyệt xem, đề xuất coi là đoán."""
 FLAT_MAX_DEG: Final = math.degrees(math.atan(0.05))  # dưới 5 % là dốc thoát nước của mái bằng, không phải mái dốc
-_MAX_PITCH_DEG: Final = 85.0  # từ 85° là tường; cùng trần với `slope._MAX_DEG`
 # Độ dốc tối thiểu theo vật liệu (cao/ngang), IRC chương 9; tôn chưa có ngưỡng xác minh được nên không kiểm.
 _MIN_SLOPE: Final[Mapping[str, float]] = {"tile": 2.5 / 12, "shingle": 2 / 12}
 TUM_LABELS: Final = frozenset({"tum", "attic"})
@@ -139,7 +140,7 @@ def t06_units(metric: int, imperial: int) -> RuleHit | None:
 
 def t07_assumed(ref: str, field: str, source: str | None) -> RuleHit | None:
     """T-07: giá trị lấy từ mặc định/quy ước (cốt, chiều cao tầng, dạng mái, độ dốc) phải được người duyệt xem."""
-    if source is None or source not in _ASSUMED_SOURCES:
+    if source is None or source not in ASSUMED_SOURCES:
         return None
     return _hit("T-07", (ref,), (field, source))
 
@@ -215,7 +216,7 @@ def m17_consistent(ref: str, form: str, pitch_deg: float, eave_mm: int | None, r
     checks = (
         ("ridgeBelowEave", sloped and eave_mm is not None and ridge_mm is not None and ridge_mm <= eave_mm),
         ("pitchTooLow", sloped and pitch_deg < FLAT_MAX_DEG),
-        ("pitchTooHigh", pitch_deg >= _MAX_PITCH_DEG),
+        ("pitchTooHigh", pitch_deg >= MAX_PITCH_DEG),
     )
     failed = [name for name, bad in checks if bad]
     return _hit("M-17", (ref,), failed) if failed else None
@@ -223,7 +224,7 @@ def m17_consistent(ref: str, form: str, pitch_deg: float, eave_mm: int | None, r
 
 def m18_roof_plan(roof_views: Sequence[str], form_source: str | None) -> RuleHit | None:
     """M-18: bộ có hình mặt bằng mái thì mái không được vắng (`form_source` rỗng) hay mang dạng giả định."""
-    if not roof_views or (form_source is not None and form_source not in _ASSUMED_SOURCES):
+    if not roof_views or (form_source is not None and form_source not in ASSUMED_SOURCES):
         return None
     return _hit("M-18", roof_views, (form_source or "none",))
 

@@ -37,9 +37,11 @@ from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets.assembly import (
+    FLOOR_ERRORS,
     FLOOR_MODES,
     SWEEP_BATCH,
     Due,
+    deferrable,
     envelope_refusal,
     floor_run,
     frozen_proposal,
@@ -48,12 +50,12 @@ from apps.api.drawing_sets.assembly import (
     roof_from_outline,
     roofed_rooms,
     room_outlines,
+    sweep,
     wall_thickness,
     write_roofs,
 )
 from apps.api.drawing_sets.stacking import ROW_CAP, SET_CAP
 from apps.api.drawings.runs import FINAL_RUN_STATUSES
-from apps.api.spatial_read.codec import DocumentCorruptError
 from apps.api.spatial_read.documents import (
     EMPTY_LAYER,
     FloorDocument,
@@ -62,7 +64,6 @@ from apps.api.spatial_read.documents import (
     load_documents,
 )
 from packages.core.clock import Clock
-from packages.core.errors import AppError
 from packages.db.engine import session_scope
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.drawings import UploadRow
@@ -82,7 +83,6 @@ _CONFIDENCE: Final = 0.3  # dạng mái tầng thấp không đọc từ bản v
 _MIN_DEPTH_MM: Final = RULES["M-14"].tolerance or 0
 _KEY_FIELDS: Final = ("upperRef", "stackRevisions", "shiftMm", "runId", "heightMm")
 _STALE: Final = ""  # `upperRef` của khoá dọn mục cũ: không trùng `levelRef` thật nào
-_ERRORS: Final = (AppError, ValueError, DocumentCorruptError)  # lỗi của một tầng; lỗi DB vẫn nổi lên (R-16)
 
 type Key = tuple[object, ...]
 
@@ -492,6 +492,33 @@ async def _mark_failed(db: AsyncSession, item: _Lower, error: str) -> None:
     _store(row, item.lower.view_id, marker)
 
 
+async def _attempt(sessionmaker: async_sessionmaker[AsyncSession], item: _Lower, clock: Clock) -> str:
+    """Ráp (hay dọn) một tầng trong giao dịch riêng; trả mã kết quả — cùng khuôn `assembly._attempt` (NO-720).
+
+    Lỗi dữ liệu của tầng (`FLOOR_ERRORS`: lỗi có mã của `write_layer`, tài liệu hỏng, mục lưu hay mục chồng tầng sai
+    dạng, shapely) → log, mục đánh dấu hỏng trong giao dịch mới, `FAILED`. Lỗi hạ tầng của DB (`deferrable`) →
+    `DEFERRED`, không lưu gì. Lỗi lạ → mục đánh dấu hỏng rồi ném lại (R-16): lượt sau bỏ qua tầng tới khi khoá đổi.
+    """
+    extra = {"set_id": item.set_id, "floor_pk": item.lower.floor_pk}
+    try:
+        async with session_scope(sessionmaker) as db:
+            return await _settle(db, item, clock)
+    except FLOOR_ERRORS as exc:
+        _log.exception("drawing_set_lower_roof_failed", extra=extra)
+        error = type(exc).__name__
+    except Exception as exc:
+        if deferrable(exc):
+            _log.warning("drawing_set_lower_roof_deferred", extra=extra | {"error": type(exc).__name__})
+            return "DEFERRED"
+        _log.exception("drawing_set_lower_roof_failed", extra=extra)
+        async with session_scope(sessionmaker) as db:
+            await _mark_failed(db, item, type(exc).__name__)
+        raise
+    async with session_scope(sessionmaker) as db:
+        await _mark_failed(db, item, error)
+    return "FAILED"
+
+
 async def roof_lower_floors(
     sessionmaker: async_sessionmaker[AsyncSession],
     clock: Clock,
@@ -502,23 +529,9 @@ async def roof_lower_floors(
 ) -> Counter[str]:
     """Lõi của bước mái tầng thấp (tiêm được cho test): một lượt; trả số tầng theo mã kết quả.
 
-    Mỗi tầng một giao dịch riêng (R-20: khoá và `write_layer` theo từng tầng). Một tầng hỏng (lỗi có mã của
-    `write_layer`, tài liệu hỏng, mục lưu hay mục chồng tầng sai dạng) ghi log, đếm `FAILED` và lưu mục đánh dấu hỏng
-    trong một giao dịch mới; lỗi hạ tầng (DB) không bị bắt (R-16).
+    Mỗi tầng một giao dịch riêng (R-20: khoá và `write_layer` theo từng tầng); một tầng hỏng không chặn tầng khác
+    (`_attempt`), lỗi lạ đầu tiên nổi lên sau khi cả lô đã chạy (`sweep`).
     """
     async with sessionmaker() as db:
         due = await _plan(db, batch, set_cap, row_cap)
-    done: Counter[str] = Counter()
-    for item in due:
-        try:
-            async with session_scope(sessionmaker) as db:
-                code = await _settle(db, item, clock)
-        except _ERRORS as exc:
-            _log.exception(
-                "drawing_set_lower_roof_failed", extra={"set_id": item.set_id, "floor_pk": item.lower.floor_pk}
-            )
-            async with session_scope(sessionmaker) as db:
-                await _mark_failed(db, item, type(exc).__name__)
-            code = "FAILED"
-        done[code] += 1
-    return done
+    return await sweep(due, lambda item: _attempt(sessionmaker, item, clock))

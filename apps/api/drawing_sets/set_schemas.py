@@ -7,7 +7,7 @@ kiểm ở đây, luật cần DB/kho (tệp thuộc bộ, trang trong tệp, t�
 
 from typing import Annotated, Final, Literal
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from apps.api.core.wire import WireDatetime, WireModel, WireRequest
 from apps.api.drawing_sets.building_schemas import BuildingSource
@@ -21,6 +21,8 @@ from apps.api.floors.schemas import (
     FloorIdField,
     FloorName,
 )
+from packages.core.text import nfc
+from packages.domain.drawing_set.slope import MAX_PITCH_DEG
 
 FILES_MAX: Final = 20
 """Trần số tệp một bộ (K-32a quyết định 1)."""
@@ -108,7 +110,7 @@ SEEN_MAX: Final = 500
 """Trần số cảnh báo "đã xem" trong một bản duyệt (60 hình, mỗi hình vài cảnh báo)."""
 ROOF_MM_MAX: Final = 5_000
 """Trần độ đua và chiều cao parapet người duyệt nhập (mm)."""
-PITCH_DEG_MAX: Final = 85.0
+PITCH_DEG_MAX: Final = MAX_PITCH_DEG
 """Độ dốc mái phải dưới 85° (từ đó là tường, luật M-17)."""
 
 PRINTABLE: Final = r"^[^\x00-\x1f\x7f]+$"
@@ -154,7 +156,9 @@ class BuildingDecisionsIn(WireRequest):
     picks: dict[Annotated[str, Field(min_length=1, max_length=96, pattern=PRINTABLE)], BuildingSource] = Field(
         default_factory=dict, max_length=2 * VIEWS_MAX
     )
-    seen: list[Annotated[str, Field(min_length=1, max_length=256, pattern=PRINTABLE)]] = Field(
+    # NFC sau mẫu (NO-605): khoá máy phát (`hit_key`) đã NFC, client chuẩn hoá lại Unicode vẫn khớp. `AfterValidator`
+    # đứng sau `Field` để mẫu còn trên schema (bọc `NfcStr` làm mất `pattern` khỏi `openapi.json`).
+    seen: list[Annotated[str, Field(min_length=1, max_length=256, pattern=PRINTABLE), AfterValidator(nfc)]] = Field(
         default_factory=list, max_length=SEEN_MAX
     )
 

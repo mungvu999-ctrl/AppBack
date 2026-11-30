@@ -3,6 +3,7 @@
 Bộ mẫu là ba trang của `test_set_building_routes._house`: hai mặt bằng (±0.000, +3.300) và một mặt bằng mái `i=30%`.
 """
 
+import unicodedata
 from typing import Any, Final
 
 import httpx
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets.building_schemas import LevelDecisionOut, RoofDecisionOut
 from apps.api.drawing_sets.confirm import _reviewed_levels
-from apps.api.drawing_sets.set_schemas import LevelDecisionIn, RoofDecisionIn
+from apps.api.drawing_sets.set_schemas import BuildingDecisionsIn, LevelDecisionIn, RoofDecisionIn
 from apps.api.drawing_sets.tests._set_helpers import NEW_LEVEL, ReviewSet, confirm_path, edit_of, views_body, views_path
 from apps.api.drawing_sets.tests._set_helpers import (
     broker as broker,
@@ -20,12 +21,14 @@ from apps.api.drawing_sets.tests._set_helpers import (
 from apps.api.drawing_sets.tests._set_helpers import (
     drawing_set_on as drawing_set_on,
 )
-from apps.api.drawing_sets.tests.test_set_building_routes import _house, _path
+from apps.api.drawing_sets.tests.test_set_building_routes import _house, _path, _text
 from apps.api.drawings.tests._upload_helpers import Stage
 from packages.db.models.drawing_sets import DrawingSetRow
 from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set.building import LevelSpec, Measured, propose_building
-from packages.domain.drawing_set.decisions import LevelDecision, RoofDecision
+from packages.domain.drawing_set.decisions import LevelDecision, RoofDecision, hit_key
+from packages.domain.drawing_set.rules import RuleHit
+from packages.ml_contracts.artifacts import TextPx
 from packages.storage.local import LocalDiskStorage
 
 SECOND_LEVEL: Final = "L-0000000000NEW2"
@@ -34,12 +37,13 @@ pytestmark = pytest.mark.usefixtures("drawing_set_on", "broker")
 
 
 def _edits(seeded: ReviewSet, **changes: Any) -> list[dict[str, Any]]:
-    """Ba hình của bộ mẫu: hai mặt bằng thành hai tầng mới, hình mái không có đích; `changes` ghi đè hình thứ hai."""
-    ground, upper, roof = seeded.views
+    """Hình của bộ mẫu: hai mặt bằng thành hai tầng mới, hình mái (và mặt cắt nếu có) không có đích; `changes` ghi đè
+    hình thứ hai."""
+    ground, upper, *others = seeded.views
     return [
         edit_of(ground, target={"mode": "newFloor", "floorId": NEW_LEVEL, "name": "Tầng 1"}),
         edit_of(upper, target={"mode": "newFloor", "floorId": SECOND_LEVEL, "name": "Tầng 2"}) | changes,
-        edit_of(roof),
+        *(edit_of(view) for view in others),
     ]
 
 
@@ -220,6 +224,15 @@ def test_decision_models_stay_in_step_across_wire_and_domain() -> None:
     assert set(RoofDecisionIn.model_fields) == set(RoofDecisionOut.model_fields) == set(RoofDecision.model_fields)
 
 
+@pytest.mark.parametrize("text", ["1:2\n", "1:\x002", "​1:2", unicodedata.normalize("NFD", "độ 1:2")])
+def test_warning_key_of_raw_ocr_text_is_accepted_back_in_seen(text: str) -> None:
+    """NO-605: khoá máy phát từ chữ OCR thô (Cc, ký tự vô hình, NFD) đi lại qua `seen` của N59 không 422 và giữ
+    nguyên; client gửi lại khoá ở dạng NFD vẫn được NFC về đúng khoá ấy."""
+    key = hit_key(RuleHit(code="M-19", level="warning", floor_refs=("f1",), values=(text,)))
+    nfd = unicodedata.normalize("NFD", key)
+    assert BuildingDecisionsIn.model_validate({"seen": [key, nfd]}).seen == [key, key]
+
+
 # --------------------------------------------------------------------------- N60
 
 
@@ -326,6 +339,43 @@ async def test_typed_level_places_the_new_floor_where_the_reviewer_said(
     assert await _floors(db_sessionmaker, stage) == {NEW_LEVEL: (0, 3300), SECOND_LEVEL: (3600, 3300)}
 
 
+def _section(*marks: tuple[str, int]) -> list[TextPx]:
+    """Chữ của một mặt cắt: tên hình, các cốt xếp dọc (cốt cao hơn nằm cao hơn trên trang) và độ dốc `i=60%`."""
+    texts = [_text(mark, 1500, y, 1620, y + 30) for mark, y in marks]
+    return [*texts, _text("i=60%", 600, 400, 720, 430), _text("MẶT CẮT A-A", 700, 1100, 1300, 1180)]
+
+
+async def test_conflict_blocks_confirm_until_the_reviewer_picks_a_source(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+) -> None:
+    """NO-608: mặt cắt ghi `i=60%`, mặt bằng mái ghi `i=30%` → mâu thuẫn `pitchDeg` chưa chọn nguồn: N60 trả 422
+    `building.conflicts`. Người duyệt chọn nguồn cho mọi mâu thuẫn, xem hết cảnh báo → xác nhận được, bản đóng băng mang
+    nguồn đã chọn và mái lấy độ dốc của mặt cắt."""
+    section = _section(("±0.000", 1000), ("+3.300", 670), ("+6.600", 340))
+    stage, seeded = await _house(db_session, local_storage, section=section)
+    upper = seeded.views[1].id
+    assert (await _save(api_client, stage, seeded, 0, {})).status_code == 200
+    conflicts = (await _building(api_client, stage, seeded))["proposal"]["conflicts"]
+    assert f"pitchDeg:{upper}" in [conflict["key"] for conflict in conflicts]
+    refused = await _confirm(api_client, stage, seeded, 1)
+    assert (refused.status_code, refused.json()["field"]) == (422, "building.conflicts")
+
+    picks = {conflict["key"]: conflict["candidates"][0]["source"] for conflict in conflicts}
+    picks[f"pitchDeg:{upper}"] = "section"
+    assert (await _save(api_client, stage, seeded, 1, {"picks": picks})).status_code == 200
+    seen = _warning_keys(await _building(api_client, stage, seeded))
+    assert (await _save(api_client, stage, seeded, 2, {"picks": picks, "seen": seen})).status_code == 200
+    response = await _confirm(api_client, stage, seeded, 3)
+    assert (response.status_code, response.json()["status"]) == (200, "confirmed")
+    frozen = (await _stored(db_sessionmaker, seeded))["confirmed"]["proposal"]
+    assert {conflict["key"]: conflict["chosenSource"] for conflict in frozen["conflicts"]} == picks
+    (roof,) = frozen["roofs"]
+    assert (roof["pitchDeg"]["source"], roof["pitchDeg"]["value"]) == ("section", 31.0)
+
+
 @pytest.mark.parametrize("broken", ["version", "shape", "missing"])
 async def test_unreadable_frozen_copy_falls_back_to_a_fresh_proposal(
     api_client: httpx.AsyncClient,
@@ -346,9 +396,10 @@ async def test_unreadable_frozen_copy_falls_back_to_a_fresh_proposal(
     frozen = cases[broken]
     seeded.drawing_set.status, seeded.drawing_set.building = "confirmed", {"confirmed": frozen}
     await db_session.commit()
-    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
+    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.assembly"):  # `frozen_proposal` ghi log
         wire = await _building(api_client, stage, seeded)
     assert wire["proposal"] == expected
+    assert [record.name for record in caplog.records] == ["apps.api.drawing_sets.assembly"]
     assert [record.message for record in caplog.records] == ["set_building_frozen_unreadable"]
 
 

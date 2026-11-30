@@ -48,6 +48,7 @@ from packages.domain.drawing_set.heights import (
 )
 from packages.domain.drawing_set.levels import levels_from_texts, main_floor_level
 from packages.domain.drawing_set.order import OrderConflict, Slot, follow_order, number_label
+from packages.domain.drawing_set.rules import ASSUMED_SOURCES
 from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.storeys import PlanView, StoreyChoice, StoreyLabel, solve_storeys
 from packages.domain.drawing_set.titles import Kind, KindGuess, OcrText, kind_from_picked, parse_title, pick_title
@@ -66,7 +67,6 @@ _SURE: Final = 0.7  # độ tin loại hình từ mức này thì tin là không
 _EPS: Final = 1e-9  # sai số dấu phẩy động khi so với ranh giới dải
 _OWN_CAP: Final = 0.65  # cốt riêng của hình không phải đại diện, cốt nhập nhằng, chiều cao vô lý: độ tin tối đa
 _COPY_TOL_MM: Final = 250  # cốt riêng cách cốt đại diện không quá mức này thì vẫn chép của đại diện
-_ASSUMED_SOURCES: Final = frozenset({"convention", "default"})
 _HEIGHT_FLAGS: Final = frozenset({"assumed", "spans_missing_storey", "implausible"})
 _NOT_PLAN_KINDS: Final = frozenset({"section", "elevation", "roof", "site", "detail"})
 _CONFLICT_CAP: Final = 0.65  # độ tin tầng tối đa khi có bất đồng (như `storeys`)
@@ -237,7 +237,7 @@ def _with_height(base: _Values, height: StoreyHeight, db_mm: int | None, conf: d
     ends = [conf[height.from_number], *upper]
     confidence = min(height.confidence, *ends, _OWN_CAP if "implausible" in height.flags else 1.0)
     flagged = bool(_HEIGHT_FLAGS & set(height.flags))
-    assumed = db_mm is None or height.source in _ASSUMED_SOURCES or flagged or unsure(confidence)
+    assumed = db_mm is None or height.source in ASSUMED_SOURCES or flagged or unsure(confidence)
     questions = (*base.questions, HEIGHT_ASSUMED) if assumed else base.questions
     if db_mm is None:
         return replace(base, questions=questions)

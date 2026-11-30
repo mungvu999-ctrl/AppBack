@@ -137,6 +137,7 @@ check đạt, pytest Python 3.13 của máy `test_view_code` + `test_set_analysi
 - NO-674 — `view_code` bỏ sót trục viết `a_c` (gạch dưới) và trục phụ `1*` (3/56 ở test). Không sửa vì tìm thấy trên
   phần test; sửa cần mẫu ngoài test (bộ `DN3-`). Chủ: `packages/domain/drawing_set/view_code.py` (NHA-13). P3. Mở.
 - NO-675 — `roofLines` chỉ tính lúc publish cho hình **máy** xếp `roof`; người duyệt đổi loại sang mái thì hình không có
-  `roofLines`. Chủ: `apps/api/drawing_sets` (`set_review`). P3. Mở.
+  `roofLines`. Chủ: `apps/api/drawing_sets` (`set_review`). P3. **Đã sửa** ở NHA-26 (N59 đọc nét mái cho hình mới
+  thành mái; khung sửa sau: NO-750; `changes/NHA-26.md`).
 - NO-676 — Mã hình mới đo trên tên DXF của `truth/`, chưa trên tên OCR mà đường sản phẩm chọn (cần chạy
   `tools/bench/muc3/predict.py` trên đệm đọc, cần Docker). Chủ: lát thước. P3. Mở.

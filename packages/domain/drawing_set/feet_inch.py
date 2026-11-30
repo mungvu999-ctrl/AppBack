@@ -1,7 +1,7 @@
 """Chiều dài và cốt ghi feet-inch (`10'-6"`, `EL. 100'-0"`) → milimét (NHA-01, thiết kế §2.D mục 3).
 
 Dấu feet bắt buộc: inch trần (`6"`) và số trần không đủ chắc là feet-inch, mà nhận nhầm tệ hơn bỏ sót. Cả chuỗi
-phải là một trị số; `10'-6" x 8'-0"` bị từ chối. Chưa nối vào luồng nào; nơi dùng đầu tiên là NHA-05a/05b.
+phải là một trị số; `10'-6" x 8'-0"` bị từ chối.
 """
 
 import re

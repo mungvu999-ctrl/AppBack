@@ -21,6 +21,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from packages.core.clock import Clock
+from packages.core.errors import AppError
 from packages.core.ids import new_id
 from packages.db.engine import session_scope
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
@@ -172,6 +173,29 @@ async def with_roof_lines(
         if guess.kind == "roof":
             doc = await reader.doc(*pages[guess.page], guess.crop)
             out[index] = replace(guess, machine=guess.machine | {"roofLines": doc})
+    return out
+
+
+type CropBox = tuple[float, float, float, float]
+
+
+async def review_roof_lines(
+    storage: ObjectStorage, pdf_keys: Mapping[str, str], views: Sequence[tuple[str, int, CropBox]]
+) -> list[dict[str, Any] | None]:
+    """`machine.roofLines` cho hình người duyệt vừa xếp `roof` ở N59 (NO-675), cùng thứ tự `(tệp, trang, khung)`.
+
+    Cùng bộ đọc và trần với publish (`_RoofReader`, ≤ `ORIGINAL_MAX_BYTES`, PDFium ở luồng phụ). Khác publish: lỗi kho
+    (`AppError`, kể cả 503) không lan ra mà thành `None` (ghi log) — lượt lưu bản duyệt không được hỏng vì nét mái;
+    hình đó chưa có `roofLines` nên lượt lưu sau đọc lại. Người gọi xếp `views` theo tệp/trang để mỗi tệp đọc một lần.
+    """
+    reader = _RoofReader(storage, pdf_keys)
+    out: list[dict[str, Any] | None] = []
+    for file_id, page_index, crop in views:
+        try:
+            out.append(await reader.doc(file_id, page_index, crop))
+        except AppError as exc:
+            _log.warning("drawing_set_review_roof_lines_skipped", extra={"file_id": file_id, "error": exc.code.code})
+            out.append(None)
     return out
 
 

@@ -235,6 +235,18 @@ def test_m11_writes_nothing_on_a_floor_with_a_hand_drawn_roof() -> None:
     assert (beside.roofs, beside.code) == ((old, drawn), "ROOF_STALE")
 
 
+def test_cleanup_drops_its_untouched_roof_beside_a_hand_drawn_one() -> None:
+    """NO-664: dọn (`OUT_OF_SCOPE`) gỡ mái AI chưa sửa của mình kể cả khi tầng có mái người vẽ; mái người giữ nguyên.
+    Mái của mình đã sửa/duyệt thì vẫn giữ (M-11); tầng chỉ có mái người thì danh sách không đổi."""
+    drawn, old = _roof(HUMAN_ID, source="human", reviewed=False), _roof()
+    cleaned = settle((old, drawn), OWN, "OUT_OF_SCOPE", _previous(old))
+    assert (cleaned.roofs, cleaned.code, cleaned.roof_ids, cleaned.fingerprint) == ((drawn,), "OUT_OF_SCOPE", (), None)
+    assert settle((drawn,), OWN, "OUT_OF_SCOPE", None).roofs == (drawn,)
+    edited = _roof(edited=True)
+    kept = settle((edited, drawn), OWN, "OUT_OF_SCOPE", _previous(old))
+    assert (kept.roofs, kept.code) == ((edited, drawn), "ROOF_STALE")
+
+
 def test_m11_never_recreates_a_roof_the_user_removed() -> None:
     """M-11: id từng ghi mà vắng khỏi lớp = người đã xoá. Cờ dính: tường đổi hay người vẽ mái khác vẫn không tạo lại."""
     built = _roof()

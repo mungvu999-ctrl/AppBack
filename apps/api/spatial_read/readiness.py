@@ -2,8 +2,9 @@
 
 Tính **lúc đọc**, không lưu: luật nằm một chỗ ở `readiness_of` (hàm thuần), dữ kiện của lượt
 lấy bằng **một** truy vấn ở `latest_run_facts`. Lý do cấp lượt (`criticalIssues`, `geometrySuspect`,
-`fallback*Model`) tắt bằng chính `level_reviewed` của `Level.reviewed` — không thêm định nghĩa
-"đã kiểm" thứ hai. Cờ ấy suy lúc đọc, không lưu (L2-N03): lượt mới thêm mục AI chưa duyệt làm tầng hết "đã duyệt";
+`fallback*Model`) tắt bằng chính `level_reviewed` của `Level.reviewed` (xét trên lớp bỏ mái, NO-606) — không thêm
+định nghĩa "đã kiểm" thứ hai. Cờ ấy suy lúc đọc, không lưu (L2-N03): lượt mới thêm mục AI chưa duyệt làm tầng hết
+"đã duyệt";
 thay bản vẽ khác thì tỉ lệ `human` gắn trang cũ hết hiệu lực ngay và lượt trộn bỏ dấu duyệt mọi mục — phải duyệt lại
 toàn tầng; chạy lại cùng trang mà không thêm mục nào thì vẫn tắt (`test_readiness_after_review.py`).
 `scaleUnresolved` chỉ tắt khi tỉ lệ thật sự là `human` (đã chấm hạng theo trang, cùng nguồn với `scaleStatus`)
@@ -251,18 +252,24 @@ def readiness_of(
     `criticalChecks` hỏng dạng → vẫn `geometrySuspect` (không có `checks` để kèm), không bao giờ im lặng "ready".
     `notices` (NO-488): kiểm `critical:false` kèm id, chỉ thêm vào dây — không đổi `state`/`reasons`/`checks`.
     `roofUnreviewed` (NHA-07b, luật M-10): tầng có mái `source="ai"` chưa duyệt, kể cả khi mọi thứ khác đã duyệt; là
-    dữ kiện của tầng nên báo cả khi chưa có lượt, và luôn đứng cuối `reasons`. Mái người vẽ không tính.
+    dữ kiện của tầng nên báo cả khi chưa có lượt, và luôn đứng cuối `reasons`. Mái người vẽ không tính. Xét cả trên
+    tầng `sectionOnly` (NO-635: mái AI trên tầng mặt cắt không được im lặng). Mái không tính vào "tầng đã duyệt" khi
+    tắt lý do mức lượt (NO-606): mái chưa duyệt chỉ thêm `roofUnreviewed`, không bật lại `criticalIssues`/`fallback*`.
     """
     reasons: list[ReadinessReason] = []
+    roof_reason: tuple[ReadinessReason, ...] = (
+        ("roofUnreviewed",) if any(roof.source == "ai" and not roof.reviewed for roof in layer.roofs) else ()
+    )
     summary = None if run is None else run.quality_summary
     if summary is not None and summary.get(SECTION_ONLY_KEY) is True:
-        return ReadinessOut(state="ready", reasons=())
+        return ReadinessOut(state="needsReview" if roof_reason else "ready", reasons=roof_reason)
     state, _ = scale_state_of(scale_source, scale_source, scale_basis, summary, scale_accepted)
     if state not in (None, "determined", "userCalibrated"):
         reasons.append("scaleUnresolved")
     checks: tuple[str, ...] = ()
     notices: tuple[NoticeOut, ...] = ()
-    if run is not None and not level_reviewed(layer, scale_source):
+    # NO-606: mái có lý do riêng (`roofUnreviewed`); mái chưa duyệt không được bật lại lý do mức lượt của mặt bằng.
+    if run is not None and not level_reviewed(layer.model_copy(update={"roofs": ()}), scale_source):
         if summary is not None:
             notices = notices_of(summary, layer)
             read = _critical_checks(summary)
@@ -276,8 +283,7 @@ def readiness_of(
             for family, reason in _FALLBACK_REASONS
             if family in run.pinned and _is_fallback(family, run.pinned[family])
         )
-    if any(roof.source == "ai" and not roof.reviewed for roof in layer.roofs):
-        reasons.append("roofUnreviewed")
+    reasons.extend(roof_reason)
     if run is None:
         return ReadinessOut(state="notEvaluated", reasons=tuple(reasons))
     return ReadinessOut(

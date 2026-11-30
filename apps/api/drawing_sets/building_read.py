@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Final
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +33,7 @@ from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set import HouseView, SectionView
+from packages.domain.drawing_set.assembly import FloorAssembly, LowerRoof
 from packages.domain.drawing_set.building import BuildingProposal
 from packages.domain.drawing_set.decisions import Decisions, decide
 from packages.domain.drawing_set.set_analysis import (
@@ -242,20 +243,34 @@ async def propose(storage: ObjectStorage, project_id: str, set_id: str, inputs: 
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=RETRY_AFTER_S) from exc
 
 
-def _stored_entries(set_id: str, raw: object) -> dict[str, FloorStack]:
-    """Từng mục của `building.stacking` thô qua `FloorStack`; mục hỏng (mã mới đổi trường, dữ liệu lạ) bị bỏ kèm một
-    dòng log nêu `levelRef` và loại lỗi — mục lành vẫn ra dây. `stacking` không phải map → không mục nào."""
+def _stored_entries[M: BaseModel](
+    set_id: str, raw: object, model: type[M], event: str = "set_stacking_unreadable"
+) -> dict[str, M]:
+    """Từng mục của một map thô trong `building` (`stacking`, `assembly`, `lowerRoofs`) qua `model`; mục hỏng (mã mới
+    đổi trường, dữ liệu lạ) bị bỏ kèm một dòng log `event` nêu `levelRef` và loại lỗi — mục lành vẫn ra dây. Không
+    phải map → không mục nào."""
     if not isinstance(raw, Mapping):
-        _log.warning("set_stacking_unreadable", extra={"set_id": set_id, "level_ref": None, "error": "TypeError"})
+        _log.warning(event, extra={"set_id": set_id, "level_ref": None, "error": "TypeError"})
         return {}
-    entries: dict[str, FloorStack] = {}
+    entries: dict[str, M] = {}
     for ref, value in raw.items():
         try:
-            entries[ref] = FloorStack.model_validate(value)
+            entries[ref] = model.model_validate(value)
         except ValidationError as exc:
-            extra = {"set_id": set_id, "level_ref": ref, "error": type(exc).__name__}
-            _log.warning("set_stacking_unreadable", extra=extra)
+            _log.warning(event, extra={"set_id": set_id, "level_ref": ref, "error": type(exc).__name__})
     return entries
+
+
+def _read_entries[M: BaseModel](
+    drawing_set: DrawingSetRow, key: str, model: type[M], event: str
+) -> dict[str, M] | None:
+    """Kết quả ráp đã lưu ở `building[key]` (`assembly`: mái chính, `lowerRoofs`: mái tầng thấp; NHA-34, chỉ bộ
+    `confirmed` có). `None` khi chưa có hay không mục nào đọc được; mục hỏng bị bỏ kèm một dòng log
+    `event` (`_stored_entries`): kết quả dẫn xuất không được làm hỏng (500) cả màn duyệt."""
+    raw = (drawing_set.building or {}).get(key)
+    if raw is None:
+        return None
+    return _stored_entries(drawing_set.id, raw, model, event) or None
 
 
 async def read_stacking(db: AsyncSession, drawing_set: DrawingSetRow) -> dict[str, tuple[FloorStack, bool]] | None:
@@ -269,17 +284,25 @@ async def read_stacking(db: AsyncSession, drawing_set: DrawingSetRow) -> dict[st
     raw = (drawing_set.building or {}).get("stacking")
     if raw is None:
         return None
-    entries = _stored_entries(drawing_set.id, raw)
+    entries = _stored_entries(drawing_set.id, raw, FloorStack)
     if not entries:
         return None
     stale = await stale_uppers(db, drawing_set.id, raw)
     return {ref: (entry, ref not in stale) for ref, entry in entries.items()}
 
 
-async def read_building(
-    db: AsyncSession, storage: ObjectStorage, *, project_id: str, set_id: str
-) -> tuple[BuildingProposal, Decisions | None, dict[str, tuple[FloorStack, bool]] | None] | None:
-    """Đề xuất ngôi nhà của một bộ kèm quyết định và kết quả chồng tầng đã lưu; `None` khi bộ chưa qua phân tích.
+type _Found = tuple[
+    BuildingProposal,
+    Decisions | None,
+    dict[str, tuple[FloorStack, bool]] | None,
+    dict[str, FloorAssembly] | None,
+    dict[str, LowerRoof] | None,
+]
+
+
+async def read_building(db: AsyncSession, storage: ObjectStorage, *, project_id: str, set_id: str) -> _Found | None:
+    """Đề xuất ngôi nhà của một bộ kèm quyết định, kết quả chồng tầng và kết quả ráp mái (chính, tầng thấp) đã lưu;
+    `None` khi bộ chưa qua phân tích.
 
     Bộ đã xác nhận và có bản đóng băng (`building.confirmed`, N60 ghi) → trả đúng bản đó, không tính lại: mã mới
     triển khai sau lúc xác nhận không được làm đề xuất khác cái người dùng đã nhận. Bộ không có, đã xoá hay của dự án
@@ -290,11 +313,13 @@ async def read_building(
         await db.rollback()
         return None
     stacking = await read_stacking(db, drawing_set)
+    assembly = _read_entries(drawing_set, "assembly", FloorAssembly, "set_assembly_unreadable")
+    lower_roofs = _read_entries(drawing_set, "lowerRoofs", LowerRoof, "set_lower_roofs_unreadable")
     frozen = _frozen(drawing_set)
     if frozen is not None:
-        found = frozen, stored_decisions(drawing_set), stacking
+        found = frozen, stored_decisions(drawing_set), stacking, assembly, lower_roofs
         await db.rollback()
         return found
     inputs = await load_inputs(db, drawing_set)
     await db.rollback()
-    return await propose(storage, project_id, set_id, inputs), inputs.decisions, stacking
+    return await propose(storage, project_id, set_id, inputs), inputs.decisions, stacking, assembly, lower_roofs

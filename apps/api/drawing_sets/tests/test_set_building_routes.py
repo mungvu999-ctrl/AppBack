@@ -23,6 +23,7 @@ from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stag
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.models.drawing_sets import DrawingSetRow
 from packages.domain.drawing_set import building, heights, rules
+from packages.domain.drawing_set.assembly import FloorAssembly, LowerRoof
 from packages.domain.drawing_set.stacking import FloorStack
 from packages.ml_contracts.artifacts import BoxPx, TextPx
 from packages.ml_contracts.drawing_sets import PageReadingDoc, reading_to_json
@@ -523,3 +524,81 @@ def test_unreadable_decisions_of_an_unconfirmed_set_still_fail() -> None:
     drawing_set = DrawingSetRow(id="dws_x", status="review", building={"decisions": _UNREADABLE})
     with pytest.raises(ValidationError):
         building_read.stored_decisions(drawing_set)
+
+
+def _assembled(code: str, *hits: rules.RuleHit, **lower: Any) -> dict[str, Any]:
+    """Một mục `building.assembly` (hay `lowerRoofs` khi có `lower`) đúng như lượt ráp ghi (JSON, camelCase)."""
+    entry: dict[str, Any] = {
+        "level_id": "L-0000000001",
+        "run_id": "run_1",
+        "revision": 4,
+        "height_mm": 3300,
+        "code": code,
+        "fingerprint": "f" * 32,
+        "roof_ids": ("RF-0000000000000001",),
+        "hits": hits,
+    }
+    model = LowerRoof if lower else FloorAssembly
+    return model(**(entry | lower)).model_dump(mode="json", by_alias=True)
+
+
+async def _assembled_set(db: AsyncSession, storage: LocalDiskStorage, **stored: Any) -> tuple[Stage, ReviewSet]:
+    """Bộ `_house` đã xác nhận, `building` mang đúng các map kết quả ráp `stored` (`assembly`, `lowerRoofs`)."""
+    stage, seeded = await _house(db, storage)
+    seeded.drawing_set.status, seeded.drawing_set.building = "confirmed", stored
+    await db.commit()
+    return stage, seeded
+
+
+async def test_drawing_sets_read_building__C01_assembly(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NHA-34 (NO-595/627/662): mã kết quả ráp từng tầng và mã luật ra dây; mái tầng thấp kèm tầng trên che nó và gợi
+    ý M-14. Bộ ba, dấu vân, id mái, cờ người xoá, khoá chồng tầng và số liệu của luật không ra dây."""
+    m04 = rules.RuleHit(code="M-04", level="warning", floor_refs=(TOP,), values=(9000, 8100))
+    m14 = rules.m14_lower_roof((GROUND, UPPER), "SHIFT_UNTRUSTED")
+    lower = {"upper_ref": UPPER, "stack_revisions": (3, 4), "shift_mm": None}
+    stage, seeded = await _assembled_set(
+        db_session,
+        local_storage,
+        assembly={TOP: _assembled("BUILT", m04), UPPER: _assembled("ROOF_SHAPE_COMPLEX")},
+        lowerRoofs={GROUND: _assembled("SHIFT_UNTRUSTED", m14, **lower)},
+    )
+    wire = await _get(api_client, stage, seeded)
+    assert wire["assembly"] == {
+        TOP: {"code": "BUILT", "hits": ["M-04"]},
+        UPPER: {"code": "ROOF_SHAPE_COMPLEX", "hits": []},
+    }
+    assert wire["lowerRoofs"] == {GROUND: {"code": "SHIFT_UNTRUSTED", "hits": ["M-14"], "upperRef": UPPER}}
+
+
+async def test_bad_assembly_entry_is_dropped_and_unknown_keys_are_read(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Mục hỏng bị bỏ kèm một log nêu `levelRef` và loại lỗi, mục lành vẫn ra (mẫu `_stored_entries`); khoá lạ do mã
+    mới hơn ghi không làm hỏng mục (NO-600). `lowerRoofs` không phải map → khoá vắng kèm một log, không 500."""
+    stage, seeded = await _assembled_set(
+        db_session,
+        local_storage,
+        assembly={TOP: _assembled("NO_WALLS") | {"newField": 1}, UPPER: {"code": "BUILT"}},
+        lowerRoofs=["x"],
+    )
+    with caplog.at_level("WARNING", logger="apps.api.drawing_sets.building_read"):
+        wire = await _get(api_client, stage, seeded)
+    assert wire["assembly"] == {TOP: {"code": "NO_WALLS", "hits": []}}
+    assert "lowerRoofs" not in wire
+    assert "proposal" in wire
+    logged = [(record.message, vars(record)["level_ref"]) for record in caplog.records]
+    assert logged == [("set_assembly_unreadable", UPPER), ("set_lower_roofs_unreadable", None)]
+
+
+async def test_set_without_assembly_has_no_assembly_keys(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """Bộ chưa ráp (chưa xác nhận, hay lượt ráp chưa tới) hoặc map rỗng → `assembly`, `lowerRoofs` vắng (W2)."""
+    stage, seeded = await _assembled_set(db_session, local_storage, assembly={})
+    wire = await _get(api_client, stage, seeded)
+    assert not {"assembly", "lowerRoofs"} & set(wire)

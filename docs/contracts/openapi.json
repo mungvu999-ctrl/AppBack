@@ -307,6 +307,22 @@
         "title": "AppearancePrefs",
         "type": "object"
       },
+      "AssemblyCode": {
+        "enum": [
+          "BUILT",
+          "NO_WALLS",
+          "ROOF_SHAPE_COMPLEX",
+          "ROOF_KEPT",
+          "ROOF_STALE",
+          "USER_REMOVED",
+          "SHIFT_UNTRUSTED",
+          "NO_LOWER_ROOF",
+          "MAIN_ROOF_PRESENT",
+          "OUT_OF_SCOPE",
+          "FAILED"
+        ],
+        "type": "string"
+      },
       "Axis": {
         "additionalProperties": false,
         "description": "Trục định vị của màn Trục; #35 ghi, N15/N16 trả lại (G4b-17).",
@@ -2845,6 +2861,28 @@
         "title": "FindingOut",
         "type": "object"
       },
+      "FloorAssemblyOut": {
+        "additionalProperties": false,
+        "description": "Kết quả ráp mái máy dựng của một tầng (NHA-34, NO-595): mã kết quả (`ROOF_STALE`, `ROOF_SHAPE_COMPLEX`,\n`NO_WALLS`…) và mã luật kiểm lúc ráp (M-04; với mái tầng thấp là gợi ý M-14). FE viết câu theo mã.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/AssemblyCode"
+          },
+          "hits": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "hits"
+        ],
+        "title": "FloorAssemblyOut",
+        "type": "object"
+      },
       "FloorCreateIn": {
         "additionalProperties": false,
         "description": "Thân #10; `drawings`, `areaM2` nhận rồi bỏ (W18).",
@@ -5045,6 +5083,33 @@
           "failed"
         ],
         "type": "string"
+      },
+      "LowerRoofOut": {
+        "additionalProperties": false,
+        "description": "Kết quả ráp mái tầng thấp của một tầng dưới (NHA-12): `upperRef` là tầng trên che nó.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/AssemblyCode"
+          },
+          "hits": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "upperRef": {
+            "title": "Upperref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "hits",
+          "upperRef"
+        ],
+        "title": "LowerRoofOut",
+        "type": "object"
       },
       "MeSchema": {
         "additionalProperties": false,
@@ -8669,8 +8734,22 @@
       },
       "SetBuildingOut": {
         "additionalProperties": false,
-        "description": "`GET …/drawing-sets/{setId}/building`: công tắc, đề xuất, quyết định đã lưu và kết quả chồng tầng.\n\n`proposal` vắng khi công tắc tắt (`enabled: false`, mẫu N52) hoặc bộ chưa qua phân tích. `decisions` vắng khi\nchưa ai gửi quyết định (N60 khi đó xác nhận như trước NHA-06b). `stacking` (khoá là `levelRef` tầng trên) vắng khi\nbộ chưa được chồng tầng — chỉ bộ `confirmed` mới có, sau lượt quét `drawing_set.assemble` (NHA-11a).",
+        "description": "`GET …/drawing-sets/{setId}/building`: công tắc, đề xuất, quyết định đã lưu, kết quả chồng tầng và ráp mái.\n\n`proposal` vắng khi công tắc tắt (`enabled: false`, mẫu N52) hoặc bộ chưa qua phân tích. `decisions` vắng khi\nchưa ai gửi quyết định (N60 khi đó xác nhận như trước NHA-06b). `stacking` (khoá là `levelRef` tầng trên) vắng khi\nbộ chưa được chồng tầng — chỉ bộ `confirmed` mới có, sau lượt quét `drawing_set.assemble` (NHA-11a). `assembly`\n(khoá là `levelRef` tầng mang mái) và `lowerRoofs` (khoá là `levelRef` tầng dưới) cũng chỉ bộ `confirmed` có, sau\nlượt ráp; vắng khi chưa có mục nào đọc được (NHA-34).",
         "properties": {
+          "assembly": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/FloorAssemblyOut"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assembly"
+          },
           "decisions": {
             "anyOf": [
               {
@@ -8684,6 +8763,20 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "lowerRoofs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/LowerRoofOut"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lowerroofs"
           },
           "proposal": {
             "anyOf": [

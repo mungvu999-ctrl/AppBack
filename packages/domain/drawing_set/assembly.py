@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from pydantic import JsonValue
+from pydantic import ConfigDict, JsonValue
 
 from packages.domain.drawing_set.building import LevelSpec, RoofSpec
 from packages.domain.drawing_set.rules import RuleHit
@@ -58,7 +58,12 @@ class FloorAssembly(DomainModel):
     `run_id`, `revision`, `height_mm` là bộ ba dấu vân của lượt ráp: cả ba không đổi thì lượt quét sau bỏ qua tầng mà
     không đọc lớp. `fingerprint` là dấu vân của mái máy dựng **lần gần nhất nó ghi**; mái đã sửa/duyệt lệch dấu vân này
     là `ROOF_STALE`. `hits` là vi phạm luật kiểm lúc ráp (M-04), chỉ có khi `code` là `BUILT`.
+
+    Khoá lạ bị bỏ qua (không cấm như `DomainModel`, NO-600): mục do mã mới hơn ghi vẫn đọc được khi mã lùi phiên bản,
+    và route đọc không phải bỏ cả mục vì một trường nó không biết. Trường mới thêm về sau phải có mặc định.
     """
+
+    model_config = ConfigDict(extra="ignore")
 
     level_id: str
     run_id: str
@@ -161,7 +166,9 @@ def settle(roofs: Sequence[Roof], own_id: str, built: Roof | Refusal, previous: 
     2. Dọn (`OUT_OF_SCOPE`) mà mái máy dựng của tầng chưa ai chạm → gỡ nó, kể cả khi tầng có mái khác của người
        (NO-664): gỡ mái AI chưa sửa không đụng việc của ai.
     3. Tầng có bất kỳ mái nào do người vẽ, đã duyệt hoặc đã sửa → không ghi gì. Mái của máy còn đó mà dấu vân lệch
-       mái vừa dựng thì `ROOF_STALE`; còn khớp thì `BUILT`; máy chưa từng có mái ở tầng này thì `ROOF_KEPT`.
+       mái vừa dựng thì `ROOF_STALE`; còn khớp thì `BUILT`; máy chưa từng có mái ở tầng này thì `ROOF_KEPT`. Chưa có
+       dấu vân lần ghi trước (bộ chưa từng ráp tầng này) mà mái chưa bị sửa → hình của nó chính là cái máy đã ghi
+       (NO-600); mái đã sửa thì không biết, giữ `ROOF_STALE`.
     4. Còn lại: thay mái máy dựng chưa sửa bằng mái mới; không dựng được thì gỡ nó (mái cũ không còn khớp tường).
     """
     current = tuple(roofs)
@@ -175,6 +182,9 @@ def settle(roofs: Sequence[Roof], own_id: str, built: Roof | Refusal, previous: 
     if any(_touched(roof) for roof in current):
         if not present:
             return Settled(current, "ROOF_KEPT", None, (), False)
+        own = next(roof for roof in current if roof.id == own_id)
+        if last is None and not own.edited:
+            last = fingerprint(own.nodes)
         return Settled(current, "BUILT" if mark is not None and mark == last else "ROOF_STALE", last, (own_id,), False)
     if not isinstance(built, Roof):
         return Settled(tuple(roof for roof in current if roof.id != own_id), built, None, (), False)

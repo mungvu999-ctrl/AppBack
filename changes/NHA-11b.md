@@ -69,7 +69,8 @@ Phạm vi kiểm: đầy đủ — chạm `packages/domain/**`, `tools/**`, hìn
 ## Nợ và việc chưa làm
 
 - NO-650 (NHA-11a) — phần dây + FE căn tầng đã làm ở lát này; còn màn duyệt hiện X-01/02/03/06 và `unchecked`. Ghi ở
-  đây vì `changes/NHA-11a.md` thuộc PR 132.
+  đây vì `changes/NHA-11a.md` thuộc PR 132. **Đã sửa** ở NHA-34 (phần màn: bước "Đã xác nhận" hiện câu X và luật chưa
+  kiểm).
 - NO-680 — Độ dời chỉ áp ở trang 3D (`editor3d`, `pascal-page/bridge`); di động `/m/du-an/:id` và so phiên bản trực
   quan dựng `standardSceneOf` không có `stackShifts` nên tầng trên ở đó vẫn theo phép tự đoán (lệch hợp đồng "mọi đường
   vào một cảnh"). Nguyên nhân: các đường vào đó không đọc bộ hồ sơ. Chủ: AppFront (`screens/system/MobileViewer`,

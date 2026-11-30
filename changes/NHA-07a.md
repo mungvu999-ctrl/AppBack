@@ -106,7 +106,8 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
 
 - NO-595 — Kết quả ráp (`building.assembly`: mã từng tầng, `ROOF_STALE`, `USER_REMOVED`, vi phạm M-04) chưa ra dây nên
   màn duyệt và 3D chưa hiện được "chưa có mái" / "mái lệch tường". Cần thêm trường vào `SetBuildingOut` cùng lúc FE nới
-  `SetBuildingSchema` (đổi hợp đồng, cần GATE riêng). Chủ: lát NHA-08/NHA-09. P2. Mở.
+  `SetBuildingSchema` (đổi hợp đồng, cần GATE riêng). Chủ: lát NHA-08/NHA-09. P2. **Đã sửa** ở NHA-34 (`assembly`
+  trên dây `GET …/building`, FE nói thành câu ở bước "Đã xác nhận"; `changes/NHA-34.md`).
 - NO-598 — Mỗi chu kỳ (60 giây) quét mọi bộ đã xác nhận bằng một truy vấn đọc JSONB `building` của từng bộ; chưa có
   chỉ mục, chưa chạy `EXPLAIN` trên dữ liệu thật. Hạn câu lệnh của DB là 10 giây: vượt là cả tác vụ hỏng mỗi phút
   (shortcut đã ghi ở docstring module). Chủ: lát riêng trước khi số bộ lên hàng nghìn. P2. Mở.
@@ -117,7 +118,8 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   dấu hỏng mang bộ ba cho mọi lỗi của một tầng, lỗi lạ để mục rồi ném lại; lỗi hạ tầng DB → `DEFERRED`;
   `changes/NHA-19.md`).
 - NO-600 — `FloorAssembly` cấm khoá lạ nên thêm trường về sau phải kèm cách đọc bản cũ; tầng có mái AI đã duyệt mà bộ
-  chưa có kết quả ráp trước đó ra `ROOF_STALE` dù hình khớp (chỉ là nhãn, không ghi gì). Chủ: cùng NO-595. P3. Mở.
+  chưa có kết quả ráp trước đó ra `ROOF_STALE` dù hình khớp (chỉ là nhãn, không ghi gì). Chủ: cùng NO-595. P3. **Đã
+  sửa** ở NHA-34 (khoá lạ bị bỏ qua; mái chưa sửa không có dấu vân trước được so bằng chính hình của nó).
 - NO-601 — Cờ "người đã xoá mái" (`userRemoved`) lưu theo bộ (mục 9), và suy từ việc mái vắng mặt (finding 11): khôi
   phục phiên bản (N19) về bản chụp trước khi có mái làm mái vắng → `USER_REMOVED` vĩnh viễn cho bộ + tầng đó. Chủ:
   lát riêng (lưu cờ theo tầng, xoá cờ khi khôi phục phiên bản). P3. Mở.

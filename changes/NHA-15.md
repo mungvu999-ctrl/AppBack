@@ -56,13 +56,15 @@ Phạm vi kiểm: đầy đủ — đổi hình dạng dây, chạm `packages/do
 | `run.sh verify --fast` | đạt (mã thoát 0; lượt 1 hỏng ruff format, lượt 2 hỏng E501 ở test — sửa; lượt 3: 8 bước đạt, pytest cả bộ 13038 đạt, cov `apps/api/drawing_sets`, `packages/domain`) |
 | CI lượt 1 (`e47c7199`, run 46354657459) | hỏng: `ml-shards (1)` treo tới trần 20 phút ở `apps/ml` (diff không chạm; 15 lượt trước đạt) → `ml`, `coverage` hỏng/bỏ; mọi job khác đạt |
 | `run.sh verify --fast` lượt 4 (vòng sửa) | đạt (mã thoát 0; 8 bước, pytest 13044 đạt; bước 7 với AppFront @ `98de23f0`) |
-| CI lượt 2 (vòng sửa review) | chờ |
+| CI lượt 2 (`d3f93717`, run 46359139792) | đạt (mọi job, kể cả `ml`, `contract`, `coverage`: tổng 99,35% dòng / 97,50% nhánh) |
+| CI lượt 3 (ghim lại `APPFRONT_SHA`) | chờ |
 
 Lượt 3 của cổng nhanh chạy bước 7 với ghim **cũ** `0abcc48d` (`APPFRONT_SHA` đổi khi lượt đang chạy) và chưa có mẫu golden
 mang hai khoá mới (review P2 #1, #2); vòng sửa thêm mẫu golden, nên bước hợp đồng của CI lượt 2 kiểm ghim mới.
 
-`APPFRONT_SHA` tạm ghim commit đầu nhánh FE `98de23f0` (đã đẩy lên `origin`) vì PR 123 chưa gộp: lệnh gộp bị bộ phân
-loại auto mode chặn, chờ chủ dự án gộp. Sau khi PR 123 gộp (squash), ghim lại commit gộp trên `master`.
+`APPFRONT_SHA` từng tạm ghim commit đầu nhánh FE `98de23f0` vì PR 123 chưa gộp (lệnh gộp bị auto mode chặn). Chủ dự án
+gộp PR 123 (squash `a0a279ad`, trên AppFront `master`); ghim lại `a0a279ad`. `src/api/schemas/drawingSet.ts` giống hệt
+giữa `98de23f0` và `a0a279ad` nên hình dạng dây đã soát không đổi.
 
 ## Nợ và việc chưa làm
 
@@ -73,7 +75,7 @@ loại auto mode chặn, chờ chủ dự án gộp. Sau khi PR 123 gộp (squas
 - NO-693 — `tools/contract/APPFRONT_SHA` ghim commit nhánh FE `98de23f0` (AppFront PR 123 chưa gộp); `deploy.yml` dựng ảnh FE
   từ ghim này. Gộp BE trước FE thì FE `master` (schema `.strict()` cũ) không giải mã được bộ có hình mặt cắt/mặt đứng mang
   `viewCode` hay hình mái `status: ok`. Nguyên nhân gốc: lệnh gộp PR 123 bị auto mode chặn. Sửa: gộp PR 123, ghim lại commit
-  gộp trên `master`. Chủ: người điều phối. P2. Mở.
+  gộp trên `master`. Chủ: người điều phối. P2. **Đã sửa** 2026-11-30: PR 123 gộp (`a0a279ad`), ghim lại.
 
 ## Vòng review 1 (2026-11-30)
 
@@ -81,3 +83,5 @@ Phán quyết `docs/reviews/2026-11-30-feature-nha-15-wire-roof-lines.md`: REQUE
 và PR 123 chưa gộp). Đã sửa: P2 #2 (đổi tên test để có mẫu golden, thêm hình mái không `hint`), P3 #3 (trạng thái lạ hay
 không phải chuỗi đi đường log; liệt kê trạng thái "không đọc" `_ROOF_UNREAD`, thêm 6 trường hợp), Nit #4, #5 (số trường hợp,
 bảng cổng). P2 #1: NO-693, chờ gộp PR 123.
+
+Vòng 2: APPROVE (mã) 4,90; một Nit (#6, bảng CI) sửa cùng commit ghim lại. Gộp chỉ sau PR 123 + ghim lại + vòng 3 ngắn.

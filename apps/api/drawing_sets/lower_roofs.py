@@ -388,11 +388,30 @@ def _store(drawing_set: DrawingSetRow, view_id: str, entry: Mapping[str, Any] | 
     drawing_set.building = {**building, "lowerRoofs": kept}
 
 
+async def _clean_gone(db: AsyncSession, building: Mapping[str, Any], item: _Lower) -> bool:
+    """Việc dọn không còn khi xét lại dưới khoá dòng bộ (NO-689): bộ mất bản đóng băng, hay `building.stacking` đọc lại
+    nay có cặp trong phạm vi nhận tầng này làm tầng dưới (bước chồng tầng ghi xen sau lúc chọn).
+
+    Cùng luật "còn cặp" của lúc chọn (`_pair_items` trên hình tầng hiện tại), nên mục của tầng trên đã bị loại hay đã
+    ra khỏi phạm vi vẫn được dọn như cũ. Một câu SQL, chỉ trên đường dọn.
+    """
+    frozen = frozen_proposal(building, item.set_id)
+    if frozen is None:
+        return True
+    stacking = _mapping(building.get("stacking"), "drawing_set_lower_roof_stacking_unreadable", item.set_id)
+    floors, _ = await _floors(db, [item.set_id], ROW_CAP)
+    _, live = _pair_items(item.set_id, stacking, {}, frozen, floors)
+    return item.lower.view_id in live
+
+
 async def _clean(
     db: AsyncSession, drawing_set: DrawingSetRow, item: _Lower, document: FloorDocument, own_id: str, clock: Clock
 ) -> str:
     """Dọn mục cũ qua `settle` với lý do `OUT_OF_SCOPE`: mái AI chưa sửa của mình bị gỡ, mái của người/đã sửa/đã duyệt
-    giữ nguyên (M-11), rồi xoá mục — trừ khi người đã xoá mái (giữ mục để cờ dính không mất)."""
+    giữ nguyên (M-11), rồi xoá mục — trừ khi người đã xoá mái (giữ mục để cờ dính không mất). `SKIPPED` khi việc dọn
+    không còn dưới khoá (`_clean_gone`)."""
+    if await _clean_gone(db, drawing_set.building or {}, item):
+        return "SKIPPED"
     previous = _previous(((drawing_set.building or {}).get("lowerRoofs") or {}).get(item.lower.view_id))
     settled = settle(document.layer.roofs, own_id, "OUT_OF_SCOPE", previous)
     await write_roofs(db, item.lower.floor_pk, document, settled.roofs, clock)

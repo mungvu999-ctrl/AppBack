@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import assembly, jobs
@@ -402,9 +403,114 @@ async def test_assemble_one_bad_floor_does_not_block_the_others(
     assert roofs == [1, 0, 0, 1]
     stored = await _assembly(db_sessionmaker, house)
     assert (stored[failed.view_id]["code"], stored[leaky.view_id]["code"]) == ("BUILT", "ROOF_SHAPE_COMPLEX")
-    assert (stored[broken.view_id], stored[good.view_id]["code"]) == ({"code": "KHONG-CO-MA-NAY"}, "BUILT")
-    # tầng lỗi được thử lại ở chu kỳ sau; ba tầng đã có kết quả thì không
+    assert stored[good.view_id]["code"] == "BUILT"
+    # NO-599: tầng lỗi mang mục đánh dấu hỏng với bộ ba lúc chọn (mục cũ hỏng dạng: không lịch sử nào để giữ)
+    marker = stored[broken.view_id]
+    assert (marker["code"], marker["revision"], marker["heightMm"]) == ("FAILED", 1, broken.row.height_mm)
+    assert (marker["fingerprint"], marker["roofIds"], marker["userRemoved"]) == (None, [], False)
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter()
+    await _set_height(db_sessionmaker, broken, 3300)  # bộ ba đổi → thử lại, mục đánh dấu hỏng đọc được như lượt trước
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+
+
+async def _set_height(maker: Maker, floor: _Floor, height_mm: int) -> None:
+    """Đổi chiều cao tầng (một phần của bộ ba dấu vân)."""
+    async with maker() as db:
+        row = (await db.execute(select(FloorRow).where(FloorRow.pk == floor.row.pk))).scalar_one()
+        row.height_mm = height_mm
+        await db.commit()
+
+
+async def test_assemble_marks_an_unknown_error_and_keeps_the_user_removed_flag(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """NO-599: lỗi lạ (`TypeError`) khi dựng mái → mục đánh dấu hỏng giữ cờ "người đã xoá" của lượt trước, rồi lỗi nổi
+    lên (R-16); lượt sau không thử lại tầng đó; bộ ba đổi thì ráp lại và mái người đã xoá vẫn không quay lại (M-11)."""
+
+    def broken(*_: object, **__: object) -> None:
+        """Dựng mái giả ném lỗi lạ."""
+        raise TypeError("hỏng")
+
+    house = await _house(db_sessionmaker, fake_clock)
+    (floor,) = house.floors
+    await assemble_sets(db_sessionmaker, fake_clock)
+    await _human_write(db_sessionmaker, house, floor, fake_clock, roofs=())
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
+    before = (await _assembly(db_sessionmaker, house))[floor.view_id]
+
+    monkeypatch.setattr(assembly, "build_roof", broken)
+    await _set_height(db_sessionmaker, floor, 3300)
+    with pytest.raises(TypeError):
+        await assemble_sets(db_sessionmaker, fake_clock)
+    assert "drawing_set_assemble_floor_failed" in caplog.text
+    marker = (await _assembly(db_sessionmaker, house))[floor.view_id]
+    assert marker == before | {"code": "FAILED", "heightMm": 3300}
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter()
+
+    monkeypatch.undo()
+    await _set_height(db_sessionmaker, floor, 3600)
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
+    assert (await _document(db_sessionmaker, floor)).layer.roofs == ()
+
+
+async def test_assemble_defers_a_floor_locked_elsewhere_and_goes_on(
+    db_url: str, db_sessionmaker: Maker, fake_clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """NO-599: hết `lock_timeout` (dòng bộ đang bị khoá nơi khác, Postgres thật) → `DEFERRED`, không lưu gì, tầng của
+    bộ sau vẫn được ráp; khoá nhả thì lượt sau ráp nốt."""
+    first, second = await _house(db_sessionmaker, fake_clock), await _house(db_sessionmaker, fake_clock)
+    locked = min(first, second, key=lambda house: house.set_id)  # bộ đầu tiên trong thứ tự của lô
+    other = second if locked is first else first
+    settings = DatabaseSettings(
+        database_url=db_url, db_lock_timeout_ms=200, db_connect_timeout_s=int(GATE_CONNECT_TIMEOUT_S)
+    )
+    engine = create_engine(settings)
+    try:
+        async with db_sessionmaker() as holder:
+            await holder.execute(select(DrawingSetRow).where(DrawingSetRow.id == locked.set_id).with_for_update())
+            done = await assemble_sets(create_sessionmaker(engine), fake_clock)
+            await holder.rollback()
+    finally:
+        await engine.dispose()
+    assert done == Counter({"DEFERRED": 1, "BUILT": 1})
+    assert "drawing_set_assemble_floor_deferred" in caplog.text
+    assert (await _assembly(db_sessionmaker, locked), len(await _assembly(db_sessionmaker, other))) == ({}, 1)
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+
+
+async def test_assemble_marks_a_code_level_sql_error_like_any_other(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lỗi SQL không phải hạ tầng (vi phạm ràng buộc, lỗi của mã) → mục đánh dấu hỏng rồi nổi lên, không `DEFERRED`."""
+    house = await _house(db_sessionmaker, fake_clock)
+
+    async def violate(*_: object) -> str:
+        """Lượt ráp giả vấp ràng buộc."""
+        raise IntegrityError("UPDATE", {}, Exception("vi phạm"))
+
+    monkeypatch.setattr(assembly, "_assemble_floor", violate)
+    with pytest.raises(IntegrityError):
+        await assemble_sets(db_sessionmaker, fake_clock)
+    assert (await _assembly(db_sessionmaker, house))[house.floors[0].view_id]["code"] == "FAILED"
+
+
+async def test_assemble_marks_nothing_on_a_set_that_left_confirmed(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bộ bị mở lại giữa lượt ráp hỏng và lúc lưu mục đánh dấu hỏng → không lưu gì (bộ không còn được ráp)."""
+    house = await _house(db_sessionmaker, fake_clock)
+
+    async def reopen_then_fail(*_: object) -> str:
+        """Lượt ráp giả: người dùng mở lại bộ (giao dịch riêng, đã commit) rồi lượt ráp ném lỗi."""
+        async with db_sessionmaker() as db:
+            row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == house.set_id))).scalar_one()
+            row.status = "review"
+            await db.commit()
+        raise ValueError("hỏng")
+
+    monkeypatch.setattr(assembly, "_assemble_floor", reopen_then_fail)
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"FAILED": 1})
+    assert await _assembly(db_sessionmaker, house) == {}
 
 
 async def test_assemble_keeps_the_roof_when_a_rerun_fails(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:

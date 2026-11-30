@@ -16,6 +16,7 @@ import cv2
 import pytest
 from shapely.errors import GEOSException
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import jobs, stacking
@@ -455,6 +456,49 @@ async def test_stack_sets_marks_any_computation_error_of_a_pair(
     assert await stack_sets(db_sessionmaker) == Counter({"FAILED": 1})
     marker = FloorStack.model_validate((await _stacking(db_sessionmaker, item))[item.view_ids[1]])
     assert marker.error == type(error).__name__
+
+
+async def test_stack_sets_marks_an_unknown_error_then_raises_it(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """NO-688: lỗi lạ (`TypeError`) của cặp đầu → mục đánh dấu hỏng rồi lỗi nổi lên; lượt sau đi tiếp cặp lành của bộ
+    sau thay vì dừng ở cùng cặp mỗi chu kỳ; cặp hỏng chỉ tính lại khi tài liệu đổi."""
+
+    def broken(*_: object) -> None:
+        """Phép chồng giả ném lỗi lạ."""
+        raise TypeError("hỏng")
+
+    poison = await _add_set(db_sessionmaker, fake_clock, _storey(1), _upper(2))
+    healthy = await _add_set(db_sessionmaker, fake_clock, _storey(1), _upper(2))
+    monkeypatch.setattr(stacking, "stack_floors", broken)
+    with pytest.raises(TypeError):
+        await stack_sets(db_sessionmaker)
+    assert "drawing_set_stack_pair_failed" in caplog.text
+    marker = FloorStack.model_validate((await _stacking(db_sessionmaker, poison))[poison.view_ids[1]])
+    assert (marker.error, marker.shift_mm, marker.revisions) == ("TypeError", None, (1, 1))
+    assert await _stacking(db_sessionmaker, healthy) == {}
+
+    monkeypatch.undo()
+    assert await stack_sets(db_sessionmaker) == Counter({"TRUSTED": 1})
+    assert list(await _stacking(db_sessionmaker, healthy)) == [healthy.view_ids[1]]
+    await _bump(db_sessionmaker, poison.floor_pks[1])
+    assert await stack_sets(db_sessionmaker) == Counter({"TRUSTED": 1})
+
+
+async def test_stack_sets_leaves_no_marker_for_a_database_error(
+    db_sessionmaker: Maker, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lỗi DB khi đọc tài liệu tầng là lỗi hạ tầng: nổi lên, không để mục hỏng nào (chu kỳ sau thử lại)."""
+
+    async def unavailable(*_: object) -> None:
+        """Đọc tài liệu giả: DB không phục vụ."""
+        raise OperationalError("SELECT", {}, ConnectionError("mất kết nối"))
+
+    item = await _add_set(db_sessionmaker, fake_clock, _storey(1), _upper(2))
+    monkeypatch.setattr(stacking, "load_documents", unavailable)
+    with pytest.raises(OperationalError):
+        await stack_sets(db_sessionmaker)
+    assert await _stacking(db_sessionmaker, item) == {}
 
 
 async def test_stack_sets_warns_when_the_set_cap_is_reached(

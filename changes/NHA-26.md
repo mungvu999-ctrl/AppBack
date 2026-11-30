@@ -52,10 +52,16 @@ Lát sửa nợ do người điều phối giao (FIX): NO-635, NO-606 (`changes/
 
 Phạm vi kiểm: fast + CI — lượt CI ghi ở PR.
 
-| Bước | Trạng thái | Ghi chú |
+Cổng nhanh `bash tools/verify/run.sh verify --fast`, chạy nền, mã thoát thật:
+
+| Lượt | Mã thoát | Kết quả |
 |---|---|---|
-| pytest đích qua `run.sh shell` (5 tệp test chạm) | xem dưới | |
-| `bash tools/verify/run.sh verify --fast` | xem dưới | |
+| 1 | 1 | ruff check hỏng (2 dòng > 120 ký tự); bước sau chưa chạy |
+| 2 | 1 | pytest hỏng 1/3731: `test_heights.py::test_many_distinct_marks_solve_fast` 5,09 s > 5,0 s (test đo giờ đã biết là chập chờn khi máy tải nặng, không chạm mã lát này); mypy chưa chạy |
+| 3 (`8db4c89a`) | 1 | mypy hỏng: test vá `analysis.pdf_page_vectors`/`read_all_capped` qua thuộc tính không xuất; pytest 3731 đạt |
+| 4 (`3c5dd6cb`) | **0** | ruff format, ruff check, mypy --strict, lint-imports, pytest 129 tệp (3731 đạt, độ phủ `apps/api/drawing_sets`, `apps/api/spatial_read`, `packages/domain`), openapi: **đạt** cả sáu bước |
+
+Bước openapi đạt: `openapi.json` không đổi. Tệp ghi chú này viết xong sau lượt 4 (chỉ tài liệu, không chạy lại cổng).
 
 ## Nợ và việc chưa làm
 

@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from apps.api.drawing_sets import analysis
 from apps.api.drawing_sets.settings import reset_drawing_set_settings_cache
 from apps.api.drawing_sets.tests._set_helpers import (
     CROP_FULL,
@@ -24,13 +25,18 @@ from apps.api.drawing_sets.tests._set_helpers import (
 from apps.api.drawing_sets.tests._set_helpers import (
     drawing_set_on as drawing_set_on,
 )
+from apps.api.drawing_sets.tests.test_set_jobs import ROOF_OPS, ROOF_PAGE_PT
 from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stage
+from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.projects import ProjectMembership
+from packages.storage.keys import drawing_set_original
 from packages.storage.local import LocalDiskStorage
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.api import make_api_client
+from packages.vision.preprocess.pdf_vector import PdfPageVectors
+from packages.vision.preprocess.tests.synthetic import make_pdf
 
 NFD_FLOOR: Final = unicodedata.normalize("NFD", "Tầng trệt")
 HALF: Final = {"xRatio": 0.0, "yRatio": 0.0, "widthRatio": 0.5, "heightRatio": 1.0}
@@ -395,3 +401,88 @@ async def test_replace_views_rejects_bad_name(
     )
     assert response.status_code == 422, response.text
     assert response.json()["field"] == "body.name"
+
+
+# ---------------------------------------------------------------------- NO-675: nét mái khi người duyệt đổi sang mái
+
+_WIRE_EDIT: Final = ("id", "fileId", "pageIndex", "crop", "excluded", "kind")
+
+
+async def _pdf_review_set(db: AsyncSession, storage: LocalDiskStorage) -> tuple[Stage, ReviewSet]:
+    """Bộ `review` hai hình máy (`other`) trên tệp PDF hai trang vẽ mái bốn mái (thay tệp PNG của `seed_review_set`)."""
+    stage, seeded = await _seed(db, storage)
+    data = make_pdf(2, size=ROOF_PAGE_PT, ops=ROOF_OPS)
+    key = drawing_set_original(stage.project_id, seeded.drawing_set.id, seeded.file.id, "pdf")
+    seeded.file.sniffed_kind, seeded.file.original_key = "pdf", key
+    await db.commit()
+    await storage.put(key, data, content_type="application/pdf", max_bytes=len(data))
+    return stage, seeded
+
+
+async def test_replace_views_reads_roof_lines_of_views_turned_into_roofs(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NO-675: hình máy người duyệt đổi sang `roof` và hình mái người vẽ thêm có `roofLines` ngay trong lượt lưu (mỗi
+    trang mở PDFium một lần), `machine` cũ giữ nguyên; hình không phải mái không có. Lượt lưu sau không đọc lại."""
+    pages: list[int] = []
+    real = analysis.pdf_page_vectors
+
+    def counted(data: bytes, page_index: int, *, with_text: bool = True) -> PdfPageVectors:
+        """Ghi lại trang được mở rồi đọc thật."""
+        pages.append(page_index)
+        return real(data, page_index, with_text=with_text)
+
+    monkeypatch.setattr(analysis, "pdf_page_vectors", counted)
+    stage, seeded = await _pdf_review_set(db_session, local_storage)
+    first, second = seeded.views
+    drawn = {"fileId": seeded.file.id, "pageIndex": 1, "crop": CROP_FULL, "excluded": False, "kind": "roof"}
+    path = views_path(stage.project_id, seeded.drawing_set.id)
+    response = await api_client.put(
+        path, json=views_body(0, edit_of(first, kind="roof"), edit_of(second), drawn), headers=stage.headers
+    )
+    assert response.status_code == 200, response.text
+    wire = response.json()["views"]
+    assert [(v["kind"], v.get("roofLines", {}).get("hint")) for v in wire] == [
+        ("roof", "hip"),
+        ("other", None),
+        ("roof", "hip"),
+    ]
+    rows = await _views(db_sessionmaker, seeded.drawing_set.id)
+    assert rows[0].machine["questions"] == ["NO_TEXT", "UNKNOWN_CODE"]
+    assert [(row.machine or {}).get("roofLines", {}).get("status") for row in rows] == ["ok", None, "ok"]
+    assert pages == [0, 1]
+    again = views_body(1, *({key: view[key] for key in _WIRE_EDIT} for view in wire))
+    assert (await api_client.put(path, json=again, headers=stage.headers)).status_code == 200
+    assert pages == [0, 1]
+
+
+async def test_replace_views_saves_even_when_roof_lines_cannot_be_read(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NO-675: kho không trả lời khi đọc tệp gốc → lượt lưu vẫn 200, hình mái chưa có `roofLines`; lượt lưu sau (kho
+    đã lành) đọc lại được."""
+    stage, seeded = await _pdf_review_set(db_session, local_storage)
+
+    async def unavailable(*_args: object, **_kwargs: object) -> bytes:
+        """Kho không trả lời (app dựng kho riêng, nên thay ở chỗ `analysis` đọc tệp gốc)."""
+        raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
+
+    healthy = analysis.read_all_capped
+    monkeypatch.setattr(analysis, "read_all_capped", unavailable)
+    path = views_path(stage.project_id, seeded.drawing_set.id)
+    edit = edit_of(seeded.views[0], kind="roof")
+    response = await api_client.put(path, json=views_body(0, edit), headers=stage.headers)
+    assert response.status_code == 200, response.text
+    assert "roofLines" not in response.json()["views"][0]
+    assert "roofLines" not in (await _views(db_sessionmaker, seeded.drawing_set.id))[0].machine
+    monkeypatch.setattr(analysis, "read_all_capped", healthy)
+    healed = await api_client.put(path, json=views_body(1, edit), headers=stage.headers)
+    assert healed.json()["views"][0]["roofLines"]["hint"] == "hip"

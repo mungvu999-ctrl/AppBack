@@ -1,5 +1,9 @@
 """Quyết định của người duyệt (NHA-06b): đề xuất tính kèm quyết định, và các lý do chặn xác nhận."""
 
+import unicodedata
+
+import pytest
+
 from packages.domain.drawing_set.building import BuildingProposal, Measured, propose_building
 from packages.domain.drawing_set.decisions import Decisions, LevelDecision, RoofDecision, blockers, decide, hit_key
 from packages.domain.drawing_set.proposal import HouseView
@@ -128,6 +132,26 @@ def test_long_hit_key_is_hashed_so_it_can_always_be_sent_back() -> None:
     assert (key.startswith("M-18|sha256:"), len(key)) == (True, len("M-18|sha256:") + 64)
     assert hit_key(hit) == key
     assert hit_key(hit.model_copy(update={"values": ("convention",)})) != key
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("1:2\n", "1:2", id="newline"),
+        pytest.param("1:\x002", "1:2", id="nul"),
+        pytest.param("\t1:2\x7f", "1:2", id="tab-del"),
+        pytest.param("\u200b1:2", "\u200b1:2", id="zero-width-kept"),
+        pytest.param(unicodedata.normalize("NFD", "độ 1:2"), "độ 1:2", id="nfd"),
+    ],
+)
+def test_hit_key_of_raw_ocr_text_can_be_sent_back(text: str, expected: str) -> None:
+    """NO-605: chữ OCR thô của M-19 mang Cc hay ở dạng NFD → khoá NFC không Cc (mẫu `seen` nhận được); ký tự vô hình
+    không phải Cc giữ nguyên (mẫu nhận nó)."""
+    hit = RuleHit(code="M-19", level="warning", floor_refs=("f1",), values=(text,))
+    key = hit_key(hit)
+    assert key == f"M-19|f1|{expected}"
+    assert not any(unicodedata.category(ch) == "Cc" for ch in key)
+    assert key == unicodedata.normalize("NFC", key)
 
 
 def test_unseen_warnings_block_until_seen_and_hints_never_do() -> None:

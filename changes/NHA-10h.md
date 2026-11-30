@@ -192,7 +192,7 @@ dữ liệu thật chưa gặp.
 - NO-635 — `readiness` (`apps/api/spatial_read/readiness.py`) trả `ready` cho tầng có `sectionOnly` trước khi xét
   `roofUnreviewed`: mái AI chưa duyệt nằm trên tầng mặt cắt sẽ là mái im lặng. Trên stack `nha10` chưa gặp (0/7). Cần
   quyết: tầng mặt cắt không được mang mái (chặn ở ráp) hay luật mái xét trước. Chủ: `spatial_read` / `drawing_sets`.
-  P3. Mở.
+  P3. **Đã sửa** ở NHA-26 (luật mái xét trước `sectionOnly`; `changes/NHA-26.md`).
 - NO-636 — Bốn chỉ số của Câu 8 (sai số độ dốc, sai số cốt diềm, IoU đường bao, tách 2 mái / 4 mái / 1 mái) và sai số
   nhãn giữa hai người gắn nhãn chưa đo được: `roof_review.json` không có các trường đó và mới một người gắn nhãn. Cần
   nhãn chi tiết (thiết kế §6 câu 2, NHA-10b). Chủ: chủ dự án (người gắn nhãn) + NHA-10b. P2. Mở.

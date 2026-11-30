@@ -3,6 +3,7 @@
 Bộ mẫu là ba trang của `test_set_building_routes._house`: hai mặt bằng (±0.000, +3.300) và một mặt bằng mái `i=30%`.
 """
 
+import unicodedata
 from typing import Any, Final
 
 import httpx
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets.building_schemas import LevelDecisionOut, RoofDecisionOut
 from apps.api.drawing_sets.confirm import _reviewed_levels
-from apps.api.drawing_sets.set_schemas import LevelDecisionIn, RoofDecisionIn
+from apps.api.drawing_sets.set_schemas import BuildingDecisionsIn, LevelDecisionIn, RoofDecisionIn
 from apps.api.drawing_sets.tests._set_helpers import NEW_LEVEL, ReviewSet, confirm_path, edit_of, views_body, views_path
 from apps.api.drawing_sets.tests._set_helpers import (
     broker as broker,
@@ -25,7 +26,8 @@ from apps.api.drawings.tests._upload_helpers import Stage
 from packages.db.models.drawing_sets import DrawingSetRow
 from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set.building import LevelSpec, Measured, propose_building
-from packages.domain.drawing_set.decisions import LevelDecision, RoofDecision
+from packages.domain.drawing_set.decisions import LevelDecision, RoofDecision, hit_key
+from packages.domain.drawing_set.rules import RuleHit
 from packages.storage.local import LocalDiskStorage
 
 SECOND_LEVEL: Final = "L-0000000000NEW2"
@@ -218,6 +220,15 @@ def test_decision_models_stay_in_step_across_wire_and_domain() -> None:
     """Thân N59, phản hồi route đọc và mô hình lưu của miền có cùng tập trường — thêm trường thì thêm cả ba."""
     assert set(LevelDecisionIn.model_fields) == set(LevelDecisionOut.model_fields) == set(LevelDecision.model_fields)
     assert set(RoofDecisionIn.model_fields) == set(RoofDecisionOut.model_fields) == set(RoofDecision.model_fields)
+
+
+@pytest.mark.parametrize("text", ["1:2\n", "1:\x002", "​1:2", unicodedata.normalize("NFD", "độ 1:2")])
+def test_warning_key_of_raw_ocr_text_is_accepted_back_in_seen(text: str) -> None:
+    """NO-605: khoá máy phát từ chữ OCR thô (Cc, ký tự vô hình, NFD) đi lại qua `seen` của N59 không 422 và giữ
+    nguyên; client gửi lại khoá ở dạng NFD vẫn được NFC về đúng khoá ấy."""
+    key = hit_key(RuleHit(code="M-19", level="warning", floor_refs=("f1",), values=(text,)))
+    nfd = unicodedata.normalize("NFD", key)
+    assert BuildingDecisionsIn.model_validate({"seen": [key, nfd]}).seen == [key, key]
 
 
 # --------------------------------------------------------------------------- N60

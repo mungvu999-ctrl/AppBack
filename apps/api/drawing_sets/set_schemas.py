@@ -9,7 +9,7 @@ from typing import Annotated, Final, Literal
 
 from pydantic import Field
 
-from apps.api.core.wire import WireDatetime, WireModel, WireRequest
+from apps.api.core.wire import NfcStr, WireDatetime, WireModel, WireRequest
 from apps.api.drawing_sets.building_schemas import BuildingSource
 from apps.api.drawing_sets.schemas import FloorKind, QuestionCode, StoreyLabel
 from apps.api.drawings.schemas import CropRect, FileName
@@ -146,7 +146,8 @@ class BuildingDecisionsIn(WireRequest):
     """Quyết định của người duyệt trên đề xuất ngôi nhà (NHA-06b), thay **cả** bản đã lưu.
 
     `picks`: khoá mâu thuẫn (`elevationMm:<hình>`, `pitchDeg:<hình>`) → nguồn đã chọn. `seen`: khoá của các cảnh báo
-    đã bấm "Đã xem", lấy nguyên văn từ `violations[].key` của route đọc `building`.
+    đã bấm "Đã xem", lấy nguyên văn từ `violations[].key` của route đọc `building`; NFC ở biên như khoá máy phát
+    (`hit_key`, NO-605), nên client chuẩn hoá lại Unicode vẫn khớp.
     """
 
     levels: list[LevelDecisionIn] = Field(default_factory=list, max_length=VIEWS_MAX)
@@ -154,7 +155,7 @@ class BuildingDecisionsIn(WireRequest):
     picks: dict[Annotated[str, Field(min_length=1, max_length=96, pattern=PRINTABLE)], BuildingSource] = Field(
         default_factory=dict, max_length=2 * VIEWS_MAX
     )
-    seen: list[Annotated[str, Field(min_length=1, max_length=256, pattern=PRINTABLE)]] = Field(
+    seen: list[Annotated[NfcStr, Field(min_length=1, max_length=256, pattern=PRINTABLE)]] = Field(
         default_factory=list, max_length=SEEN_MAX
     )
 

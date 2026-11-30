@@ -7,11 +7,13 @@ nhận (N59); ở đây chỉ giữ kiểu dữ liệu để JSONB hỏng bị t
 """
 
 import hashlib
+import unicodedata
 from collections.abc import Sequence
 from typing import Final, Literal
 
 from pydantic import Field
 
+from packages.core.text import nfc
 from packages.domain.drawing_set.building import BuildingProposal, Source, propose_building
 from packages.domain.drawing_set.proposal import HouseView, SectionView
 from packages.domain.drawing_set.rules import RuleHit
@@ -96,14 +98,22 @@ KEY_MAX: Final = 200
 """Khoá dài hơn mức này (luật kèm nhiều hình, như M-18 với nhiều hình mái) được thay bằng băm, để luôn gửi lại được."""
 
 
+def _printable(part: object) -> str:
+    """`part` thành chuỗi NFC không còn ký tự điều khiển (Cc) — tập con của mẫu `PRINTABLE` ở tầng API."""
+    return "".join(ch for ch in nfc(str(part)) if unicodedata.category(ch) != "Cc")
+
+
 def hit_key(hit: RuleHit) -> str:
     """Khoá của một vi phạm: mã, các hình, các số liệu. Số liệu đổi thì khoá đổi, nên cảnh báo phải được xem lại.
 
     Máy chủ phát khoá này trên dây (`violations[].key`) và client gửi lại nguyên văn trong `seen`; client không tự
     ghép, vì số thực in ra khác nhau giữa các ngôn ngữ (`30.0` so với `30`). Khoá quá `KEY_MAX` ký tự thành
-    `<mã>|sha256:<băm>`.
+    `<mã>|sha256:<băm>`. Mỗi phần được NFC và bỏ ký tự điều khiển (Cc) trước khi ghép (NO-605): giá trị có thể là
+    chữ OCR thô (M-19 giữ nguyên chữ độ dốc, kể cả xuống dòng ở cuối) mà `seen` của N59 từ chối Cc (mẫu
+    `PRINTABLE`), và `seen` được NFC ở biên — khoá phát ra phải đi lại nguyên vẹn được. Ký tự vô hình không phải Cc
+    (U+200B) giữ nguyên.
     """
-    key = "|".join([hit.code, *hit.floor_refs, *map(str, hit.values)])
+    key = "|".join(_printable(part) for part in (hit.code, *hit.floor_refs, *hit.values))
     return key if len(key) <= KEY_MAX else f"{hit.code}|sha256:{hashlib.sha256(key.encode()).hexdigest()}"
 
 

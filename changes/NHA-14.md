@@ -127,4 +127,5 @@ cũ không đổi: `git diff origin/main -- apps/worker/pipeline_orchestrate` r�
   `Taàng 2`, `Caàu thang` ra `Taàng 2`, `Caàu thang` (review /merge-review 2026-11-29 tái hiện qua `run.sh shell`):
   chữ sai, độ tin 1,0, OCR bị bỏ qua. Mặc định "không chữ còn hơn chữ sai" chỉ đúng với nhãn VNI tình cờ có `ø ö ñ û`.
   Nguyên nhân gốc: xét theo bảng ký tự thay vì theo phông (`VNI-*`, `.Vn*`). Khác gốc với NO-641, NO-643. Chủ:
-  `pdf_text.py` (NHA-14). Mức P2. Mở; phải sửa trước khi bật `DRAWING_SET_ENABLED` cho người dùng thật.
+  `pdf_text.py` (NHA-14). Mức P2. **Đã sửa** ở NHA-14b (nhận theo tên phông, `changes/NHA-14b.md`); phần phông đổi
+  tên còn ở NO-691.

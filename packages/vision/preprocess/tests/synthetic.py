@@ -22,6 +22,8 @@ Encryption = Literal["none", "owner_only", "user_password"]
 Rect = tuple[float, float, float, float, tuple[float, float, float]]
 
 A4_PT: Final = (595.0, 842.0)
+LEGACY_FONTS: Final = (b"VNI-Times", b".VnTime", b"ABCDEF+VNI-Helve")
+"""Phông tiếng Việt 8-bit cũ của `make_pdf` (`/F3`, `/F4`, `/F5`): VNI, TCVN3, VNI nhúng tập con."""
 
 # ISO 32000-1 bảng 3.2 — chuỗi đệm mật khẩu của bộ lọc Standard.
 _PAD: Final = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
@@ -138,7 +140,8 @@ def make_pdf(
     `user_password` thì không. `rects` là `(x, y, rộng, cao, (r, g, b))` với màu
     trong `[0, 1]` và gốc toạ độ ở góc **dưới**-trái như PDF quy định. `ops` là lệnh
     content stream thô nối sau `rects` (nét `m l S`, chữ `/F1` Helvetica mã Standard, `/F2` Helvetica mã
-    WinAnsi như PDF xuất từ CAD — byte `'` ra U+0027, byte 0xEB ra `ë` —, ảnh `BI … EI`).
+    WinAnsi như PDF xuất từ CAD — byte `'` ra U+0027, byte 0xEB ra `ë` —, `/F3`…`/F5` phông 8-bit cũ
+    `LEGACY_FONTS` không nhúng, mã WinAnsi; ảnh `BI … EI`).
     `forms` là chuỗi Form XObject (không mã hoá, `/BBox` bằng khổ trang): trang thấy `forms[0]`
     và `forms[i]` thấy `forms[i + 1]` dưới cùng tên `/Fn` — gọi bằng `/Fn Do` để lồng nhau.
     `crop` là `/CropBox [x0 y0 x1 y1]` (gốc có thể khác 0 — PDF in một vùng của khổ lớn).
@@ -152,7 +155,11 @@ def make_pdf(
         return b"/XObject<</Fn %d 0 R>>" % (first_form + index) if index < len(forms) else b""
 
     helvetica = b"/Type/Font/Subtype/Type1/BaseFont/Helvetica"
-    font = b"/Font<</F1<<%s>>/F2<<%s/Encoding/WinAnsiEncoding>>>>" % (helvetica, helvetica) if ops else b""
+    legacy = b"".join(
+        b"/F%d<</Type/Font/Subtype/Type1/BaseFont/%s/Encoding/WinAnsiEncoding>>" % (3 + i, name)
+        for i, name in enumerate(LEGACY_FONTS)
+    )
+    font = b"/Font<</F1<<%s>>/F2<<%s/Encoding/WinAnsiEncoding>>%s>>" % (helvetica, helvetica, legacy) if ops else b""
     resources = b"<<" + font + next_form(0) + b">>"
     width, height = size
     kids = b" ".join(b"%d 0 R" % (3 + i) for i in range(pages))

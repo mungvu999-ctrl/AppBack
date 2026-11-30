@@ -65,7 +65,7 @@ PR 127 (NHA-10d) nên bỏ qua. Cùng lượt: dòng gốc NO-569 ở `changes/N
 - NO-621 — Thước mái gọi thẳng hai tên riêng của module sản phẩm (`_propose`, `_ViewSource` của
   `apps/api/drawing_sets/building_read.py`) từ `tools/bench/muc3/predict.py`. Ghép nối này đã gãy một lần: PR 121 đổi
   chữ ký, CI của PR 125 đỏ. Cần một hàm công khai "đề xuất từ kết quả đọc có sẵn" cho thước gọi. Chủ: `drawing_sets`.
-  P3. Mở.
+  P3. **Đã sửa** ở NHA-33: `building_read.propose_from_readings` và `BuildingSource` công khai.
 - NO-622 — `roof_draft` của thước lấy `level_confidence` chỉ từ diềm, `judge` dùng số đó cho cả cốt đỉnh: có đỉnh mà
   không có diềm thì độ chắc của đỉnh thành 0, câu "sai mà chắc" về cốt đỉnh không bao giờ được đếm. Chưa lộ vì đường
   sản phẩm chưa trả cốt đỉnh. Làm cùng NO-614: thêm độ chắc riêng cho cốt đỉnh. Chủ: lát của NO-614. P3. Mở.

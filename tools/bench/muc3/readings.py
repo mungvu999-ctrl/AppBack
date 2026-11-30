@@ -1,14 +1,16 @@
 """Dựng đệm đọc trang cho thước Mức 3 bằng **đúng đường sản phẩm** (NHA-00).
 
-Mỗi tờ `<gốc>/sheets/<bộ>__sNN.png` đi qua `jobs._render_page` (co về 24 Mpx) → `drawing_set_read._read_one`
-(tách khung + OCR) — đúng chuỗi `changes/K-32a.md` đã đo — rồi ghi `PageReadingDoc` ra `<out>/<tờ>.json`.
+Mỗi tờ `<thư mục tờ>/<bộ>__sNN.png` (mặc định `<gốc>/sheets`, `--sheets` chọn bộ ảnh khác như `sheets_v3`) đi qua
+`jobs.render_page` (co về 24 Mpx) → `drawing_set_read.tasks.read_page_image` (tách khung + OCR) — đúng chuỗi
+`changes/K-32a.md` đã đo — rồi ghi `PageReadingDoc` ra `<out>/<tờ>.json`.
 OCR mất 4-110 s/tờ nên chỉ chạy một lần; `predict.py` chấm lại trên đệm bao nhiêu lần cũng được. `MANIFEST.json`
 ghi sha256 của ảnh nguồn và của kết quả đọc: số đo chỉ so được giữa hai lượt khi hai manifest trùng nhau.
 
 Bộ đọc là `RapidOcrReader` trên model nhận dạng ghim của wheel, nạp qua `load_onnx` như lúc chạy thật. Phải
 chạy trong ảnh có `onnxruntime` + `rapidocr-onnxruntime` (ảnh verify/ml), không chạy bằng Python của máy.
 
-CLI: `BENCH_MUC3_ROOT=... python -X utf8 -m tools.bench.muc3.readings --out <thư mục đệm> [--part test|dev]`.
+CLI: `BENCH_MUC3_ROOT=... python -X utf8 -m tools.bench.muc3.readings --out <thư mục đệm> [--part test|dev]
+[--sheets <thư mục tờ>]`.
 """
 
 from __future__ import annotations
@@ -23,8 +25,8 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Final
 
-from apps.api.drawing_sets.jobs import _render_page
-from apps.ml.drawing_set_read.tasks import _read_one
+from apps.api.drawing_sets.jobs import render_page
+from apps.ml.drawing_set_read.tasks import read_page_image
 from apps.ml.runtime.loader import load_onnx
 from apps.ml.text.reader import RapidOcrReader
 from apps.ml.text.tasks import STEP
@@ -94,8 +96,8 @@ def build(
         if not target.exists():
             # Ghi qua tệp tạm rồi đổi tên: lượt bị giết giữa chừng không để lại đệm cụt mà lượt sau tin là xong.
             part = target.with_suffix(".part")
-            image, _ = _render_page("png", png, 0, stem)
-            part.write_bytes(reading_to_json(_read_one(image, reader, page, None)))
+            image, _ = render_page("png", png, 0, stem)
+            part.write_bytes(reading_to_json(read_page_image(image, reader, page, None)))
             part.replace(target)
         manifest[stem] = {"png_sha256": _sha(png), "reading_sha256": _sha(target.read_bytes())}
     text = json.dumps(manifest, indent=1, sort_keys=True)
@@ -109,6 +111,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True, help="thư mục đệm (ngoài repo)")
     ap.add_argument("--part", choices=PARTS, help="một phần; mặc định test và dev")
     ap.add_argument("--split-file", type=Path, help="mặc định <BENCH_MUC3_ROOT>/split.json")
+    ap.add_argument("--sheets", type=Path, help="thư mục ảnh tờ; mặc định <BENCH_MUC3_ROOT>/sheets (vd. sheets_v3)")
     a = ap.parse_args(argv)
     root = muc3_root()
     split = load_json(a.split_file or root / "split.json")
@@ -116,8 +119,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write("không đọc được split.json\n")
         return 2
     sets = [s for p in ([a.part] if a.part else PARTS) for s in split.get(p) or []]
-    stems = sheet_stems(root / "sheets", sets)
-    manifest = build(root / "sheets", a.out, stems, wheel_reader(a.out / "_models"))
+    sheets = a.sheets or root / "sheets"
+    manifest = build(sheets, a.out, sheet_stems(sheets, sets), wheel_reader(a.out / "_models"))
     sys.stdout.write(f"{len(manifest)} tờ của {len(sets)} bộ -> {a.out}\n")
     return 0
 

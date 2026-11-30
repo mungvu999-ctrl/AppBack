@@ -76,6 +76,7 @@ phần đường ghi). Người dùng duyệt GATE 1 ngày 2026-11-25, kèm cho 
 
 - NO-582 **đóng**: M-02 và M-17 được gọi cho từng mái trên giá trị đang hiệu lực.
 - NO-584 — vẫn mở (xem trên). Chủ: lát sửa `solve_house` (chưa có mã lát). P2.
+  **Đã sửa** ở NHA-20: như dòng NO-584 ở `changes/NHA-06a.md`.
 - NO-585 — vẫn mở: FE chưa có schema cho route đọc. Chủ: NHA-06c. P2.
   **Đóng 30/11/2026** (NHA-22): như dòng NO-585 ở `changes/NHA-06a.md`.
 - NO-592 — FE chưa gửi `building` ở N59 (`ReplaceViewsSchema` của FE đang `.strict()` với `{views, name}`), nên các

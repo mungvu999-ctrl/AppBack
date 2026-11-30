@@ -210,6 +210,28 @@ class ViewTargetOut(WireModel):
     replace: Literal[True] | None = None
 
 
+class RoofLineOut(WireModel):
+    """Một đường mái (NHA-13): loại và hai đầu mút theo tỉ lệ khung hình, gốc trên-trái, đã kẹp vào [0, 1]."""
+
+    kind: Literal["hip", "valley", "ridge"]
+    x1: float = Field(ge=0.0, le=1.0)
+    y1: float = Field(ge=0.0, le=1.0)
+    x2: float = Field(ge=0.0, le=1.0)
+    y2: float = Field(ge=0.0, le=1.0)
+
+
+class RoofLinesOut(WireModel):
+    """Nét mái đọc từ PDF vector của một hình mái (NO-670): chỉ là bằng chứng, chưa đo, không quyết dạng mái.
+
+    `hint` vắng trừ khi có ≥ 2 hip; số đếm là tổng thật, `lines` chỉ ≤ 64 đường đầu (`MAX_EVIDENCE`)."""
+
+    hint: Literal["hip"] | None = None
+    hips: int = Field(ge=0)
+    valleys: int = Field(ge=0)
+    ridges: int = Field(ge=0)
+    lines: list[RoofLineOut]
+
+
 class DrawingSetFileOut(WireModel):
     """Một tệp của bộ; `rejectedCode` (mã U-case) chỉ có khi `rejected`, `pageCount` sau N56."""
 
@@ -223,7 +245,9 @@ class DrawingSetFileOut(WireModel):
 
 
 class DrawingSetViewOut(WireModel):
-    """Một hình của bộ; `imageUrl` = ảnh trang ký sẵn (W23), `sheetNo` = số hiệu theo khung tên, `uploadId` sau N60."""
+    """Một hình của bộ; `imageUrl` = ảnh trang ký sẵn (W23), `sheetNo` = số hiệu theo khung tên, `uploadId` sau N60.
+
+    `viewCode` (mã `1-1`, `A-A` đọc từ tên hình) chỉ ở `section`/`elevation`; `roofLines` chỉ ở `roof` (NO-670)."""
 
     id: str
     file_id: str
@@ -236,6 +260,8 @@ class DrawingSetViewOut(WireModel):
     kind_confidence: float = Field(ge=0.0, le=1.0)
     title_text: str | None = None
     sheet_no: str | None = None
+    view_code: str | None = None
+    roof_lines: RoofLinesOut | None = None
     storey_label: StoreyLabel | None = None
     storey_no: int | None = None
     storey_confidence: float | None = Field(default=None, ge=0.0, le=1.0)

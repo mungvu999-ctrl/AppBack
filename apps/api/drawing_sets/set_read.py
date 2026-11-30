@@ -6,6 +6,7 @@ Lượt phân tích treo quá `drawing_set_analysis_stall_s` được chốt `fa
 điều kiện (không lịch quét riêng: chỉ người đang nhìn bộ mới cần biết nó đã hỏng).
 """
 
+import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final, get_args
@@ -23,6 +24,7 @@ from apps.api.drawing_sets.set_schemas import (
     DrawingSetSummaryOut,
     DrawingSetTitleBlockOut,
     DrawingSetViewOut,
+    RoofLinesOut,
     ViewQuestionOut,
     ViewTargetOut,
 )
@@ -43,6 +45,10 @@ _PAGED_STATUSES: Final = frozenset({"review", "confirmed"})
 _KINDS: Final = frozenset(get_args(FloorKind.__value__))
 _LABELS: Final = frozenset(get_args(StoreyLabel.__value__))
 _CODES: Final = frozenset(get_args(QuestionCode.__value__))
+_CODED_KINDS: Final = frozenset({"section", "elevation"})
+"""Loại hình mà mã `1-1`/`A-A` trong tên là mã hình (NO-670)."""
+_LINE_ENDS: Final = ("x1", "y1", "x2", "y2")
+_log: Final = logging.getLogger(__name__)
 
 
 async def expire_stalled(db: AsyncSession, *, project_id: str) -> None:
@@ -102,6 +108,33 @@ def _questions(machine: Any) -> list[ViewQuestionOut]:
     return [ViewQuestionOut(code=code) for code in codes if code in _CODES]
 
 
+def _view_code(view: DrawingSetViewRow) -> str | None:
+    """`machine.viewCode` của mặt cắt/mặt đứng (NO-670); loại khác (tên `MẶT BẰNG TẦNG 1-1` cũng ra mã) hay giá trị
+    không phải chuỗi khác rỗng → vắng."""
+    code = view.machine.get("viewCode") if isinstance(view.machine, dict) else None
+    return code if view.kind in _CODED_KINDS and isinstance(code, str) and code else None
+
+
+def _roof_lines(view: DrawingSetViewRow) -> RoofLinesOut | None:
+    """`machine.roofLines` đã đọc (`status: ok`) của hình mái ra dây, toạ độ kẹp vào [0, 1] (NHA-13 giữ đường chạm mép
+    khung trong dung sai). Trạng thái khác (`scan`, `notPdf`…) → vắng; dữ liệu lưu lạ → vắng kèm một dòng log, không
+    500 cả bộ (mẫu `building_read._stored_entries`)."""
+    raw = view.machine.get("roofLines") if isinstance(view.machine, dict) else None
+    if view.kind != "roof" or raw is None:
+        return None
+    if isinstance(raw, dict) and isinstance(raw.get("status"), str) and raw["status"] != "ok":
+        return None
+    try:
+        if not isinstance(raw, dict) or "status" not in raw:
+            raise TypeError("roofLines")
+        lines = [{"kind": kind, **dict(zip(_LINE_ENDS, map(_unit, ends), strict=True))} for kind, *ends in raw["lines"]]
+        counts = {name: raw[name] for name in ("hips", "valleys", "ridges")}
+        return RoofLinesOut.model_validate({"hint": raw.get("hint"), **counts, "lines": lines})
+    except (TypeError, ValueError, KeyError) as exc:  # ValidationError là ValueError
+        _log.warning("set_roof_lines_unreadable", extra={"view_id": view.id, "error": type(exc).__name__})
+        return None
+
+
 def _target_out(view: DrawingSetViewRow, floor_level_id: str | None) -> ViewTargetOut | None:
     """Đích đã lưu ra dây; đích "tầng có sẵn" mà tầng đã bị xoá cứng (`target_floor_pk` NULL) → vắng."""
     if view.target_mode == "floor":
@@ -130,6 +163,8 @@ def _view_out(view: DrawingSetViewRow, floor_level_id: str | None, image_url: st
             "kind_confidence": _unit(view.kind_confidence),
             "title_text": view.title_text,
             "sheet_no": sheet_no_of(view.machine),
+            "view_code": _view_code(view),
+            "roof_lines": _roof_lines(view),
             "storey_label": view.storey_label if view.storey_label in _LABELS else None,
             "storey_no": view.storey_no,
             "storey_confidence": _unit(view.storey_confidence),

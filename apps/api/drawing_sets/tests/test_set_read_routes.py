@@ -88,6 +88,81 @@ async def test_read_set_without_title_block_omits_keys(
     assert all("sheetNo" not in view for view in wire["views"][:1])
 
 
+_ROOF_LINES: Final = {
+    "status": "ok",
+    "hint": "hip",
+    "hips": 2,
+    "valleys": 0,
+    "ridges": 1,
+    "lines": [["hip", 0.0, 0.0, 0.5, 0.5], ["ridge", -0.01, 0.5, 1.02, 0.5], ["hip", 1.0, 0.0, 0.5, 0.5]],
+}
+
+
+async def test_read_set_view_code_and_roof_lines(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NO-670: `viewCode` chỉ ở mặt cắt/mặt đứng, `roofLines` (`status: ok`) chỉ ở hình mái; toạ độ kẹp vào [0, 1]."""
+    stage = await make_stage(db_session)
+    seeded = await seed_review_set(db_session, local_storage, stage, views=4, pages=4)
+    kinds = ["section", "plan", "roof", "elevation"]
+    for view, kind in zip(seeded.views, kinds, strict=True):
+        view.kind = kind
+        view.machine = {"viewCode": "1-1", "roofLines": _ROOF_LINES}
+    await db_session.commit()
+    wire = (await api_client.get(set_path(stage.project_id, seeded.drawing_set.id), headers=stage.headers)).json()
+    assert [view.get("viewCode") for view in wire["views"]] == ["1-1", None, None, "1-1"]
+    assert ["roofLines" in view for view in wire["views"]] == [False, False, True, False]
+    assert wire["views"][2]["roofLines"] == {
+        "hint": "hip",
+        "hips": 2,
+        "valleys": 0,
+        "ridges": 1,
+        "lines": [
+            {"kind": "hip", "x1": 0.0, "y1": 0.0, "x2": 0.5, "y2": 0.5},
+            {"kind": "ridge", "x1": 0.0, "y1": 0.5, "x2": 1.0, "y2": 0.5},
+            {"kind": "hip", "x1": 1.0, "y1": 0.0, "x2": 0.5, "y2": 0.5},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "roof_lines",
+    [
+        {"status": "scan"},
+        {"status": "degenerate"},
+        {"status": "notPdf"},
+        {**_ROOF_LINES, "lines": [["eave", 0, 0, 1, 1]]},
+        {**_ROOF_LINES, "hips": -1},
+        {**_ROOF_LINES, "lines": [["hip", "0", 0, 1, 1]]},
+        {"hips": 2},
+        {**_ROOF_LINES, "lines": [["hip", 0, 0, 1]]},
+        "ok",
+    ],
+)
+async def test_read_set_roof_lines_unreadable_is_absent(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    caplog: pytest.LogCaptureFixture,
+    roof_lines: object,
+) -> None:
+    """NO-670 (W2): trang quét, khung suy biến hay dữ liệu lưu lạ → khoá vắng, không 500 cả bộ.
+
+    Chỉ dữ liệu lạ mới để một dòng log."""
+    stage = await make_stage(db_session)
+    seeded = await seed_review_set(db_session, local_storage, stage, views=1, pages=1)
+    seeded.views[0].kind = "roof"
+    seeded.views[0].machine = {"roofLines": roof_lines, "viewCode": ""}
+    await db_session.commit()
+    response = await api_client.get(set_path(stage.project_id, seeded.drawing_set.id), headers=stage.headers)
+    assert response.status_code == 200, response.text
+    view = response.json()["views"][0]
+    assert "roofLines" not in view
+    assert "viewCode" not in view
+    readable_status = isinstance(roof_lines, dict) and roof_lines.get("status") in {"scan", "degenerate", "notPdf"}
+    assert ("set_roof_lines_unreadable" in caplog.text) is not readable_status
+
+
 async def test_drawing_sets_read_set__C06(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
     """Người ngoài dự án → 404 `resource:"project"`."""
     stage = await make_stage(db_session)

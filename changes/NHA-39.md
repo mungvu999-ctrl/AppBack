@@ -40,6 +40,8 @@ Phạm vi kiểm: đích — chỉ tài liệu `changes/`; CI của PR chạy đ
 
 - NO-806 — Review bù cho các PR trong bảng trên (R-37) chưa làm; chủ chọn bỏ review ngày 30/11/2026. Chủ: chủ dự án
   quyết có review bù hay không. P3. Mở.
+  **Đóng 30/11/2026** (NHA-40): không review bù; chủ đã chọn bỏ review, CI sau gộp xanh.
 - NO-807 — `apps/api/drawing_sets/tests/test_set_assembly.py::test_assemble_two_sweeps_at_once_write_one_roof` hỏng
   một lần ở cổng nhanh khi máy tải nặng (NHA-37 lượt 2), chạy riêng 4/4 đạt: nghi chập chờn theo thời gian. Chủ:
   `apps/api/drawing_sets` (assembly). P3. Mở.
+  **Đóng 30/11/2026** (NHA-40): test khẳng định bất biến một mái, một lần ghi với mọi thứ tự quét hợp lệ.

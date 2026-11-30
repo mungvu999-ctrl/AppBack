@@ -16,6 +16,7 @@ from packages.domain.drawing_set.rules import (
     m17_consistent,
     m18_roof_plan,
     m19_ambiguous,
+    m20_orphan_roof,
     t01_stack,
     t02_storey_count,
     t03_height,
@@ -158,8 +159,9 @@ def test_t07_warns_for_assumed_values(source: str) -> None:
 
 
 def test_rule_table_lists_the_proposal_time_m_rules() -> None:
-    """Chín luật M kiểm lúc đề xuất, M-04 và M-14 kiểm lúc ráp có trong bảng; M-17 chặn xác nhận, M-07/09/14 gợi ý."""
-    codes = ["M-02", "M-03", "M-04", "M-05", "M-06", "M-07", "M-09", "M-14", "M-17", "M-18", "M-19"]
+    """Mười luật M kiểm lúc đề xuất (M-20 từ NHA-17), M-04 và M-14 kiểm lúc ráp có trong bảng; M-17 chặn xác nhận,
+    M-07/09/14 gợi ý."""
+    codes = ["M-02", "M-03", "M-04", "M-05", "M-06", "M-07", "M-09", "M-14", "M-17", "M-18", "M-19", "M-20"]
     assert sorted(code for code in RULES if code.startswith("M-")) == codes
     assert (RULES["M-02"].tolerance, RULES["M-03"].tolerance, RULES["M-04"].tolerance) == (100, 3, 300)
     assert {code: RULES[code].level for code in ("M-07", "M-09", "M-17")} == {
@@ -322,3 +324,9 @@ def test_m19_passes_for_a_clear_reading_and_warns_for_an_ambiguous_one() -> None
     """Độ dốc ghi rõ thì thôi; dạng `a:b` nhập nhằng thì cảnh báo kèm chữ gốc."""
     assert m19_ambiguous("V2", None) is None
     assert m19_ambiguous("V2", "1:2") == RuleHit(code="M-19", level="warning", floor_refs=("V2",), values=("1:2",))
+
+
+def test_m20_names_the_dropped_roof_fields() -> None:
+    """M-20: số mái bị bỏ vì hình không có mái là cảnh báo kèm tên trường; không trường nào thì không báo."""
+    hit = RuleHit(code="M-20", level="warning", floor_refs=("V1",), values=("form", "pitch_deg"))
+    assert (m20_orphan_roof("V1", ["form", "pitch_deg"]), m20_orphan_roof("V1", [])) == (hit, None)

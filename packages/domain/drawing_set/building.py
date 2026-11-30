@@ -37,6 +37,7 @@ from packages.domain.drawing_set.rules import (
     m17_consistent,
     m18_roof_plan,
     m19_ambiguous,
+    m20_orphan_roof,
     t01_stack,
     t02_storey_count,
     t03_height,
@@ -249,14 +250,15 @@ def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit 
     return Measured(value=value, confidence=confidence, source="plan" if metric or imperial else "default"), hit
 
 
-def level_texts[T: OcrText](pages: Sequence[Sequence[T]]) -> list[Sequence[T]]:
-    """Chữ của từng hình để đọc cốt: bộ imperial (theo `_unit_system` trên chính các hình này) bỏ chữ `d,ddd` không
-    dấu, vì ở đó đó là số hàng nghìn chứ không phải cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt.
+def level_texts[T: OcrText](pages: Sequence[Sequence[T]], unit: Measured | None = None) -> list[Sequence[T]]:
+    """Chữ của từng hình để đọc cốt: bộ imperial bỏ chữ `d,ddd` không dấu, vì ở đó đó là số hàng nghìn chứ không phải
+    cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt. `unit`: hệ đã quyết trên chính `pages` (người gọi đã
+    có thì truyền vào để khỏi đếm lại); vắng thì tính bằng `_unit_system`.
 
     Lọc ở nơi đã thấy cả bộ (`propose_building`, `set_analysis.solve_set`), không ở `levels.py`: đọc một hình riêng lẻ
     không biết hệ đơn vị, và bản vẽ Việt Nam viết cốt dấu phẩy thập phân.
     """
-    if _unit_system(pages)[0].value != "imperial":
+    if (unit or _unit_system(pages)[0]).value != "imperial":
         return list(pages)
     return [tuple(item for item in texts if not _thousands(item.text)) for texts in pages]
 
@@ -487,14 +489,14 @@ def propose_building(
     `roofs` của kết quả, và mọi luật kiểm trên giá trị đó: nhập cốt khác thì chiều cao tầng dưới không còn khớp,
     phải thấy ngay ở T-01. Số đã nhập thì trường đó hết mâu thuẫn và hết câu hỏi "giá trị giả định".
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn), T-06, T-07 và M-02, M-03, M-05, M-06, M-07,
-    M-09, M-17, M-18, M-19. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
+    M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
     Raises:
         ValueError: hai hình trùng `floor_id` (từ `solve_house`).
     """
     original = [*(view.texts for view in views), *(section.texts for section in sections)]
     unit_system, unit_hit = _unit_system(original)
-    pages = level_texts(original)
+    pages = level_texts(original, unit_system)
     views = [replace(view, texts=texts) for view, texts in zip(views, pages[: len(views)], strict=True)]
     sections = [replace(section, texts=texts) for section, texts in zip(sections, pages[len(views) :], strict=True)]
     floors = solve_house(views, order_known=order_known, sections=sections).floors
@@ -550,9 +552,15 @@ def propose_building(
             hits.append(hit)
     reading = read_roof({view.floor_id: view.texts for view in roofs}, sections)
     imperial = unit_system.value == "imperial"
+    edits = roof_edits or {}
     specs, roof_conflicts, roof_hits = _roofs(
-        floors, storeys, reading, current, imperial=imperial, picked=picked, edits=roof_edits or {}, skipped=skip_roofs
+        floors, storeys, reading, current, imperial=imperial, picked=picked, edits=edits, skipped=skip_roofs
     )
+    roofed = {spec.level_ref for spec in specs}
+    for ref, fields in edits.items():  # hình đã mất khỏi bộ thì `decisions.blockers` chặn, không báo ở đây
+        lost = ref in current and ref not in roofed and ref not in skip_roofs
+        if lost and (orphan := m20_orphan_roof(ref, list(fields))) is not None:
+            roof_hits.append(orphan)
     return BuildingProposal(
         unit_system=unit_system,
         floors=floors,

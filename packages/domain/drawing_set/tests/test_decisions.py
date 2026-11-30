@@ -150,14 +150,27 @@ def test_open_conflicts_errors_and_stale_decisions_block() -> None:
     assert blockers(_decided(stale), stale)[:2] == ["decision:gone", "decision:zz"]
 
 
-def test_roof_numbers_for_a_view_without_a_roof_block() -> None:
-    """NO-603: số mái người duyệt nhập cho hình không được đề xuất mái (không phải tầng trên cùng) không bị bỏ im lặng
-    mà chặn xác nhận; `skip` hay quyết định không có số nào thì không mất gì nên không chặn."""
-    lost = Decisions(roofs=(RoofDecision(level_ref="f0", form="hip"),))
-    assert blockers(_decided(lost), lost)[:1] == ["decision:f0"]
-    for harmless in (RoofDecision(level_ref="f0", skip=True), RoofDecision(level_ref="f0")):
-        chosen = Decisions(roofs=(harmless,))
-        assert not [found for found in blockers(_decided(chosen), chosen) if found.startswith("decision:")]
+def test_roof_numbers_for_a_view_without_a_roof_warn_until_seen() -> None:
+    """NO-603 (vòng review 1): số mái nhập cho hình vẫn là mặt bằng nhưng không được đề xuất mái (`f0`, hay mái đã
+    sang hình khác) không bị bỏ im lặng: cảnh báo M-20 trên đúng hình, kèm các trường bị bỏ; không chặn kiểu
+    `decision:` (AppFront không có ô để xoá số), "Đã xem" thì hết chặn. Số vẫn không áp vào mái nào."""
+    lost = Decisions(roofs=(RoofDecision(level_ref="f0", form="hip", eave_elevation_mm=3000),))
+    proposal = _decided(lost)
+    assert _hits(proposal, "M-20") == [(("f0",), ("form", "eave_elevation_mm"))]
+    assert [roof.level_ref for roof in proposal.roofs] == ["f1"]
+    found = blockers(proposal, lost)
+    assert "warning:M-20|f0|form|eave_elevation_mm" in found
+    assert not [reason for reason in found if reason.startswith("decision:")]
+    seen = lost.model_copy(update={"seen": tuple(reason.split(":", 1)[1] for reason in found)})
+    assert blockers(_decided(seen), seen) == []
+
+
+def test_skipped_empty_or_stale_roof_decisions_raise_no_orphan_warning() -> None:
+    """`skip`, quyết định không có số, và hình không còn trong bộ (đã chặn bằng `decision:`) không sinh M-20."""
+    for harmless in (RoofDecision(level_ref="f0", skip=True, form="hip"), RoofDecision(level_ref="f0")):
+        assert _hits(_decided(Decisions(roofs=(harmless,))), "M-20") == []
+    stale = Decisions(roofs=(RoofDecision(level_ref="zz", form="hip"),))
+    assert (_hits(_decided(stale), "M-20"), blockers(_decided(stale), stale)[:1]) == ([], ["decision:zz"])
 
 
 def test_typed_eave_on_a_floor_without_a_level_blocks() -> None:

@@ -70,6 +70,7 @@ RULES: Final[Mapping[str, Rule]] = {
         Rule("M-17", "error"),
         Rule("M-18", "warning"),
         Rule("M-19", "warning"),
+        Rule("M-20", "warning"),
         Rule("X-01", "warning", 1500),  # mm: ban công/console nhô ra tới mức này không phải lệch chồng tầng
         Rule("X-02", "warning", 150),  # mm: tường dưới cách đường tâm tường trên không quá mức này là gối đỡ
         Rule("X-03", "warning"),
@@ -150,6 +151,15 @@ def m02_eave(ref: str, eave_mm: int, wall_top_mm: int, *, floor_mm: int) -> Rule
     if abs(eave_mm - wall_top_mm) <= tolerance:
         return None
     return _hit("M-02", (ref,), (eave_mm, wall_top_mm), "error" if eave_mm <= floor_mm else None)
+
+
+def m20_orphan_roof(ref: str, fields: Sequence[str]) -> RuleHit | None:
+    """M-20: số mái người duyệt nhập cho hình `ref` không được đề xuất mái thì không dùng được (NO-603).
+
+    Hình vẫn là mặt bằng nhưng mái đã sang hình khác (tầng trên cùng đổi, hình đại diện đổi, mái tum đổi dạng): báo
+    kèm tên các trường bị bỏ, cảnh báo để người duyệt "Đã xem" được — chặn hẳn thì AppFront không có ô nào để xoá số.
+    """
+    return _hit("M-20", (ref,), tuple(fields)) if fields else None
 
 
 def m03_pitch(ref: str, degs: Sequence[float]) -> RuleHit | None:

@@ -245,6 +245,25 @@ def test_bare_feet_axis_labels_do_not_make_the_set_imperial() -> None:
     assert propose_building([_view("a", "FIRST FLOOR PLAN", "EL. 100'")]).unit_system.value == "imperial"
 
 
+@pytest.mark.parametrize("thousands", ["1,500", "3,780", "9,215"])
+def test_us_thousands_are_not_metric_levels(thousands: str) -> None:
+    """NHA-16: số Mỹ có dấu phẩy hàng nghìn (`1,500`) mơ hồ giữa hàng nghìn và cốt mét viết dấu phẩy, nên không là bằng
+    chứng hệ mét: một chữ feet-inch vẫn cho imperial 0,9, không T-06 (bộ Carpinteria lật sang mét vì chuỗi này)."""
+    proposal = propose_building([_view("a", "FIRST FLOOR PLAN", "10'-6\"", thousands)])
+    assert (proposal.unit_system.value, proposal.unit_system.confidence) == ("imperial", 0.9)
+    assert "T-06" not in codes(proposal)
+
+
+def test_metric_level_marks_still_count() -> None:
+    """NHA-16 không bớt bằng chứng mét của bản vẽ Việt Nam: cốt có dấu (`+3,600`) và cốt không dấu viết dấu chấm
+    (`3.600`) vẫn tính; hoà số lượng với feet-inch thì giữ mặc định mét kèm T-06 (độ tin 0,5, người duyệt chọn)."""
+    signed = propose_building([_view("a", "MẶT BẰNG TẦNG 2", "+3,600", "±0.000")])
+    assert (signed.unit_system.value, signed.unit_system.confidence) == ("metric", 0.9)
+    tie = propose_building([_view("a", "MẶT BẰNG TẦNG 2", "3.600", "10'-6\"")])
+    assert (tie.unit_system.value, tie.unit_system.confidence) == ("metric", 0.5)
+    assert [hit.values for hit in tie.violations if hit.code == "T-06"] == [(1, 1)]
+
+
 def test_mixed_units_ask_the_reviewer() -> None:
     """Lẫn cốt mét và chữ feet-inch: T-06, độ tin hệ đơn vị không quá 0,5."""
     proposal = propose_building([_view("a", "MẶT BẰNG TẦNG 1", "±0.000", "+3.300", "10'-6\"")])

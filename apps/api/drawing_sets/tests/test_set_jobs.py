@@ -309,7 +309,7 @@ def test_render_page_downsamples_scan_over_decoder_default() -> None:
     scan.save(buffer, format="PNG")
     with pytest.raises(VisionError, match="IMAGE_TOO_LARGE"):
         load_raster(buffer.getvalue())
-    png, text_layer = jobs._render_page("png", buffer.getvalue(), 0, "dwf")
+    png, text_layer = jobs.render_page("png", buffer.getvalue(), 0, "dwf")
     assert text_layer is None
     with Image.open(io.BytesIO(png)) as page:
         width, height = page.size
@@ -318,7 +318,7 @@ def test_render_page_downsamples_scan_over_decoder_default() -> None:
     assert abs(width / height - 5832 / 7027) < 0.001
     side = math.isqrt(jobs.PAGE_DECODE_MAX_PIXELS) + 1
     with pytest.raises(VisionError, match="IMAGE_TOO_LARGE"):
-        jobs._render_page("png", png_declaring(side, side), 0, "dwf")
+        jobs.render_page("png", png_declaring(side, side), 0, "dwf")
 
 
 async def test_analyze_drawing_set__J03(

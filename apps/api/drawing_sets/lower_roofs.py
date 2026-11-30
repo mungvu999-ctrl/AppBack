@@ -44,6 +44,7 @@ from apps.api.drawing_sets.assembly import (
     deferrable,
     envelope_refusal,
     floor_run,
+    forget_restored,
     frozen_proposal,
     latest_run,
     lock_floor,
@@ -412,7 +413,8 @@ async def _clean(
     không còn dưới khoá (`_clean_gone`)."""
     if await _clean_gone(db, drawing_set.building or {}, item):
         return "SKIPPED"
-    previous = _previous(((drawing_set.building or {}).get("lowerRoofs") or {}).get(item.lower.view_id))
+    stored = _previous(((drawing_set.building or {}).get("lowerRoofs") or {}).get(item.lower.view_id))
+    previous = await forget_restored(db, item.lower.floor_pk, own_id, stored)
     settled = settle(document.layer.roofs, own_id, "OUT_OF_SCOPE", previous)
     await write_roofs(db, item.lower.floor_pk, document, settled.roofs, clock)
     sticky = None
@@ -448,7 +450,9 @@ async def _settle(db: AsyncSession, item: _Lower, clock: Clock) -> str:
     if outcome is None:
         return "SKIPPED"
     built, hits = outcome
-    previous = _previous((building.get("lowerRoofs") or {}).get(item.lower.view_id))
+    previous = await forget_restored(
+        db, floor.pk, own_id, _previous((building.get("lowerRoofs") or {}).get(item.lower.view_id))
+    )
     settled = settle(document.layer.roofs, own_id, built, previous)
     entry = LowerRoof(
         level_id=floor.level_id,

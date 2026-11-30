@@ -22,6 +22,7 @@ from apps.api.drawing_sets import assembly, jobs
 from apps.api.drawing_sets.assembly import assemble_sets, build_roof, frozen_proposal
 from apps.api.spatial_read.documents import FloorDocument, load_document
 from apps.api.spatial_write.tests._helpers import log_rows, make_wall, write
+from apps.api.versions.snapshots import record_version
 from packages.core.clock import Clock, SystemClock
 from packages.core.errors import SYSTEM_PIPELINE, VersionConflictError
 from packages.core.ids import new_id
@@ -374,6 +375,57 @@ async def test_assemble_never_recreates_a_roof_the_user_removed(db_sessionmaker:
     assert (entry["code"], entry["userRemoved"], entry["roofIds"]) == ("USER_REMOVED", True, [])
 
     await _human_write(db_sessionmaker, house, floor, fake_clock, rooms=(_room(floor.row.level_id, WIDER),))
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
+    assert (await _document(db_sessionmaker, floor)).layer.roofs == ()
+
+
+async def _restore(maker: Maker, house: _House, floor: _Floor, clock: FakeClock, **changes: Any) -> None:
+    """Phục hồi phiên bản (N19) như `versions._apply_restore`: ghi lớp của ảnh chụp, rồi bản "sau" mang
+    `restored_from_id` chụp tài liệu thật."""
+    await _human_write(maker, house, floor, clock, **changes)
+    async with maker() as db:
+        await record_version(
+            db,
+            floor_pk=floor.row.pk,
+            actor_id=house.user.id,
+            actor_name="Người phục hồi",
+            note=None,
+            clock=clock,
+            restored_from_id="ver_TRUOC_KHI_CO_MAI",
+            restore_base_revision=0,
+        )
+        await db.commit()
+
+
+async def test_assemble_rebuilds_a_roof_a_version_restore_took_away(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """NO-601: phục hồi về ảnh chụp trước khi có mái làm mái vắng — không phải người xoá: dựng lại, không cờ dính.
+    Cờ "người đã xoá" đã dính từ trước cũng được xoá khi phục hồi."""
+    house = await _house(db_sessionmaker, fake_clock)
+    (floor,) = house.floors
+    await assemble_sets(db_sessionmaker, fake_clock)
+    await _restore(db_sessionmaker, house, floor, fake_clock, roofs=())
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+    entry = (await _assembly(db_sessionmaker, house))[floor.view_id]
+    assert (entry["code"], entry["userRemoved"], entry["roofIds"]) == ("BUILT", False, [roof_id(floor.row.pk)])
+
+    await _human_write(db_sessionmaker, house, floor, fake_clock, roofs=())
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
+    await _restore(db_sessionmaker, house, floor, fake_clock, rooms=(_room(floor.row.level_id, WIDER),))
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+    assert len((await _document(db_sessionmaker, floor)).layer.roofs) == 1
+
+
+async def test_assemble_keeps_a_user_removal_made_after_a_restore(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """NO-601: phục hồi về ảnh chụp **có** mái, rồi người xoá mái trước lượt ráp kế tiếp → vẫn `USER_REMOVED`."""
+    house = await _house(db_sessionmaker, fake_clock)
+    (floor,) = house.floors
+    await assemble_sets(db_sessionmaker, fake_clock)
+    await _restore(db_sessionmaker, house, floor, fake_clock, rooms=(_room(floor.row.level_id, WIDER),))
+    await _human_write(db_sessionmaker, house, floor, fake_clock, roofs=())
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"USER_REMOVED": 1})
     assert (await _document(db_sessionmaker, floor)).layer.roofs == ()
 

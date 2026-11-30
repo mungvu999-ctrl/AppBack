@@ -123,6 +123,8 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
 - NO-601 — Cờ "người đã xoá mái" (`userRemoved`) lưu theo bộ (mục 9), và suy từ việc mái vắng mặt (finding 11): khôi
   phục phiên bản (N19) về bản chụp trước khi có mái làm mái vắng → `USER_REMOVED` vĩnh viễn cho bộ + tầng đó. Chủ:
   lát riêng (lưu cờ theo tầng, xoá cờ khi khôi phục phiên bản). P3. Mở.
+  **Đóng 30/11/2026** (NHA-38): lượt ráp đọc bảng `versions` — có phục hồi phiên bản kể từ lượt trước thì quên cờ
+  "người đã xoá", mái chỉ tính là "từng có" khi bản sau phục hồi còn mang nó (`assembly.forget_restored`).
 - NO-602 — Phần còn lại của finding 2: bộ mới hơn mà người duyệt chọn "không dựng mái", hoặc tầng không còn là tầng
   trên cùng ở bộ đó, không gỡ mái AI chưa sửa của bộ cũ trên tầng ấy (mái vẫn được dựng lại theo tường). Chủ: lát
   riêng. P3. **Đã sửa** ở NHA-29 (bộ mới hơn có bản đóng băng mà không mái cho tầng → bộ cũ ráp tầng đó với lý do

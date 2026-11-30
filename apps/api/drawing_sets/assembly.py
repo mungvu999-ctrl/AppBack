@@ -54,6 +54,7 @@ from packages.db.models.floors import FloorRow
 from packages.db.models.pipeline_orchestrate import PipelineRunModelsRow
 from packages.db.models.projects import Project
 from packages.db.models.spatial import FloorDocumentRow
+from packages.db.models.versions import VersionRecord
 from packages.domain.drawing_set.assembly import (
     FloorAssembly,
     Refusal,
@@ -425,6 +426,33 @@ async def write_roofs(
     return written.revision
 
 
+async def forget_restored[T: FloorAssembly](db: AsyncSession, floor_pk: int, own_id: str, previous: T | None) -> T | None:
+    """Lịch sử M-11 của tầng sau một lần phục hồi phiên bản (N19) kể từ lượt ráp trước (NO-601).
+
+    Mái vắng chỉ là "người đã xoá" khi chính người xoá nó; phục hồi về ảnh chụp trước khi có mái cũng làm mái vắng.
+    Có bản phục hồi mới hơn `previous.revision` → bỏ cờ "người đã xoá", và mái của máy chỉ tính là "từng có" khi bản
+    "sau" của lần phục hồi mới nhất (chụp tài liệu thật) còn mang nó: người xoá mái sau khi phục hồi vẫn ra
+    `USER_REMOVED`. Ảnh chụp đã bị gỡ (quá trần lưu giữ) tính như không có mái. Một câu SQL theo `(floor_pk, …)`.
+    """
+    if previous is None:
+        return None
+    roofs = VersionRecord.snapshot["document"]["layer"]["roofs"]
+    latest = (
+        select(roofs.contains([{"id": own_id}]))
+        .where(
+            VersionRecord.floor_pk == floor_pk,
+            VersionRecord.restored_from_id.is_not(None),
+            VersionRecord.floor_revision > previous.revision,
+        )
+        .order_by(VersionRecord.sequence.desc())
+        .limit(1)
+    )
+    row = (await db.execute(latest)).first()
+    if row is None:
+        return previous
+    return previous.model_copy(update={"user_removed": False, "roof_ids": (own_id,) if row[0] else ()})
+
+
 async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     """Ráp một tầng trong giao dịch của `db`; trả mã kết quả, hoặc `SKIPPED` khi việc không còn (J06).
 
@@ -457,7 +485,7 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
         if refusal is None
         else (refusal, ())
     )
-    settled = settle(document.layer.roofs, own_id, built, previous)
+    settled = settle(document.layer.roofs, own_id, built, await forget_restored(db, floor.pk, own_id, previous))
     # Tầng đã trao cho bộ mới hơn không mái luôn lưu `OUT_OF_SCOPE` (kể cả khi mái người đụng tới được giữ): `_due` so
     # chính mã này, nên mã khác sẽ làm tầng tới lượt lại mỗi chu kỳ. Lịch sử M-11 vẫn theo `settled`.
     code = _RETIRED if retired else settled.code

@@ -131,10 +131,10 @@ duyệt kế hoạch sửa ngày 2026-11-26. Test viết trước mã, mỗi đi
   cốt tầng thì mái nằm dưới sàn (M-02 chỉ là cảnh báo). Chủ: NHA-06b / `roof_nodes`. P3. **Đã sửa** ở NHA-17.
 - NO-605 — Khoá cảnh báo M-19 ghép chữ OCR thô; chữ có ký tự điều khiển thì client không gửi lại được trong `seen`
   (mẫu `PRINTABLE` từ chối 422), N60 kẹt ở `building.warnings` trừ khi nhập độ dốc (finding 10, chưa lần OCR có trả ký
-  tự ấy không). Chủ: NHA-06b. P3. Mở.
+  tự ấy không). Chủ: NHA-06b. P3. **Đã sửa** ở NHA-26 (`hit_key` NFC + bỏ Cc, `seen` NFC ở biên; `changes/NHA-26.md`).
 - NO-606 — `level_reviewed` tính cả mái: mái AI chưa duyệt trên tầng đã duyệt hết làm các lý do mức lượt chạy
   (`criticalIssues`, `geometrySuspect`, `fallback*`) hiện lại, không chỉ thêm `roofUnreviewed` (finding 12). Cần quyết
-  định chủ ý rồi ghim bằng test. Chủ: NHA-07b. P3. Mở.
+  định chủ ý rồi ghim bằng test. Chủ: NHA-07b. P3. **Đã sửa** ở NHA-26 (mái chưa duyệt chỉ thêm `roofUnreviewed`; `changes/NHA-26.md`).
 - NO-607 — Bộ đã xác nhận: `stored_decisions` đọc nghiêm, nên mô hình `Decisions` đổi về sau thì `GET …/building` của
   bộ đã xác nhận trả 500 (finding 13; `building_read.py:155-162`). Chủ: NHA-06a/06b. P3. Mở.
   **Đã sửa** ở NHA-20: bộ `confirmed` đọc hỏng → `None` + log `set_decisions_unreadable`; bộ chưa xác nhận vẫn ném.

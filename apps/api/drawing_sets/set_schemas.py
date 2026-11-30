@@ -7,7 +7,7 @@ kiểm ở đây, luật cần DB/kho (tệp thuộc bộ, trang trong tệp, t�
 
 from typing import Annotated, Final, Literal
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from apps.api.core.wire import WireDatetime, WireModel, WireRequest
 from apps.api.drawing_sets.building_schemas import BuildingSource
@@ -21,6 +21,7 @@ from apps.api.floors.schemas import (
     FloorIdField,
     FloorName,
 )
+from packages.core.text import nfc
 from packages.domain.drawing_set.slope import MAX_PITCH_DEG
 
 FILES_MAX: Final = 20
@@ -155,7 +156,9 @@ class BuildingDecisionsIn(WireRequest):
     picks: dict[Annotated[str, Field(min_length=1, max_length=96, pattern=PRINTABLE)], BuildingSource] = Field(
         default_factory=dict, max_length=2 * VIEWS_MAX
     )
-    seen: list[Annotated[str, Field(min_length=1, max_length=256, pattern=PRINTABLE)]] = Field(
+    # NFC sau mẫu (NO-605): khoá máy phát (`hit_key`) đã NFC, client chuẩn hoá lại Unicode vẫn khớp. `AfterValidator`
+    # đứng sau `Field` để mẫu còn trên schema (bọc `NfcStr` làm mất `pattern` khỏi `openapi.json`).
+    seen: list[Annotated[str, Field(min_length=1, max_length=256, pattern=PRINTABLE), AfterValidator(nfc)]] = Field(
         default_factory=list, max_length=SEEN_MAX
     )
 

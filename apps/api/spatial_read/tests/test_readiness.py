@@ -11,7 +11,7 @@ from typing import Literal, get_args
 import pytest
 from pydantic import ValidationError
 
-from apps.api.spatial_read.assemble import effective_scale_source
+from apps.api.spatial_read.assemble import effective_scale_source, level_reviewed
 from apps.api.spatial_read.documents import ScaleSource, empty_document
 from apps.api.spatial_read.readiness import (
     RunFacts,
@@ -647,11 +647,32 @@ def test_one_ai_roof_among_reviewed_ones_is_enough() -> None:
     assert readiness_of(run=_run(), scale_source="human", layer=layer).reasons == ("roofUnreviewed",)
 
 
-def test_section_only_run_stays_ready_even_with_an_ai_roof() -> None:
-    """Dòng mặt cắt (`sectionOnly`) không có mặt bằng để dựng mái: vẫn `ready` như trước, luật M-10 không xét."""
+@pytest.mark.parametrize(
+    ("source", "reviewed", "state", "reasons"),
+    [
+        pytest.param("ai", False, "needsReview", ("roofUnreviewed",), id="ai-roof"),
+        pytest.param("human", True, "ready", (), id="approved-roof"),
+    ],
+)
+def test_section_only_run_still_checks_the_roof(
+    source: Literal["ai", "human"], reviewed: bool, state: str, reasons: tuple[str, ...]
+) -> None:
+    """NO-635: dòng mặt cắt (`sectionOnly`) bỏ qua lý do mức lượt, nhưng mái AI chưa duyệt trên nó không được im lặng
+    (luật M-10 xét trước); chỉ `roofUnreviewed`, không thêm lý do nào khác. Mái đã duyệt → `ready` như trước."""
+    layer = _roofed(UNREVIEWED, source=source, reviewed=reviewed)
+    out = readiness_of(run=_run(summary=SECTION_ONLY), scale_source="pipeline", layer=layer)
+    assert (out.state, out.reasons, out.checks) == (state, reasons, None)
+
+
+def test_unreviewed_ai_roof_does_not_bring_back_run_reasons() -> None:
+    """NO-606 (quyết định chủ ý): mặt bằng đã duyệt hết + mái AI chưa duyệt → chỉ `roofUnreviewed`. Mái không tính
+    vào "tầng đã duyệt" khi tắt lý do mức lượt, nên `criticalIssues`/`geometrySuspect`/`fallback*` không hiện lại;
+    `Level.reviewed` vẫn `False` (mái còn chưa duyệt) vì nó đọc `level_reviewed` trên cả lớp."""
     layer = _roofed(REVIEWED, source="ai", reviewed=False)
-    out = readiness_of(run=_run(summary=SECTION_ONLY), scale_source="human", layer=layer)
-    assert (out.state, out.reasons) == ("ready", ())
+    summary = {**CRITICAL, "criticalChecks": ["OPEN_ENVELOPE"], "criticalCount": 2}
+    out = readiness_of(run=_run(summary=summary, classic=MODEL_FAMILIES), scale_source="human", layer=layer)
+    assert (out.state, out.reasons, out.checks) == ("needsReview", ("roofUnreviewed",), None)
+    assert level_reviewed(layer, "human") is False
 
 
 def test_roof_reason_comes_last_on_the_wire() -> None:

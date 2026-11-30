@@ -22,18 +22,23 @@ def _check_secret(value: str) -> None:
         raise ValueError(f"khoá bí mật phải dài ≥ {MIN_SECRET_BYTES} byte UTF-8")
 
 
-class CoreSettings(BaseSettings):
-    """Cấu hình nền đọc từ biến môi trường (BE-00 §2.1, §5); không đọc `.env`."""
+class LogSettings(BaseSettings):
+    """`LOG_LEVEL`, `LOG_JSON` riêng: worker `ml` không cầm `SECRET_KEY` vẫn bật được log đã che (NHA-40)."""
 
     model_config = SettingsConfigDict(extra="ignore", env_file=None)
+
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_json: bool = True
+
+
+class CoreSettings(LogSettings):
+    """Cấu hình nền đọc từ biến môi trường (BE-00 §2.1, §5); không đọc `.env`."""
 
     app_env: Literal["dev", "test", "ci", "staging", "production"]
     public_base_url: str
     secret_key: SecretStr
     # Phân cách dấu phẩy, bỏ khoảng trắng hai đầu mỗi phần tử (khoá không chứa dấu phẩy).
     secret_key_previous: Annotated[tuple[SecretStr, ...], NoDecode] = ()
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
-    log_json: bool = True
 
     @field_validator("public_base_url")
     @classmethod

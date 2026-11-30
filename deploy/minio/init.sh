@@ -88,6 +88,21 @@ revoke_stale_users() {
   done
 }
 
+# Khoá gốc còn giá trị mẫu `change-me…` của env.example: từ chối ở staging/production, như
+# `S3_*`/`SECRET_KEY` (NHA-40) — vhost MinIO công khai nhận mọi GET đã ký bằng khoá này.
+case "${APP_ENV:-}" in
+  staging | production)
+    for value in "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"; do
+      case "${value}" in
+        change-me*)
+          echo "minio-init: MINIO_ROOT_USER/MINIO_ROOT_PASSWORD là khoá mẫu change-me-*: không nhận ở ${APP_ENV}" >&2
+          exit 1
+          ;;
+      esac
+    done
+    ;;
+esac
+
 mc alias set "${alias_name}" "${S3_ENDPOINT}" "${MINIO_ROOT_USER}" "${MINIO_ROOT_PASSWORD}"
 
 mc mb --ignore-existing "${alias_name}/${S3_BUCKET}"

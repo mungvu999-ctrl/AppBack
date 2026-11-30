@@ -11,6 +11,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from deploy.tests.support import REPO_ROOT, require_path
 
 
@@ -111,8 +113,11 @@ exit 0
 """
 
 
-def _run_init(tmp_path: Path, policy_out: str, policy_rc: int) -> tuple[int, str]:
-    """Chạy bản chép của `init.sh` (đường `/deploy`, `/tmp` trỏ sang tmp) với `mc` giả; trả (mã thoát, log)."""
+def _run_init(tmp_path: Path, policy_out: str, policy_rc: int, **extra_env: str) -> tuple[int, str]:
+    """Chạy bản chép của `init.sh` (đường `/deploy`, `/tmp` trỏ sang tmp) với `mc` giả; trả (mã thoát, log).
+
+    `extra_env` ghi đè biến môi trường mặc định (vd. `APP_ENV`, khoá gốc mẫu).
+    """
     text = _script_text().replace('"/tmp/', f'"{tmp_path}/').replace('"/deploy/minio/', f'"{REPO_ROOT}/deploy/minio/')
     script = tmp_path / "init.sh"
     script.write_text(text, encoding="utf-8", newline="\n")
@@ -129,6 +134,7 @@ def _run_init(tmp_path: Path, policy_out: str, policy_rc: int) -> tuple[int, str
         "MC_POLICY_RC": str(policy_rc),
         "S3_ENDPOINT": "http://x", "MINIO_ROOT_USER": "r", "MINIO_ROOT_PASSWORD": "p", "S3_BUCKET": "b",
         "S3_ACCESS_KEY": "keep", "S3_SECRET_KEY": "s", "S3_ML_ACCESS_KEY": "mlkeep", "S3_ML_SECRET_KEY": "s",
+        "APP_ENV": "dev", **extra_env,
     }  # fmt: skip
     cmd = ["bash", str(script)]
     result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)  # noqa: S603 — lệnh cố định
@@ -151,6 +157,23 @@ def test_minio_init_revoke_fails_on_unrecognised_output__no199(tmp_path: Path) -
     """NO-199: mc thoát 0 nhưng đầu ra mất mốc `Query time:` (đổi định dạng) ⇒ thoát khác 0."""
     code, _ = _run_init(tmp_path, "garbage\n", 0)
     assert code != 0, "init.sh thoát 0 với đầu ra mc không nhận ra"
+
+
+@pytest.mark.parametrize(
+    ("app_env", "root_field"),
+    [("production", "MINIO_ROOT_USER"), ("staging", "MINIO_ROOT_PASSWORD")],
+)
+def test_minio_init_rejects_placeholder_root_outside_dev(tmp_path: Path, app_env: str, root_field: str) -> None:
+    """NHA-40: khoá gốc còn `change-me…` ở staging/production ⇒ thoát khác 0 trước mọi lệnh `mc`."""
+    code, log = _run_init(tmp_path, _ENTITIES_OK, 0, APP_ENV=app_env, **{root_field: "change-me-minio-root"})
+    assert code != 0, f"init.sh nhận khoá gốc mẫu ở {app_env}"
+    assert log == "", "init.sh đã gọi mc trước khi từ chối khoá mẫu"
+
+
+def test_minio_init_accepts_placeholder_root_in_dev(tmp_path: Path) -> None:
+    """NHA-40 (nhánh xanh): dev vẫn chạy với khoá gốc mẫu của env.example."""
+    code, _ = _run_init(tmp_path, _ENTITIES_OK, 0, MINIO_ROOT_USER="change-me-minio-root")
+    assert code == 0
 
 
 def test_minio_init_revoke_removes_only_stale_users__no199(tmp_path: Path) -> None:

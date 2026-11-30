@@ -116,14 +116,14 @@ async def test_purge_uploads__J06(
     assert await run_upload_purge(db_sessionmaker, local_storage, fake_clock) == 0
 
 
-async def test_purge_uploads_keeps_rows_when_storage_is_down(
+async def test_purge_uploads_survives_storage_down(
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
     fake_clock: FakeClock,
     tmp_path: Path,
 ) -> None:
-    """Kho báo lỗi: dòng `uploads` và `upload_chunks` ở lại để lượt sau thử lại, không lỗi ra ngoài."""
+    """Kho báo lỗi: lượt bỏ dở vẫn mất dòng (object thành mồ côi, lịch mồ côi dọn); khúc của lượt xong ở lại."""
     scene = await _committed_scene(db_session)
     fake_clock.set(real_now() + timedelta(days=2))
     stale = await make_upload(db_session, project=scene.project, floor=scene.floor)
@@ -132,9 +132,36 @@ async def test_purge_uploads_keeps_rows_when_storage_is_down(
     await db_session.commit()
     failing = _FailingStorage(tmp_path / "objects", fake_clock, "http://test")
 
-    assert await run_upload_purge(db_sessionmaker, failing, fake_clock) == 0
-    assert {stale.id, done.id} <= set((await db_session.scalars(select(UploadRow.id))).all())
+    assert await run_upload_purge(db_sessionmaker, failing, fake_clock) == 1
+    ids = set((await db_session.scalars(select(UploadRow.id))).all())
+    assert stale.id not in ids
+    assert done.id in ids
     assert await _count(db_session, UploadChunkRow) == 1
+
+
+async def test_purge_uploads_spares_an_upload_completed_after_select(
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lượt bị chọn khi còn `receiving` rồi `complete` trước bước xoá: dòng và bản gốc đều còn (NHA-40)."""
+    scene = await _committed_scene(db_session)
+    upload = await make_upload(db_session, project=scene.project, floor=scene.floor, status="complete")
+    prefix = upload_prefix(scene.project.id, scene.floor.level_id, upload.id)
+    original = await put_bytes(local_storage, f"{prefix}original.pdf")
+    await db_session.commit()
+    batches = iter([[jobs._Abandoned(id=upload.id, prefix=prefix)], []])
+
+    async def stale_select(*_: object) -> list[jobs._Abandoned]:
+        """Bước chọn đã chạy trước khi #7 đổi trạng thái: lô đầu có lượt ấy, lô sau rỗng."""
+        return next(batches)
+
+    monkeypatch.setattr(jobs, "_abandoned_batch", stale_select)
+
+    assert await jobs._purge_abandoned(db_sessionmaker, local_storage, real_now() + timedelta(days=2)) == 0
+    assert await _count(db_session, UploadRow) == 1
+    assert await local_storage.stat(original) is not None
 
 
 async def test_purge_uploads_skips_a_row_touched_between_select_and_delete(

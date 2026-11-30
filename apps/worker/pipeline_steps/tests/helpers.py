@@ -30,6 +30,7 @@ from apps.worker.pipeline_steps.settings import reset_steps_settings_cache
 from apps.worker.pipeline_steps.step_done import run_pipeline_step_done
 from apps.worker.pipeline_steps.sweep import CPU_QUEUE, ML_QUEUE, run_stuck_pipeline_sweep
 from packages.core.clock import Clock
+from packages.core.ids import new_id
 from packages.core.object_keys import run_prefix as artifact_run_prefix
 from packages.core.object_keys import upload_prefix
 from packages.db.hooks import after_commit_idle
@@ -383,11 +384,15 @@ class Scene:
     original_key: str
 
 
-async def build_scene(maker: Maker, storage: LocalDiskStorage, clock: Clock, *, status: str, age: timedelta) -> Scene:
+async def build_scene(
+    maker: Maker, storage: LocalDiskStorage, clock: Clock, *, status: str, age: timedelta, latest: bool = False
+) -> Scene:
     """Dựng lượt tải + lượt chạy pipeline, ghi một artifact dưới `runs/`, một trang, một gốc.
 
     `status`/`updated_at` đặt thẳng bằng SQL sau `start_run` (spec: không chờ `tests/helpers.py`
-    của nhánh A — SQL tay + factory đã có của B5-06a/B2-04 đủ dựng cảnh).
+    của nhánh A — SQL tay + factory đã có của B5-06a/B2-04 đủ dựng cảnh). `latest=False` (mặc định)
+    thêm một lượt `completed` mới hơn cùng tầng, nên lượt của cảnh là lịch sử mà lịch dọn được xoá;
+    `latest=True` để nó là lượt mới nhất mà route còn đọc (NHA-40).
     """
     async with maker() as db:
         owner = await make_user(db)
@@ -413,6 +418,17 @@ async def build_scene(maker: Maker, storage: LocalDiskStorage, clock: Clock, *, 
             text("UPDATE pipeline_runs SET status = :status, updated_at = :updated_at WHERE id = :run_id"),
             {"status": status, "updated_at": clock.now() - age, "run_id": run.id},
         )
+        if not latest:
+            db.add(
+                PipelineRunRow(
+                    id=new_id("run", clock),
+                    upload_id=upload.id,
+                    floor_pk=floor.pk,
+                    status="completed",
+                    current_step="preprocess",
+                    progress_percent=100,
+                )
+            )
         await db.commit()
 
     return Scene(

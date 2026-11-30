@@ -27,7 +27,13 @@ from celery import Celery
 from celery.contrib.testing.worker import start_worker
 from celery.signals import setup_logging
 
-from packages.messaging.celery_app import AFTER_COMMIT_INLINE_ENV, QUEUES, create_celery, reset_producer_app
+from packages.messaging.celery_app import (
+    AFTER_COMMIT_INLINE_ENV,
+    QUEUES,
+    create_celery,
+    install_masked_logging,
+    reset_producer_app,
+)
 from packages.messaging.redis import (
     BROKER_POLICY,
     AsyncRedis,
@@ -206,6 +212,8 @@ def celery_worker_factory(celery_test_app: Celery) -> WorkerFactory:
         if unknown:
             raise ValueError(f"hàng lạ: {sorted(unknown)}")
         setup_logging.connect(_keep_root_logger)
+        # Receiver thật thay mọi handler của logger gốc (NHA-40): gỡ trong lúc dựng worker thử, như NO-078.
+        setup_logging.disconnect(install_masked_logging)
         try:
             with (
                 _restoring_process_logging(),
@@ -221,6 +229,7 @@ def celery_worker_factory(celery_test_app: Celery) -> WorkerFactory:
                 yield
         finally:
             setup_logging.disconnect(_keep_root_logger)
+            setup_logging.connect(install_masked_logging)
 
     return factory
 

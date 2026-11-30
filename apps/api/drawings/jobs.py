@@ -85,14 +85,12 @@ async def _abandoned_batch(
     return [_Abandoned(id=r.id, prefix=upload_prefix(r.project_id, r.level_id, r.id)) for r in rows]
 
 
-async def _delete_prefix(storage: ObjectStorage, prefix: str) -> bool:
-    """Xoá mọi object dưới `prefix`; kho hỏng (`AppError`) → log, `False` để dòng DB ở lại thử lần sau."""
+async def _delete_prefix(storage: ObjectStorage, prefix: str) -> None:
+    """Xoá mọi object dưới `prefix`; kho hỏng (`AppError`) → log, phần còn lại để `run_orphan_purge` dọn."""
     try:
         await storage.delete_prefix(prefix)
     except AppError:
         _log.warning("upload_purge_failed", extra={"prefix": prefix})
-        return False
-    return True
 
 
 async def _delete_upload_row(sessionmaker: async_sessionmaker[AsyncSession], upload_id: str, cutoff: datetime) -> bool:
@@ -109,15 +107,19 @@ async def _delete_upload_row(sessionmaker: async_sessionmaker[AsyncSession], upl
 async def _purge_abandoned(
     sessionmaker: async_sessionmaker[AsyncSession], storage: ObjectStorage, cutoff: datetime
 ) -> int:
-    """Xoá object rồi dòng của mọi lượt `receiving` bị bỏ dở; trả số dòng đã xoá."""
+    """Xoá dòng rồi object của mọi lượt `receiving` bị bỏ dở; trả số dòng đã xoá.
+
+    Dòng trước: lệnh xoá chờ khoá `FOR UPDATE` của #6/#7 rồi xét lại điều kiện, nên lượt vừa
+    `complete` hay vừa nhận khúc không bị đụng tới. Kho hỏng sau khi xoá dòng thì object còn lại
+    là mồ côi (không còn dòng lượt tải), `run_orphan_purge` dọn sau.
+    """
     purged = 0
     after: str | None = None
     while batch := await _abandoned_batch(sessionmaker, cutoff, after):
         for upload in batch:
-            if await _delete_prefix(storage, upload.prefix) and await _delete_upload_row(
-                sessionmaker, upload.id, cutoff
-            ):
+            if await _delete_upload_row(sessionmaker, upload.id, cutoff):
                 purged += 1
+                await _delete_prefix(storage, upload.prefix)
         after = batch[-1].id
     return purged
 

@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from apps.worker.pipeline_orchestrate.keys import run_prefix
 from apps.worker.pipeline_orchestrate.pins import mark_artifacts_purged
@@ -26,8 +27,31 @@ class _DueRun:
     upload_id: str
 
 
+def _has_newer(*statuses: str) -> ColumnElement[bool]:
+    """Tầng của lượt đang xét có lượt mới hơn (theo `created_at, id`), chưa bị thay, trạng thái thuộc `statuses`."""
+    newer = aliased(PipelineRunRow)
+    return exists().where(
+        newer.floor_pk == PipelineRunRow.floor_pk,
+        newer.status.in_(statuses),
+        newer.superseded_by.is_(None),
+        tuple_(newer.created_at, newer.id) > tuple_(PipelineRunRow.created_at, PipelineRunRow.id),
+    )
+
+
+def _still_read() -> ColumnElement[bool]:
+    """Lượt mà route còn đọc artifact (NHA-40): lượt `completed` mới nhất chưa bị thay của tầng
+    (`spatial_read.detected.latest_run`) và lượt `completed|failed` mới nhất chưa bị thay (`drawing_sets.service`)."""
+    return and_(
+        PipelineRunRow.superseded_by.is_(None),
+        or_(
+            and_(PipelineRunRow.status == "completed", ~_has_newer("completed")),
+            ~_has_newer("completed", "failed"),
+        ),
+    )
+
+
 async def _select_due(sessionmaker: async_sessionmaker[AsyncSession], clock: Clock, *, batch: int) -> list[_DueRun]:
-    """Một `SELECT` không khoá: tối đa `batch` lượt `completed|failed` quá hạn giữ, cũ nhất trước.
+    """Một `SELECT` không khoá: tối đa `batch` lượt `completed|failed` quá hạn giữ, cũ nhất trước, trừ `_still_read`.
 
     Mở và đóng session ngay trong hàm này — không giữ nó qua lượt xoá kho ở người gọi (K36).
     """
@@ -47,6 +71,7 @@ async def _select_due(sessionmaker: async_sessionmaker[AsyncSession], clock: Clo
             PipelineRunModelsRow.artifacts_purged_at.is_(None),
             PipelineRunRow.status.in_(("completed", "failed")),
             PipelineRunRow.updated_at < cutoff,
+            ~_still_read(),
         )
         .order_by(PipelineRunRow.updated_at, PipelineRunModelsRow.run_id)
         .limit(batch)

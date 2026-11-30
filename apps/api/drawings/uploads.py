@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -271,6 +271,8 @@ async def _save_chunk(db: AsyncSession, *, upload_id: str, index: int, size: int
         raise NOT_FOUND.error(resource="upload")
     if status != "receiving":
         raise UPLOAD_NOT_RECEIVING.error()
+    # Khúc mới là dấu hiệu còn sống: lịch dọn lượt bỏ dở đo `updated_at` của lượt (NHA-40).
+    await db.execute(update(UploadRow).where(UploadRow.id == upload_id).values(updated_at=func.now()))
     stmt = pg_insert(UploadChunkRow).values(
         upload_id=upload_id, chunk_index=index, size_bytes=size, sha256=sha256, object_key=key
     )

@@ -15,11 +15,13 @@ from typing import Any, Final
 
 import kombu.exceptions
 from celery import Celery
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import setup_logging, worker_process_init, worker_process_shutdown
 from celery.utils.log import current_process_index  # type: ignore[attr-defined]  # celery-types 0.26 thiếu hàm này
 from pydantic import BaseModel
 
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
+from packages.core.logging import configure_logging
+from packages.core.settings import LogSettings
 from packages.messaging.redis import DEPENDENCY_ERRORS, DEPENDENCY_RETRY_AFTER, ProcessLocal
 from packages.messaging.settings import MessagingSettings, get_messaging_settings
 from packages.observability.exporter import MetricsExporter, start_exporter
@@ -100,6 +102,17 @@ def create_celery(name: str, settings: MessagingSettings | None = None) -> Celer
     )
     os.environ[AFTER_COMMIT_INLINE_ENV] = "1"
     return app
+
+
+@setup_logging.connect
+def install_masked_logging(**_: object) -> None:
+    """Log của worker/beat đi qua handler đã che của `packages.core.logging`, theo `LOG_LEVEL`/`LOG_JSON` (NHA-40).
+
+    Có receiver thì Celery bỏ hẳn phần tự cấu hình logger gốc (định dạng riêng, mất `extra`, không che bí mật).
+    Gắn ở đây để `worker` và `ml` cùng nhận (R-07); `LogSettings` chứ không `CoreSettings` vì ảnh `ml` không cầm
+    `SECRET_KEY`. Worker thử của pytest gỡ receiver này trong lúc dựng (`packages/testing/fixtures/messaging.py`).
+    """
+    configure_logging(LogSettings())
 
 
 _exporter: MetricsExporter | None = None

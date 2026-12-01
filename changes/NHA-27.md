@@ -76,3 +76,5 @@ Phạm vi kiểm: fast + CI — xem PR. Chỉ chạm `packages/vision/preprocess
   + vần + phụ âm cuối: `fele` không phải vần Việt) hay bộ PDF thật để đo (NO-640). Thêm từ NO-743 (NHA-31): bigram
   có thể bắt qua ranh giới hai từ khi kerning hẹp dưới ngưỡng PDFium chèn khoảng trắng (`Cửa âm` → `aâ`), chưa đo vì
   chưa có PDF thật (NO-640). Chủ: `pdf_text.py`. P3. Mở.
+  **Đóng 01/12/2026** (NHA-51): `Häfele Müller König µF ØBOLT Nº naïve Noël` giữ trang, `ngoÑo quÑo Ngñ2` bỏ trang
+  (luật âm tiết thay `_LEGIT_AFTER`); phần kerning hẹp (từ NO-743) chuyển NO-856.

@@ -6,7 +6,14 @@ from typing import Literal
 
 import pytest
 
-from packages.domain.drawing_set.legacy_text import VNI_PAIRS, VNI_SINGLE, decode_legacy, detect_encoding
+from packages.domain.drawing_set.legacy_text import (
+    VNI_PAIRS,
+    VNI_SINGLE,
+    decode_as,
+    decode_legacy,
+    detect_encoding,
+    is_syllable,
+)
 
 _PAIRS = [
     ("MAËT BAÈNG LAÀU 1", "MẶT BẰNG LẦU 1"),
@@ -115,3 +122,32 @@ def test_tables_cover_every_vietnamese_letter() -> None:
     reachable = set(VNI_PAIRS.values()) | set(VNI_SINGLE.values()) | set("ìíý")
     assert letters <= reachable
     assert len(set(VNI_PAIRS.values())) >= 118
+
+
+_SYLLABLES = (
+    "a ở yêu oai Ôm cà phê Lớp KỸ người được khuỷu giếng gì giá quà quyết khuyên nghiêng ghi kéo ký "
+    "hoá hóa toán thuý thúy thuế ngoẹo tốt học bắc cã soá xoong"
+)
+_NOT_SYLLABLES = "tóan tèt mãt ce ci ge gha nghô ku quu gii ing ech oong fele häfele müller naïve noël kn bìh ăn̉ ẳ âi"
+
+
+@pytest.mark.parametrize("word", _SYLLABLES.split()[:-1])
+def test_is_syllable_accepts_vietnamese(word: str) -> None:
+    """Âm tiết Việt có thật (cả dấu kiểu cũ `hóa`/`thúy` và mới `hoá`/`thuý`, `gi`/`qu`, ba nguyên âm), và cả âm tiết
+    hợp chính tả mà không có nghĩa (`cã`, `soá`: luật chính tả, không phải từ điển — NO-855)."""
+    assert is_syllable(word)
+
+
+@pytest.mark.parametrize("word", [*_NOT_SYLLABLES.split(), "xoong", "", "́a", "á̀"])
+def test_is_syllable_rejects_non_vietnamese(word: str) -> None:
+    """Sai chỗ dấu (`tóan`), phụ âm tắc với huyền/ngã (`tèt`, `mãt`), `c g ng` trước `e i` hay `k gh ngh` sai chỗ,
+    `quu`/`gii`, vần không có (`ing ech fele`, `â`/`ă` không phụ âm cuối), chữ ngoài bảng (`ä ü ï ë`), chuỗi rỗng,
+    dấu đứng đầu, hai dấu thanh → False. `xoong` (vay mượn) thiếu trong bảng: chỉ làm một từ thật bị coi là sai."""
+    assert not is_syllable(word)
+
+
+def test_decode_as_reads_one_table_without_guessing() -> None:
+    """`decode_as` đọc đúng bảng được chỉ, kể cả khi chuỗi trông như Unicode (`cã` TCVN3 = có, `Soá` VNI = Số)."""
+    assert decode_as("cã", "tcvn3") == "có"
+    assert decode_as("Soá", "vni") == "Số"
+    assert decode_as("Phòng", "vni") == "Phịng"

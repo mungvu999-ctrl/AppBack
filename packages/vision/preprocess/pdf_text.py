@@ -7,10 +7,10 @@ thật, nên tỉ lệ và `/Rotate` khớp kể cả khi ảnh bị hạ dpi ha
 
 Trang không dùng được → `None` (người gọi giữ OCR): không có ký tự nhìn thấy nào (chữ ẩn `3 Tr` — lớp OCR của PDF
 quét — bị bỏ), ≥ `_JUNK_RATIO` ký tự là glyph không ánh xạ hay mã 8-bit cũ (VNI/TCVN3 dựng bằng phông Latin ra
-"Maët baèng"), một dòng có ký tự rác dính liền chữ cái (`PHOØNG`, NO-641) hay cặp "nguyên âm + byte dấu VNI" mà
-tiếng Việt Unicode không có (`Taàng`, NO-691), có chữ ngoài ASCII của phông VNI/TCVN3 (nhận theo tên phông: `Taàng`
-toàn ký tự Việt hợp lệ nhưng sai dấu), không còn dòng nào dùng được, hoặc chạm trần ký tự/dòng (không cắt cụt im
-lặng: OCR đọc cả trang).
+"Maët baèng"), một dòng có từ đọc thẳng không phải âm tiết Việt mà đọc theo TCVN3/VNI thì phải (`PHOØNG`, `cña`,
+`M·`; NHA-51), glyph không ánh xạ dính chữ cái hay cặp "nguyên âm + byte dấu VNI" mà tiếng Việt Unicode không có
+(`Taàng`, NO-691), có chữ ngoài ASCII của phông VNI/TCVN3 (nhận theo tên phông: `Taàng` toàn ký tự Việt hợp lệ nhưng
+sai dấu), không còn dòng nào dùng được, hoặc chạm trần ký tự/dòng (không cắt cụt im lặng: OCR đọc cả trang).
 Mọi lời gọi PDFium nằm trong `PDF_LOCK`, dùng chung `_open_document`/`_open_page` nên tệp hỏng cho đúng mã lỗi của
 đường dựng ảnh (kể cả lỗi pdfium khi mở trang chữ: `_open_page` đổi thành `FILE_CORRUPT`).
 """
@@ -18,13 +18,13 @@ Mọi lời gọi PDFium nằm trong `PDF_LOCK`, dùng chung `_open_document`/`_
 import ctypes
 import logging
 import re
-import string
 import unicodedata
 from collections.abc import Iterator
 from typing import Final
 
 import pypdfium2.raw as pdfium_c  # type: ignore[import-untyped]  # ctypes sinh tự động, không stub
 
+from packages.domain.drawing_set.legacy_text import TCVN3, TCVN3_UPPER_ONLY, decode_as, is_syllable
 from packages.ml_contracts.artifacts import MAX_TEXTS, BoxPx, TextPx
 from packages.vision.preprocess.pdf import PDF_LOCK, _open_document, _open_page, _page_size_pt
 from packages.vision.preprocess.pdf_vector import Affine, _display_transform
@@ -50,8 +50,8 @@ _SYMBOLS: Final = frozenset("°±²³·¼½¾\N{MULTIPLICATION SIGN}")
 """Ký hiệu bản vẽ hợp lệ trong cùng khoảng (độ, cộng trừ, mũ, chấm nhân `kN·m`, nhân, phân số feet-inch).
 
 Đã đối chiếu bảng TCVN3 (NO-643): `µ` (= `à`) bị bỏ vì bản vẽ xây dựng đo mm/m, không dùng µm. `·` (= `ã`), dấu
-nhân (= `ì`), `¼ ½ ¾` (= `ẳ ẵ ắ`) cũng là chữ TCVN3 nhưng dùng thật trên bản vẽ nên giữ — chữ TCVN3 chỉ gồm chúng còn
-lọt (NO-740)."""
+nhân (= `ì`), `¼ ½ ¾` (= `ẳ ẵ ắ`) cũng là chữ TCVN3 nhưng dùng thật trên bản vẽ nên giữ; dính trong từ thì luật âm
+tiết quyết (`kN·m` giữ, `M·` = Mã bỏ trang; NO-740, NHA-51)."""
 _PUA: Final = range(0xE000, 0xF900)
 """Vùng dùng riêng: phông nhúng không có bảng `ToUnicode` hay trả mã glyph ở đây."""
 _LEGACY_FONT: Final = re.compile(r"(?:[A-Z]{6}\+)?(?:VNI[-_ ]?[A-Za-z]|\.?Vn[A-Z])")
@@ -65,36 +65,28 @@ Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn �
 `ơ` bằng `ô` nên `ớ ỡ` = `ôù ôõ` (`Lôùp` = Lớp), `ý ỹ` = `yù yõ` (`Kyù` = Ký); tiếng Việt Unicode không có vần
 `ôu ôo yu yo` (vần `uyu` đặt dấu ở `y`: `khuỷu`) nên hai cặp này không va chữ thật (NO-770). Bỏ có chủ ý `o` + `à á ã`
 (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i` (`giùm`, `già`, `giây`): VNI ghi `ồ ố ỗ` bằng đúng các cặp đó nên
-chữ VNI chỉ gồm chúng còn lọt (NO-741)."""
-_LEGIT_AFTER: Final = {
-    "®": string.ascii_letters,
-    "§": string.ascii_letters,
-    "ñ": "aeiouAEIOU",
-    "Ñ": "aeiouAEIOU",
-    "ç": "aeioAEIO",
-    "Ç": "aeioAEIO",
-}
-"""Chữ đứng trước mà sau nó byte rác này **không thể** là chữ mã cũ (NO-742), nên dính chữ cái cũng không bỏ trang.
+chữ VNI chỉ gồm chúng còn lọt khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741 → NO-855)."""
+_WORD: Final = re.compile(rf"(?:[^\W\d_]|[{re.escape(''.join(TCVN3) + ''.join(TCVN3_UPPER_ONLY))}])+")
+"""Một từ để xét âm tiết: chữ cái hay mã bảng TCVN3 liền nhau (`· ¼ ½ ¾ µ ®`, dấu nhân cũng là chữ TCVN3)."""
+_DIAMETER: Final = re.compile(r"[Øø](?=\d)")
+"""Ký hiệu đường kính trước chữ số (`2xØ12`, `%%c` của CAD) là chỗ cắt từ, không phải `ỉ` TCVN3 (NO-742)."""
 
-`® §` = `đ Đ` TCVN3, luôn đầu âm tiết (`STAR®`). `ñ Ñ` = `đ Đ` VNI (đầu âm tiết) và `ủ ẹ` TCVN3 (sau phụ âm: `cña`)
-→ chỉ hợp lệ sau nguyên âm (`Baño`, `DISEÑO`). `ç Ç` không có trong VNI, là `ỗ ầ` TCVN3 sau phụ âm hay `u` (`TÇng`,
-`quÇn`, `chuçi`) → hợp lệ sau `a e i o` (`Façade`). `ä ö ü` không có mặt: sau phụ âm chúng là `ọ ử ỹ` TCVN3, `ư` VNI
-(`häc`, `cöa`, `möa`), trùng đúng chỗ của tiếng Đức (`Häfele` về OCR, NO-744)."""
+
+def _unmapped(char: str) -> bool:
+    """Glyph không ánh xạ được: U+FFFD, vùng riêng, nửa cặp thay thế, mã điều khiển (không phải khoảng trắng)."""
+    code = ord(char)
+    if char == "\N{REPLACEMENT CHARACTER}" or code in _PUA or 0xD800 <= code <= 0xDFFF:
+        return True
+    return unicodedata.category(char) == "Cc" and not char.isspace()
 
 
 def _is_junk(char: str) -> bool:
-    """Ký tự không ánh xạ (U+FFFD, vùng riêng, nửa cặp thay thế, mã điều khiển) hay chữ Latin mở rộng không có
-    trong tiếng Việt.
+    """Ký tự không ánh xạ hay chữ Latin mở rộng không có trong tiếng Việt.
 
     VNI/TCVN3 là phông 8-bit vẽ dấu tiếng Việt lên mã Latin-1: qua PDFium chúng ra `ë ñ ö ø û ©`… — những chữ
     tiếng Việt Unicode không bao giờ dùng.
     """
-    code = ord(char)
-    if char == "\N{REPLACEMENT CHARACTER}" or code in _PUA or 0xD800 <= code <= 0xDFFF:
-        return True
-    if unicodedata.category(char) == "Cc" and not char.isspace():
-        return True
-    return 0xA1 <= code <= 0x24F and char not in _VIETNAMESE and char not in _SYMBOLS
+    return _unmapped(char) or (0xA1 <= ord(char) <= 0x24F and char not in _VIETNAMESE and char not in _SYMBOLS)
 
 
 def _chars(textpage: ctypes.c_void_p, count: int) -> Iterator[tuple[int, str, Box]]:
@@ -157,28 +149,35 @@ def _has_legacy_text(runs: list[Run]) -> bool:
     return any(not "".join(text).isascii() and _legacy_font(obj) for obj, text, _ in runs)
 
 
-def _glued_junk(prev: str, char: str, nxt: str) -> bool:
-    """`char` là byte rác dính liền chữ cái ở vị trí mà chữ mã 8-bit cũ có thể đặt nó (NO-641, NO-742).
+def _legacy_word(word: str) -> bool:
+    """Từ đọc thẳng không phải âm tiết Việt nhưng đọc theo TCVN3 hay VNI thì phải (NHA-51: NO-740, NO-744).
 
-    Byte dấu VNI/TCVN3 nằm trong từ, theo sau là phụ âm cuối hay hết từ, không bao giờ ngay trước chữ số: rác trước
-    chữ số là ký hiệu (`2xØ12`). Byte trong `_LEGIT_AFTER` đứng sau chữ bảng mã cũ không cho phép là chữ thật.
+    Bắt `cña` (của), `ngoÑo` (ngoẹo), `M·` (Mã), `tèt` (tốt: `è` trước phụ âm tắc sai thanh); chữ nước ngoài không
+    ra âm tiết Việt ở bảng nào (`Häfele`, `Müller`, `naïve`, `DISEÑO`, `kN·m`) thì giữ, chỉ tính vào `_JUNK_RATIO`.
+    Hai cách đọc đều hợp lệ (`Cã` = Có TCVN3, `Soá` = Số VNI) thì luật chính tả không quyết được: giữ (NO-855).
     """
-    if not _is_junk(char) or nxt.isdigit() or prev in _LEGIT_AFTER.get(char, ""):
-        return False
-    return prev.isalpha() or nxt.isalpha()
+    return not is_syllable(word) and any(is_syllable(decode_as(word, encoding)) for encoding in ("tcvn3", "vni"))
+
+
+def _words(text: list[str]) -> list[str]:
+    """Từ (NFC) có chữ ngoài ASCII và ít nhất một chữ ASCII: ký hiệu đứng riêng (`Ø`, `© CTY`, `½`) không xét."""
+    line = _DIAMETER.sub(" ", unicodedata.normalize("NFC", "".join(text)))
+    return [w for w in _WORD.findall(line) if not w.isascii() and any(c.isascii() and c.isalpha() for c in w)]
 
 
 def _bad_line(text: list[str]) -> bool:
     """Dòng có dấu hiệu chữ mã 8-bit cũ, dù cả trang dưới `_JUNK_RATIO`: một nhãn sai đủ làm sai chuỗi đề xuất.
 
-    Hai luật, không ngưỡng số: `_glued_junk` (`PHOØNG`, `nhµ`, `Ñaát`; ký hiệu đứng riêng `© CTY` không tính) và cặp
-    `_VNI_MARKS` (`Taàng`; NO-691). Hai đầu dòng đệm khoảng trắng để ký tự đầu/cuối có láng giềng.
+    Ba luật, không ngưỡng số: cặp `_VNI_MARKS` (`Taàng`; NO-691), glyph không ánh xạ dính chữ cái (NO-641) và
+    `_legacy_word` (`PHOØNG`, `nhµ`, `Ñaát`). Hai đầu dòng đệm khoảng trắng để ký tự đầu/cuối có láng giềng.
     """
     padded = [" ", *text, " "]
-    return any(
-        char.lower() in _VNI_MARKS.get(prev.lower(), "") or _glued_junk(prev, char, nxt)
+    if any(
+        char.lower() in _VNI_MARKS.get(prev.lower(), "") or (_unmapped(char) and (prev.isalpha() or nxt.isalpha()))
         for prev, char, nxt in zip(padded, padded[1:], padded[2:], strict=False)
-    )
+    ):
+        return True
+    return any(map(_legacy_word, _words(text)))
 
 
 def _usable(runs: list[Run]) -> bool:

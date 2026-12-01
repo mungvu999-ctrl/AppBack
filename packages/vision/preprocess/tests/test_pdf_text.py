@@ -260,21 +260,74 @@ def test_pdf_page_texts_western_letters_in_words_are_kept(label: bytes, text: st
     "label",
     [
         b"\\321a\\341t",
-        b"\\251CTY",
         b"\\256\\336a",
         b"c\\361a",
         b"T\\307ng",
         b"qu\\307n",
-        b"H\\344fele",
-        b"\\265F",
+        b"h\\344c",
+        b"c\\366a",
+        b"m\\366a",
+        b"ngo\\321o",
+        b"qu\\321o",
+        b"Ng\\3612",
+        b"M\\267",
+        b"th\\274ng",
+        b"b\\276c",
+        b"n\\275ng",
+        b"ch\\327m",
+        b"t\\350t",
+        b"m\\343t",
     ],
 )
-def test_pdf_page_texts_legacy_positions_still_none(label: bytes) -> None:
-    """Byte ở vị trí chỉ chữ mã cũ (hay chữ ngoài phạm vi trùng nó) tạo ra vẫn bỏ trang: rác đầu từ trước chữ cái
-    (`Ñaát` = Đất VNI, `©CTY`, `®Þa` = địa TCVN3, `µF` — `µ` là `à` TCVN3), `ñ` sau phụ âm (`cña` = của TCVN3), `Ç`
-    sau phụ âm hay `u` (`TÇng` = Tầng, `quÇn` = quần), `ä` sau phụ âm (`Häfele`: đúng chỗ `ọ` TCVN3 của `häc` = học,
-    tiếng Đức ngoài phạm vi nên về OCR, NO-744)."""
+def test_pdf_page_texts_legacy_words_still_none(label: bytes) -> None:
+    """NHA-51: từ đọc thẳng không phải âm tiết Việt mà đọc theo TCVN3/VNI thì phải vẫn bỏ trang, dù chỉ một nhãn giữa
+    480 chữ sạch: `Ñaát` = Đất VNI, `®Þa` = địa, `cña` = của, `TÇng`, `quÇn`, `häc` = học, `cöa` = cửa (TCVN3),
+    `möa` = mưa (VNI). NO-744: `ngoÑo` = ngoẹo, `quÑo` = quẹo (`Ñ` sau nguyên âm, trước đây lọt), `Ngñ2` = Ngủ dính
+    chữ số. NO-740: ký hiệu cho phép dính trong từ (`M·` = Mã, `th¼ng` = thẳng, `b¾c` = bắc, `n½ng` = nẵng, `ch` +
+    dấu nhân + `m` = chìm) và `è ã` TCVN3 trước phụ âm tắc (`tèt` = tốt, `mãt` = mót: huyền/ngã không đi với `t`)."""
     assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "text"),
+    [
+        (b"H\\344fele", "Häfele"),
+        (b"M\\374ller", "Müller"),
+        (b"K\\366nig", "König"),
+        (b"\\265F", "µF"),
+        (b"\\330BOLT", "ØBOLT"),
+        (b"\\251CTY", "©CTY"),
+        (b"N\\272", "Nº"),
+        (b"na\\357ve", "naïve"),
+        (b"No\\353l", "Noël"),
+        (b"kN\\267m", "kN·m"),
+        (b"b\\327h", "b\N{MULTIPLICATION SIGN}h"),
+    ],
+)
+def test_pdf_page_texts_foreign_words_are_kept(label: bytes, text: str) -> None:
+    """NO-744 (NHA-51): chữ nước ngoài không ra âm tiết Việt ở cả ba cách đọc (thẳng, TCVN3, VNI) thì giữ trang, chữ
+    ra đúng: umlaut sau phụ âm (`Häfele` → `họfele`, `fele` không phải vần Việt), rác đầu từ (`µF`, `ØBOLT`, `©CTY`),
+    `º ï ë`. Ký hiệu bản vẽ dính chữ không thành âm tiết (`kN·m` → `knãm`, `b` + dấu nhân + `h` → `bìh`) cũng giữ
+    (NO-740)."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+@pytest.mark.parametrize("word", ["Cã", "Sè", "Soá", "Toái", "Moãi"])
+def test_legacy_word_both_readings_valid_is_kept(word: str) -> None:
+    """Giới hạn đã biết (NO-855): đọc thẳng và đọc TCVN3/VNI đều là âm tiết hợp lệ (`Cã`/Có, `Sè`/Số TCVN3;
+    `Soá`/Số, `Toái`/Tối, `Moãi`/Mỗi VNI) thì luật chính tả không quyết được — cần từ điển hay tần suất trên PDF thật.
+    Ghim để đổi hành vi phải có chủ ý; tên phông `.Vn*`/`VNI*` vẫn bắt khi phông không bị đổi tên."""
+    assert not pdf_text._legacy_word(word)
+
+
+def test_bad_line_unmapped_glyph_glued_to_letters() -> None:
+    """Glyph không ánh xạ (U+FFFD, vùng riêng) dính chữ cái vẫn bỏ dòng dù không đọc được theo bảng mã nào (NO-641);
+    đứng riêng thì chỉ tính vào ngưỡng trang."""
+    assert pdf_text._bad_line(list("Ph\N{REPLACEMENT CHARACTER}ng"))
+    assert pdf_text._bad_line(list("A"))
+    assert not pdf_text._bad_line(list("\N{REPLACEMENT CHARACTER} 12"))
 
 
 def test_pdf_page_texts_kerning_gap_splits_words_for_bigrams() -> None:

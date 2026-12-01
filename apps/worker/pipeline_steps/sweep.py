@@ -195,7 +195,7 @@ async def run_stuck_pipeline_sweep(
 ) -> None:
     """Gửi lại bước đang dở của lượt im quá ngưỡng; hết trần → `PIPELINE_STEP_TIMEOUT`.
 
-    `broker` của người gọi không bị đóng ở đây (lịch nền dùng lại client của tiến trình).
+    `broker` của người gọi không bị đóng ở đây (hàm lịch đóng nó sau lượt).
     """
     settings = get_steps_settings()
     cpu_busy, ml_busy = await asyncio.gather(_queue_busy(broker, CPU_QUEUE), _queue_busy(broker, ML_QUEUE))

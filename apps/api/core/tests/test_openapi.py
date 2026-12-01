@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import fields
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -10,7 +11,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
 from apps.api.core.auth import FakeTokenVerifier
-from apps.api.core.openapi import Operation, document, main, operation_rows, operations
+from apps.api.core.openapi import Operation, document, main, operations
 from apps.api.core.routing import DEFAULT_BODY_LIMIT
 from apps.api.core.tests.sample import BIG_BODY_LIMIT, SAMPLE_ROUTERS, build_sample_app, sample_app
 from packages.testing.fixtures.clock import FakeClock
@@ -55,7 +56,7 @@ def test_real_app_keeps_the_core_operations_public() -> None:
     assert all(operation.idempotency == "off" for operation in ops.values() if not operation.protected)
 
 
-def test_operation_rows_have_every_field() -> None:
+def test_operation_has_every_field() -> None:
     """`case_gate` đọc đúng những tên trường này."""
     expected = {
         "op",
@@ -72,7 +73,7 @@ def test_operation_rows_have_every_field() -> None:
         "body_mirrors_path",
         "permission_key",
     }
-    assert all(set(row) == expected for row in operation_rows())
+    assert {field.name for field in fields(Operation)} == expected
 
 
 def test_protected_post_uses_idempotency(sample_app: FastAPI) -> None:

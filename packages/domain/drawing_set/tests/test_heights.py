@@ -13,6 +13,7 @@ from packages.domain.drawing_set.heights import (
     FloorLevel,
     StoreyHeight,
     StoreyPlan,
+    _build_ladder,
     _sunk_rung,
     solve_heights,
     to_db_ranges,
@@ -374,6 +375,12 @@ def test_sunken_wc_mark_snaps_to_rung() -> None:
 )
 def test_sunk_rung(value: float, ladder: dict[float, int], expected: float | None) -> None:
     assert _sunk_rung(value, ladder) == expected
+
+
+@pytest.mark.parametrize(("low", "high"), [(3.30, 3.33), (3.00, 3.03)])
+def test_ladder_merges_levels_exactly_30mm_apart(low: float, high: float) -> None:
+    """Hai cốt cách đúng 30 mm là một bậc (hạt = cốt gặp ở nhiều mặt cắt hơn), bất kể chiều sai số float."""
+    assert _build_ladder([[low], [low], [high]]) == {low: 3}
 
 
 def test_missing_storey_filled_from_rung() -> None:

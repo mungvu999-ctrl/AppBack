@@ -3,7 +3,7 @@
 `apps/worker` nhập module này để chạy beat, nên nó chỉ nhập `packages.core` và
 `packages.messaging` — không `fastapi`, `starlette`, `jwt`, `argon2` (BE-00 §2.1, K36).
 
-Đường thường là `finalize_upload_stream` (`lifecycle.py`) đặt TTL khi lượt tải vào
+Đường thường là `finalize_upload_stream_sync` (`lifecycle.py`) đặt TTL khi lượt tải vào
 trạng thái cuối. Lịch này chỉ vớt phần rơi: tiến trình chết giữa chừng, lượt tải bị bỏ
 dở, hay một lỗi làm callback sau commit không chạy — khoá còn `TTL = -1` mãi mãi. Mốc
 "cũ" đọc từ **phần mili giây của id cuối**, không từ đồng hồ Redis: id do chính Redis

@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from celery import Celery
+from celery.exceptions import Retry
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.admin_ml_jobs.settings import reset_training_settings_cache
@@ -25,6 +26,7 @@ from apps.worker.training_bridge.tests._helpers import (
     seed_job,
     weights_key,
 )
+from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.models.admin_ml_jobs import TrainingJobRow
 from packages.db.models.admin_ml_registry import ModelVersionRow
 from packages.messaging.payloads.training import cancel_key, trained_version_id
@@ -363,3 +365,22 @@ async def test_finish_succeeded_from_queued_sets_started_and_ended_together(
     row = await read_job(db_session, job.id)
     assert (row.status, row.result_model_version_id) == ("succeeded", trained_version_id(job.id))
     assert row.started_at == row.ended_at == fake_clock.now()
+
+
+@pytest.mark.parametrize(("retries", "countdown"), [(0, 10), (3, 900), (4, 1800)])
+def test_finish_training_job_retries_on_its_long_ladder(
+    celery_test_app: Celery, monkeypatch: pytest.MonkeyPatch, retries: int, countdown: int
+) -> None:
+    """DB hỏng (`DEPENDENCY_UNAVAILABLE`) → `finished` thử lại theo `FINISHED_BACKOFF_S` (~51 phút), không theo
+    thang mặc định ~6 phút: hết lượt là mất kết quả của cả lượt huấn luyện."""
+
+    def _down() -> None:
+        """DB hỏng ở mọi lượt."""
+        raise DEPENDENCY_UNAVAILABLE.error(retry_after=5)
+
+    monkeypatch.setattr(tasks, "worker_sessionmaker", _down)
+    with pytest.raises(Retry) as caught:
+        celery_test_app.tasks[FINISHED_TASK].apply(
+            args=(finished("job_01KB60100000000000000000ZZ").model_dump(mode="json"),), retries=retries, throw=True
+        )
+    assert caught.value.when == countdown

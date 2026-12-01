@@ -50,6 +50,7 @@ from packages.ml_contracts.artifacts import TextResult, text_to_json
 from packages.ml_contracts.drawing_sets import DRAWING_SET_READ_TASK, READ_BUDGET_S, DrawingSetReadPayload, PageRef
 from packages.storage.keys import drawing_set_page, drawing_set_page_text
 from packages.storage.port import ObjectStorage, read_all_capped
+from packages.storage.settings import open_worker_storage
 from packages.vision.preprocess import DEFAULT_MAX_PIXELS, VisionError, encode_png, load_raster_fit, render_pdf_page
 from packages.vision.preprocess.pdf_text import pdf_page_texts
 
@@ -191,10 +192,13 @@ async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, fil
 async def _queue_read(
     sessionmaker: async_sessionmaker[AsyncSession], project_id: str, set_id: str, pages: list[PageRef]
 ) -> bool:
-    """Dưới khoá dòng bộ: còn `analyzing` thì đặt tiến độ `READ_PROGRESS` và xếp lượt đọc sau commit (J09).
+    """Dưới khoá dòng bộ: còn `analyzing` thì đặt tiến độ `READ_PROGRESS`, commit, rồi xếp lượt đọc (J09).
 
-    Publish trễ gửi **trước** lượt đọc: gửi lượt đọc hỏng (broker) thì task thử lại gửi lại cả hai, publish trễ
-    trùng chỉ là no-op; thứ tự ngược lại thì lượt đọc có thể bị gửi hai lần.
+    Gửi thẳng ngay sau commit chứ không qua `on_after_commit` (callback sau commit chỉ log lỗi): broker hỏng thì
+    `send_task` ném `DEPENDENCY_UNAVAILABLE`, task thử lại (J02) và lượt sau dựng lại trang (ghi đè) rồi gửi lại; hết
+    lượt thử thì `on_failed` chốt `failed` thay vì để bộ nằm `analyzing` tới chốt treo. Publish trễ gửi **trước**
+    lượt đọc: gửi lượt đọc hỏng thì lượt thử lại gửi lại cả hai, publish trễ trùng chỉ là no-op (J06); thứ tự
+    ngược lại thì lượt đọc có thể bị gửi hai lần.
     """
     async with session_scope(sessionmaker) as db:
         drawing_set = (
@@ -205,7 +209,7 @@ async def _queue_read(
         model = (await active_versions(db))[TEXT_FAMILY]
         payload = DrawingSetReadPayload(project_id=project_id, set_id=set_id, pages=tuple(pages), model=model)
         drawing_set.progress_percent = READ_PROGRESS
-        on_after_commit(db, lambda: _send_read_with_safety_net(payload))
+    await asyncio.to_thread(_send_read_with_safety_net, payload)
     return True
 
 
@@ -262,14 +266,6 @@ async def fail_analysis(sessionmaker: async_sessionmaker[AsyncSession], set_id: 
             drawing_set.status, drawing_set.error_code = "failed", ANALYSIS_FAILED
 
 
-def _open_storage(clock: Clock) -> ObjectStorage:
-    """Kho thật của tiến trình worker, nhập trễ (khuôn `apps/worker/design_director/tasks.py`)."""
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
-
-
 def _on_failed(payload: DrawingSetAnalyzePayload | DrawingSetPublishPayload, code: str) -> None:
     """`on_failed` của hai task: mọi mã hỏng của khung → bộ `failed` `DRAWING_SET_ANALYSIS_FAILED` (J03)."""
     _log.error("drawing_set_analysis_failed", extra={"set_id": payload.set_id, "code": code})
@@ -280,14 +276,14 @@ def _on_failed(payload: DrawingSetAnalyzePayload | DrawingSetPublishPayload, cod
 async def analyze_drawing_set(payload: DrawingSetAnalyzePayload) -> None:
     """Hàm task mỏng: dựng tài nguyên thật rồi gọi `analyze_set`."""
     clock = SystemClock()
-    await analyze_set(worker_sessionmaker(), _open_storage(clock), payload.set_id, clock)
+    await analyze_set(worker_sessionmaker(), open_worker_storage(clock), payload.set_id, clock)
 
 
 @define_task(name=DRAWING_SET_PUBLISH_TASK, payload=DrawingSetPublishPayload, on_failed=_on_failed)
 async def publish_drawing_set(payload: DrawingSetPublishPayload) -> None:
     """Hàm task mỏng: dựng tài nguyên thật rồi gọi `publish`."""
     clock = SystemClock()
-    await publish(worker_sessionmaker(), _open_storage(clock), payload.set_id, clock)
+    await publish(worker_sessionmaker(), open_worker_storage(clock), payload.set_id, clock)
 
 
 @periodic(ASSEMBLE_TASK, every=ASSEMBLE_EVERY)

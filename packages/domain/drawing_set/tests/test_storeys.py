@@ -20,6 +20,8 @@ from packages.domain.drawing_set.storeys import (
     _cue_words,
     _disagreeing,
     _holes,
+    _merge,
+    _number_clusters,
     _rows,
     _unary,
     dominant,
@@ -119,6 +121,18 @@ def test_dominant_ties() -> None:
     assert dominant([]) is None
     assert dominant([0.0, 3.0]) == 3.0
     assert dominant([-0.45, 0.0], near_zero=True) == 0.0
+
+
+@pytest.mark.parametrize(("low", "high"), [(3.30, 3.33), (3.00, 3.03)])
+def test_merge_keeps_levels_exactly_30mm_apart_together(low: float, high: float) -> None:
+    """Hai cốt cách đúng 30 mm cùng một nhóm dù hiệu float nhỉnh hơn (3,33 - 3,30) hay kém (3,03 - 3,00) 0,03."""
+    assert _merge([high, low], 0.03) == [[low, high]]
+    assert _merge([low, high + 0.001], 0.03) == [[low], [high + 0.001]]
+
+
+def test_number_clusters_counts_basements_below_storey_one() -> None:
+    """Hai cụm dưới cụm gần 0 là -1, 0 (không số dương trùng tầng 2, 1); tầng trên vẫn 1, 2, 3."""
+    assert _number_clusters([-6.0, -3.0, 0.0, 3.3, 6.6], set()) == [-1, 0, 1, 2, 3]
 
 
 # ---------------------------------------------------------------- từng luật

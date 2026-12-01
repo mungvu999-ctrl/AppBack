@@ -12,12 +12,12 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from apps.worker.datasets.tasks import open_storage
 from apps.worker.datasets_cubicasa.importer import SOURCE_LICENSE, ImportReport, import_cubicasa
 from apps.worker.datasets_cubicasa.settings import CubiCasaSettings
 from packages.core.clock import SystemClock
 from packages.db.engine import create_engine, create_sessionmaker
 from packages.db.settings import get_database_settings
+from packages.storage.settings import open_worker_storage
 
 
 def _positive(value: str) -> int:
@@ -87,7 +87,7 @@ async def _import(src: Path, dataset_id: str, limit: int | None) -> ImportReport
     try:
         return await import_cubicasa(
             create_sessionmaker(engine),
-            open_storage(clock),
+            open_worker_storage(clock),
             clock,
             src=src,
             dataset_id=dataset_id,

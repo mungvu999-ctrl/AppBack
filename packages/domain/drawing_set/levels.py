@@ -49,6 +49,12 @@ _MAIN_GAP_M: Final = 0.12  # cốt cách nhau dưới mức này trên một m�
 _ROUND_STEP_M: Final = 0.05  # cốt "tròn" là bội của 0,05 m
 
 
+def within_tol(a: float, b: float, tol_m: float) -> bool:
+    """`a`, `b` (m) cách nhau không quá `tol_m`, so ở mức mm: hai cốt cách đúng 30 mm gộp như nhau dù sai số float
+    đẩy hiệu lên (3,33 - 3,30) hay xuống (3,03 - 3,00). Mọi chỗ gộp cốt của bộ hồ sơ dùng chung phép so này."""
+    return round(abs(a - b), 3) <= tol_m
+
+
 class TextLike(Protocol):
     """Chữ đọc được trên bản vẽ: `TextPx` của `packages.ml_contracts` khớp dạng này."""
 
@@ -204,7 +210,7 @@ def _clusters(values: Iterable[float]) -> list[tuple[float, int]]:
             continue
         lo = bisect_left(ordered, seed - _CLUSTER_TOL_M - 0.001)
         hi = bisect_right(ordered, seed + _CLUSTER_TOL_M + 0.001)
-        members = [v for v in ordered[lo:hi] if v in left and round(abs(v - seed), 3) <= _CLUSTER_TOL_M]
+        members = [v for v in ordered[lo:hi] if v in left and within_tol(v, seed, _CLUSTER_TOL_M)]
         out.append((seed, sum(left.pop(value) for value in members)))
     return out
 

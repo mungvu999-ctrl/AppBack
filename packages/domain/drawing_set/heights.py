@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Final, Literal
 
-from packages.domain.drawing_set.levels import level_groups
+from packages.domain.drawing_set.levels import level_groups, within_tol
 
 DEFAULT_HEIGHT_M: Final = 3.3  # chiều cao giả định khi không có cốt (solve_set.DEFAULT_H)
 ELEVATION_RANGE_MM: Final = (-30000, 300000)  # FloorRow.elevation_mm
@@ -172,7 +172,7 @@ def _build_ladder(sides: Sequence[Sequence[float]]) -> dict[float, int]:
     ladder: dict[float, int] = {}
     while left:
         seed = min(left, key=lambda v: (-left[v], v))
-        members = {v for v in left if abs(v - seed) <= _TOL_M}
+        members = {v for v in left if within_tol(v, seed, _TOL_M)}
         for v in members:
             del left[v]
         ladder[seed] = sum(bool(side & members) for side in rounded)

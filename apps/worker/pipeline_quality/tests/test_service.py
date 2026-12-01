@@ -44,7 +44,7 @@ from packages.messaging.streams import EventBus, upload_stream
 from packages.messaging.tasks import PermanentError
 from packages.storage.keys import run_artifact
 from packages.storage.port import ObjectStorage
-from packages.storage.settings import reset_storage_settings_cache
+from packages.storage.settings import open_worker_storage, reset_storage_settings_cache
 from packages.testing.fixtures.clock import FakeClock
 
 CPU_QUEUE: Final = "pipeline.cpu"
@@ -320,13 +320,13 @@ async def test_fail_quality__records_failed_and_noops_when_run_gone(
 def test_tasks_storage__builds_local_backend_from_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage_env: None
 ) -> None:
-    """`tasks.open_storage()` dựng kho thật từ `STORAGE_BACKEND=local` (K22 nhập trễ)."""
+    """`open_worker_storage()` của task dựng kho thật từ `STORAGE_BACKEND=local` (K22 nhập trễ)."""
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("STORAGE_LOCAL_ROOT", str(tmp_path / "objects"))
     reset_storage_settings_cache()
     tasks.reset_quality_storage()
     try:
-        storage = tasks.open_storage()
+        storage = open_worker_storage()
         assert storage is not None
     finally:
         tasks.reset_quality_storage()

@@ -27,7 +27,6 @@ from apps.api.admin_ml_datasets.errors import DATASET_BUILD_TIMEOUT
 from apps.api.admin_ml_datasets.settings import get_ml_datasets_settings
 from apps.worker.datasets.tasks import (
     BUILD_SOURCE,
-    open_storage,
     run_fail_dataset_version,
     version_prefix,
 )
@@ -39,6 +38,7 @@ from packages.messaging import periodic, send_task
 from packages.messaging.payloads.datasets import BUILD_VERSION_TASK, BuildDatasetVersionPayload
 from packages.storage.keys import DATASETS_PREFIX
 from packages.storage.port import ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 _log: Final = logging.getLogger(__name__)
 
@@ -213,7 +213,7 @@ async def run_dataset_orphan_purge(
 async def sweep_dataset_version_builds() -> None:
     """Hàm lịch: dựng tài nguyên thật rồi gọi lõi quét lượt dựng treo."""
     clock = SystemClock()
-    processed = await run_dataset_build_sweep(worker_sessionmaker(), open_storage(clock), clock)
+    processed = await run_dataset_build_sweep(worker_sessionmaker(), open_worker_storage(clock), clock)
     _log.info("dataset_build_sweep", extra={"processed": processed})
 
 
@@ -221,5 +221,5 @@ async def sweep_dataset_version_builds() -> None:
 async def purge_dataset_orphans() -> None:
     """Hàm lịch: dựng tài nguyên thật rồi gọi lõi dọn tiền tố mồ côi."""
     clock = SystemClock()
-    deleted = await run_dataset_orphan_purge(worker_sessionmaker(), open_storage(clock), clock)
+    deleted = await run_dataset_orphan_purge(worker_sessionmaker(), open_worker_storage(clock), clock)
     _log.info("dataset_orphan_purge", extra={"deleted": deleted})

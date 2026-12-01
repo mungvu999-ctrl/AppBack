@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from itertools import count, pairwise
 from typing import Literal
 
+from packages.domain.drawing_set.levels import within_tol
 from packages.domain.drawing_set.titles import TitleInfo, fold, parse_title
 
 Family = Literal["text", "level", "order"]
@@ -179,7 +180,7 @@ def _merge(values: Sequence[float], tol: float) -> list[list[float]]:
     """Giá trị đã sắp -> nhóm có phần tử cách phần tử đầu nhóm <= tol."""
     groups: list[list[float]] = []
     for v in sorted(values):
-        if groups and v - groups[-1][0] <= tol:
+        if groups and within_tol(v, groups[-1][0], tol):
             groups[-1].append(v)
         else:
             groups.append([v])
@@ -287,7 +288,7 @@ def _number_clusters(vals: list[float], titled: set[int]) -> list[float]:
     """Cụm cốt tăng dần -> số tầng (lửng = số dưới + 0,5); cụm gần 0 nhất (|v| <= 0,6) là tầng 1."""
     near = [i for i, v in enumerate(vals) if abs(v) <= _NEAR0]
     g = min(near, key=lambda i: abs(vals[i])) if near else 0
-    nums: dict[int, float] = {i: float(g - i) for i in range(g)}
+    nums: dict[int, float] = {i: float(i - g + 1) for i in range(g)}  # dưới tầng 1: 0, -1, … (bị bỏ ở `_rows`)
     kept, mezz = [g], []
     for i in range(g + 1, len(vals)):
         while kept and vals[i] - vals[kept[-1]] < _MEZZ_GAP:

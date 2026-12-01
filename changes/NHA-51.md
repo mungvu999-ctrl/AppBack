@@ -31,7 +31,7 @@ Phạm vi kiểm: fast + CI — CI của PR.
 
 | Bước | Trạng thái |
 |---|---|
-| cổng nhanh | chưa chạy |
+| cổng nhanh (ruff, mypy, lint-imports, pytest 112 tệp bị ảnh hưởng — 3731 đạt, phủ tập chạm 99,70 % dòng · 99,07 % nhánh, openapi) | đạt |
 | CI đầy đủ | xem PR |
 
 ## Nợ và việc chưa làm

@@ -14,6 +14,11 @@ Chủ dự án duyệt làm lại PR #45 (BENCH3D-FURN-ON, mở 03/11/2026, cũ 
 
 Phạm vi kiểm: fast + CI — CI của PR.
 
+| Bước | Trạng thái |
+|---|---|
+| cổng nhanh 01/12 (ruff, mypy, lint-imports, pytest cả bộ, migrate_check, openapi) | đạt |
+| CI đầy đủ | xem PR |
+
 ## Nợ và việc chưa làm
 
 Không có.

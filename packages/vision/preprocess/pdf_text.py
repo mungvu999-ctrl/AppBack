@@ -65,7 +65,7 @@ Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn �
 `ơ` bằng `ô` nên `ớ ỡ` = `ôù ôõ` (`Lôùp` = Lớp), `ý ỹ` = `yù yõ` (`Kyù` = Ký); tiếng Việt Unicode không có vần
 `ôu ôo yu yo` (vần `uyu` đặt dấu ở `y`: `khuỷu`) nên hai cặp này không va chữ thật (NO-770). Bỏ có chủ ý `o` + `à á ã`
 (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i` (`giùm`, `già`, `giây`): VNI ghi `ồ ố ỗ` bằng đúng các cặp đó nên
-chữ VNI chỉ gồm chúng còn lọt khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741 → NO-855)."""
+chữ VNI chỉ gồm chúng còn lọt khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741, NO-855)."""
 _WORD: Final = re.compile(rf"(?:[^\W\d_]|[{re.escape(''.join(TCVN3) + ''.join(TCVN3_UPPER_ONLY))}])+")
 """Một từ để xét âm tiết: chữ cái hay mã bảng TCVN3 liền nhau (`· ¼ ½ ¾ µ ®`, dấu nhân cũng là chữ TCVN3)."""
 _DIAMETER: Final = re.compile(r"[Øø](?=\d)")

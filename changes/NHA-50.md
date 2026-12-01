@@ -31,8 +31,11 @@ Phạm vi kiểm: fast + CI — CI của PR.
 
 | Bước | Trạng thái |
 |---|---|
-| cổng nhanh (`run.sh verify --fast`) | xem báo cáo PR |
+| cổng nhanh (ruff, mypy, lint-imports, pytest cả bộ — 13270 đạt, migrate_check, openapi) trên `255e1c28` | đạt |
 | CI đầy đủ | xem PR |
+
+Lượt cổng nhanh đầu tiên: 13270 đạt, 1 lỗi teardown ở `test_common__C13[drawings_rerun_upload]` (Redis hết giờ kết nối
+khi `flushdb`, không liên quan); lượt chạy lại trên cùng mã đạt hết.
 
 ## Nợ và việc chưa làm
 

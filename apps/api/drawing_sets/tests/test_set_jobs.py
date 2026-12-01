@@ -194,13 +194,13 @@ async def test_analyze_broker_failure_raises_so_the_task_retries(
     """Broker hỏng lúc gửi lượt đọc → `DEPENDENCY_UNAVAILABLE` nổi lên (task thử lại, J02) thay vì bị callback sau
     commit nuốt; lượt thử lại trên bộ vẫn `analyzing` gửi đủ publish trễ + lượt đọc."""
     _, set_id, _ = await _analyzing_set(db_sessionmaker, local_storage)
-    record = jobs.send_task
+    broker_down = True
 
     def broker_down_for_read(name: str, body: BaseModel, *, countdown: float | None = None) -> None:
-        """Publish trễ đi được, lượt đọc gặp broker hỏng."""
-        if name == "ml.infer.drawing_set.read":
+        """Publish trễ đi được, lượt đọc gặp broker hỏng khi `broker_down`; ghi như fixture `sent`."""
+        if broker_down and name == "ml.infer.drawing_set.read":
             raise DEPENDENCY_UNAVAILABLE.error(retry_after=5)
-        record(name, body, countdown=countdown)
+        sent.append((name, body.model_dump(mode="json"), countdown))
 
     monkeypatch.setattr(jobs, "send_task", broker_down_for_read)
     with pytest.raises(AppError) as caught:
@@ -208,7 +208,7 @@ async def test_analyze_broker_failure_raises_so_the_task_retries(
     assert caught.value.code is DEPENDENCY_UNAVAILABLE
     assert (await _state(db_sessionmaker, set_id))[:2] == ("analyzing", jobs.READ_PROGRESS)
 
-    monkeypatch.setattr(jobs, "send_task", record)
+    broker_down = False
     assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
     assert [name for name, _, _ in sent] == ["drawing_set.publish", "drawing_set.publish", "ml.infer.drawing_set.read"]
 

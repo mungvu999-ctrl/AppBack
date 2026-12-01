@@ -44,7 +44,7 @@ from packages.messaging.streams import EventBus, upload_stream
 from packages.messaging.tasks import PermanentError
 from packages.storage.keys import run_artifact
 from packages.storage.port import ObjectStorage
-from packages.storage.settings import reset_storage_settings_cache
+from packages.storage.settings import open_worker_storage, reset_storage_settings_cache
 from packages.testing.fixtures.clock import FakeClock
 
 CPU_QUEUE: Final = "pipeline.cpu"
@@ -326,7 +326,7 @@ def test_tasks_storage__builds_local_backend_from_env(
     reset_storage_settings_cache()
     tasks.reset_quality_storage()
     try:
-        storage = tasks.open_worker_storage()
+        storage = open_worker_storage()
         assert storage is not None
     finally:
         tasks.reset_quality_storage()

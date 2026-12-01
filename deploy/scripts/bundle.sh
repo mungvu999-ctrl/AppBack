@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dựng "bó phát hành" bất biến cho một lần triển khai (K-35): tar.gz giữ nguyên cấu trúc repo
 # của mọi tệp máy đích cần — deploy/compose/{base.yml,prod.yml} (prod.yml `extends: file:
-# base.yml`), deploy/minio/ (base.yml gắn `../minio/*` theo đường TƯƠNG ĐỐI với base.yml),
+# base.yml`), deploy/minio/ và deploy/redis/ (base.yml gắn `../minio/*`, `../redis/*` theo đường TƯƠNG ĐỐI),
 # deploy/scripts/, deploy/backup/. Bỏ tests/ và __pycache__/ (không chạy trên máy đích).
 #
 # Cách gọi: bundle.sh <tệp ra .tar.gz>. deploy.yml giải nén vào /opt/appback/releases/<tag>/
@@ -21,5 +21,5 @@ fi
 mkdir -p "$(dirname -- "$1")"
 out="$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"
 tar -czf "$out" -C "$REPO_ROOT" --exclude='tests' --exclude='__pycache__' --exclude='*.pyc' \
-  deploy/compose/base.yml deploy/compose/prod.yml deploy/minio deploy/scripts deploy/backup
+  deploy/compose/base.yml deploy/compose/prod.yml deploy/minio deploy/redis deploy/scripts deploy/backup
 echo "$out"

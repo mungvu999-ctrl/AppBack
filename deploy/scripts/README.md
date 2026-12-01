@@ -58,7 +58,7 @@ agent nào tự làm việc này).
    `METRICS_PORT`, `METRICS_MAX_SERIES`. **KHÔNG** chép `SECRET_KEY`,
    `DATABASE_URL`, `SMTP_*`/`MAIL_*`, `REDIS_CACHE_URL`, `PUBLIC_BASE_URL` hay
    khoá MinIO gốc vào đây — `ml` nạp trọng số ngoài, không được cầm khoá ký JWT
-   hay DSN (BE-00 §2.1/§9). `APP_ENV`, `REDIS_BROKER_URL`, `S3_ML_*`, `ML_DEVICE`
+   hay DSN (BE-00 §2.1/§9). `APP_ENV`, `REDIS_ML_BROKER_URL`, `S3_ML_*`, `ML_DEVICE`
    vẫn đặt trong `appback.env`: `environment:` của `base.yml` chuyển đúng các biến
    đó vào `ml` và đè `ml.env`.
 

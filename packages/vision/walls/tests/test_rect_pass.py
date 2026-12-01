@@ -4,12 +4,27 @@ Mặt nạ vẽ tay nên đáp án biết trước: tim, bề dày và phần c�
 """
 
 import math
+from collections import defaultdict
+from dataclasses import replace
 
 import cv2
 import numpy as np
+import pytest
 from numpy.typing import NDArray
 
-from packages.vision.walls.rect_pass import MIN_RUN_PX, _dominant_tilt, rect_walls
+from packages.vision.walls import rect_pass
+from packages.vision.walls.rect_pass import (
+    _BIN_PX,
+    MIN_RUN_PX,
+    _dominant_tilt,
+    _fuse,
+    _mergeable,
+    _run_lengths,
+    _Strip,
+    _strips,
+    join_residual,
+    rect_walls,
+)
 from packages.vision.walls.types import WallSegment
 from packages.vision.walls.vectorize import vectorize_with_stats
 
@@ -235,3 +250,110 @@ def test_rect_walls__corner_ends_stop_at_the_other_wall_centreline() -> None:
     assert len(walls) == 4
     ends = {tuple(round(v, 1) for v in p) for w in walls for p in (w.start, w.end)}
     assert ends == {(86.0, 66.0), (314.0, 66.0), (86.0, 234.0), (314.0, 234.0)}
+
+
+def _fuse_by_value_cell(strips: list[_Strip]) -> list[_Strip]:
+    """Bản `_fuse` trước NO-822 (chỉ tra ô tim, so từng cặp trong ô): chuẩn để so kết quả bản có chỉ mục dọc trục."""
+    changed = True
+    while changed:
+        changed = False
+        out: list[_Strip] = []
+        index: defaultdict[tuple[str, int], list[_Strip]] = defaultdict(list)
+        for s in sorted(strips, key=lambda s: (s.axis, s.value, s.lo)):
+            cell = math.floor(s.value / _BIN_PX)
+            near = (o for k in (cell - 1, cell, cell + 1) for o in index[(s.axis, k)])
+            kept = next((o for o in near if _mergeable(o, s)), None)
+            if kept is None:
+                out.append(s)
+                index[(s.axis, cell)].append(s)
+                continue
+            w0, w1 = kept.length(), s.length()
+            kept.value = (kept.value * w0 + s.value * w1) / (w0 + w1)
+            kept.thick = (kept.thick * w0 + s.thick * w1) / (w0 + w1)
+            kept.lo, kept.hi = min(kept.lo, s.lo), max(kept.hi, s.hi)
+            changed = True
+        strips = out
+    return strips
+
+
+def test_fuse__same_strips_as_the_value_cell_scan_on_random_masks() -> None:
+    """NO-822: chỉ mục (ô tim, ô dọc trục) cho đúng từng dải như bản chỉ tra ô tim, trên 40 mặt nạ ngẫu nhiên."""
+    rng = np.random.default_rng(822)
+    for _ in range(40):
+        mask = _blank()
+        for _ in range(int(rng.integers(5, 40))):
+            x, y = int(rng.integers(0, 380)), int(rng.integers(0, 280))
+            w, h = (int(rng.integers(12, 200)), int(rng.integers(1, 20)))
+            if rng.random() < 0.5:
+                w, h = h, w
+            _box(mask, x, y, x + w, y + h)
+        strips = _strips(mask)
+        assert _fuse([replace(s) for s in strips]) == _fuse_by_value_cell([replace(s) for s in strips])
+
+
+def test_fuse__dense_row_of_bars_compares_only_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NO-822: 150 thanh cùng hàng, khe 8 px > 2 bề dày: mỗi thanh chỉ so với vài thanh kề, không so từng cặp."""
+    calls = 0
+    real = rect_pass._mergeable
+
+    def counting(kept: _Strip, new: _Strip) -> bool:
+        """`_mergeable` có đếm lượt gọi."""
+        nonlocal calls
+        calls += 1
+        return real(kept, new)
+
+    monkeypatch.setattr(rect_pass, "_mergeable", counting)
+    bars = [_Strip("h", 10.0, 23.0 * i, 23.0 * i + 15, 3.0) for i in range(150)]
+    assert len(_fuse(bars)) == 150
+    assert calls <= 3 * 150
+
+
+def test_dominant_tilt__empty_hough_result_means_no_tilt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """NO-821: OpenCV 5.1 trả mảng rỗng thay vì `None` khi không thấy đoạn — vẫn là "không nét", góc 0."""
+    monkeypatch.setattr(cv2, "HoughLinesP", lambda *_a, **_k: np.empty((0, 1, 4), np.int32))
+    mask = _blank()
+    _box(mask, 50, 100, 350, 100 + THICK)
+    assert _dominant_tilt(mask) == 0.0
+
+
+def test_run_lengths__each_pixel_gets_the_length_of_its_row_run() -> None:
+    """Run theo hàng, ngoài mặt nạ 0; run chạm mép phải không dính sang hàng sau."""
+    grid = np.array([[1, 1, 0, 1], [1, 1, 1, 1], [0, 0, 0, 0]], bool)
+    assert _run_lengths(grid).tolist() == [[2, 2, 0, 1], [4, 4, 4, 4], [0, 0, 0, 0]]
+
+
+def test_rect_walls__thick_oblique_band_gives_no_thin_stacked_strips() -> None:
+    """NO-820: dải dày 30 px lệch 10° khỏi khung trục (mảng trong ảnh phối cảnh) không bị run-length cắt thành chồng
+    dải 1-4 px song song (bản trước: 10 dải, đẩy `axis_share` của ảnh 3D qua ngưỡng); chỉ còn hai tường của khung."""
+    canvas = np.zeros(SHAPE, np.uint8)
+    canvas[40:52, 20:380] = 1
+    canvas[40:280, 20:32] = 1
+    tip = (80 + round(280 * math.cos(math.radians(10))), 150 + round(280 * math.sin(math.radians(10))))
+    cv2.line(canvas, (80, 150), tip, 1, 30)
+    walls, residual = rect_walls(canvas.astype(bool))
+    assert len(walls) == 2
+    assert all(w.thickness_px == THICK for w in walls)
+    assert residual[150:200, 150:300].any()
+
+
+def test_rect_walls__ink_thinner_than_the_mask_leaves_no_residual() -> None:
+    """Tường chỉnh theo mực mỏng hơn dải mặt nạ phình: phần phình vẫn là phần đã đọc, không thành tường ma (NO-820)."""
+    mask = _blank()
+    _box(mask, 50, 100, 350, 100 + THICK + 6)
+    gray = np.full(SHAPE, 255, np.uint8)
+    gray[100 : 100 + THICK, 50:350] = 0
+    _, residual = rect_walls(mask, gray)
+    assert not residual.any()
+
+
+def test_join_residual__skeleton_end_reaches_the_rect_centreline() -> None:
+    """Đầu tường xương dừng trước tường chữ nhật (phần còn lại bị cắt): kéo tới tim; song song, cong, xa thì giữ."""
+    boxed = [WallSegment((50.0, 106.0), (350.0, 106.0), 12.0, 0.9)]
+    short = WallSegment((200.0, 114.0), (200.0, 250.0), 10.0, 0.8)
+    parallel = WallSegment((60.0, 120.0), (300.0, 120.0), 10.0, 0.8)
+    far = WallSegment((100.0, 160.0), (100.0, 250.0), 10.0, 0.8)
+    curved = WallSegment((250.0, 114.0), (250.0, 250.0), 10.0, 0.8, sagitta_px=5.0)
+    joined = join_residual([short, parallel, far, curved], boxed)
+    assert joined[0].start == (200.0, 106.0)
+    assert joined[1:] == [parallel, far, curved]
+    assert join_residual([short], []) == [short]

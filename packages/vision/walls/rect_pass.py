@@ -13,7 +13,7 @@ Gói không nhập `ml_contracts`/`apps.*`, không đọc biến môi trường;
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 import cv2
@@ -34,12 +34,13 @@ _ASPECT_MIN: Final = 2.0
 _FILL_MIN: Final = 0.85
 """Chữ nhật phải được mặt nạ tô ≥ ngần này diện tích: dải cong/chéo gộp bbox tô thưa hơn, để cho xương."""
 _SLICE_RATIO: Final = 0.7
-"""Chữ nhật mỏng hơn ngần này lần bề dày thật tại chỗ là lát cắt ngang của hình cong/chéo, bỏ.
+"""Dải mỏng hơn ngần này lần bề dày mặt nạ tại chỗ là lát của một khối lớn hơn (cung, chéo, mảng), bỏ cho xương.
 
-Bề dày thật = 2 x phân vị 80 của distance transform dọc tim chữ nhật: phân vị thay vì max để nút giao với tường
-dày hơn (distance lớn ở một đoạn ngắn) không làm vách mảnh bị coi là lát cắt."""
-_SLICE_MAX_LEN: Final = 4 * MIN_RUN_PX
-"""Chữ nhật dài từ ngần này trở lên không bị coi là lát cắt (cung bán kính tới ~10 bề dày cho dây ≤ 4,5 bề dày)."""
+Bề dày tại chỗ = phân vị `_SLICE_PERCENTILE` độ dài run mặt nạ **vuông góc** đi qua tim dải: dải chỉ là lát khi
+mỏng trên quá 60 % chiều dài, nên nút giao, khối dính hay tường dày nối thẳng hàng trên ≤ 60 % dải không làm vách bị
+coi là lát; nét 1 px có run 1 nên không cần miễn trừ dải dài như bản distance transform trước (NO-820)."""
+_SLICE_PERCENTILE: Final = 40
+"""Phân vị run vuông góc dùng làm bề dày tại chỗ (xem `_SLICE_RATIO`)."""
 _COVER_DROP: Final = 0.9
 """Chữ nhật đã bị chữ nhật lớn hơn phủ ≥ ngần này diện tích thì bỏ (cùng tường, hai lượt quét)."""
 _FUSE_OFFSET_RATIO: Final = 0.2
@@ -56,6 +57,10 @@ _RESIDUAL_PAD_PX: Final = 2
 """Phần mặt nạ cách mép chữ nhật ≤ ngần này không tính là còn lại (răng cưa mép)."""
 _RESIDUAL_MIN_SIDE: Final = 2 * MIN_RUN_PX
 """Thành phần còn lại phải có cạnh bao ≥ ngần này mới đưa cho xương; nhỏ hơn là vụn."""
+_JOIN_SLACK_PX: Final = 2.0
+"""Dư thêm (px) cho tầm kéo đầu tường xương tới tim tường chữ nhật (xương co đầu khi tỉa nhánh)."""
+_JOIN_MIN_DEG: Final = 30.0
+"""Tia đầu tường xương phải lệch ≥ ngần này so với tường chữ nhật mới kéo (gần song song là cùng đường, không nút)."""
 _CONFIDENCE: Final = 0.9
 """Độ tin của đoạn chữ nhật: cạnh ngắn đo trực tiếp, không qua xương (xương cho 0,5-1,0)."""
 
@@ -111,19 +116,28 @@ def _rects(mask: NDArray[np.bool_], axis: Axis) -> list[tuple[int, int, int, int
     return [(r0, lo, r1 - r0, hi - lo) for lo, hi, r0, r1 in done]
 
 
-def _is_slice(strip: _Strip, dist: NDArray[np.float32]) -> bool:
-    """Dải mỏng hơn `_SLICE_RATIO` lần bề dày mặt nạ thật dọc tim nó (2 x phân vị 80 của distance transform).
+def _run_lengths(grid: NDArray[np.bool_]) -> NDArray[np.int32]:
+    """Mỗi điểm mặt nạ → độ dài run theo hàng chứa nó (ngoài mặt nạ: 0); một lượt cumsum, không lặp Python."""
+    flat = np.pad(grid, ((0, 0), (0, 1))).ravel()
+    edges = np.diff(np.concatenate(([0], flat.astype(np.int8), [0])))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    marks = np.zeros(flat.size + 1, np.int64)
+    marks[starts], marks[ends] = ends - starts, starts - ends  # đầu run là ô 1, cuối run là ô 0: không trùng chỉ số
+    return np.cumsum(marks[:-1]).astype(np.int32).reshape(grid.shape[0], -1)[:, :-1]
 
-    Chỉ xét dải ngắn hơn `_SLICE_MAX_LEN`: lát cắt của cung/chéo đều ngắn, còn nét mảnh 1-2 px chạy dài là vách
-    thật (bản CAD) — distance transform của nét 1 px là 1 nên không thể so bề dày. Đo sau `_trim_ends`: phần dải nằm
-    trong tường vuông góc (nút T, góc) đã bị cắt, không làm bề dày đo được phình lên.
+
+def _is_slice(strip: _Strip, across: dict[Axis, NDArray[np.int32]]) -> bool:
+    """Dải mỏng hơn `_SLICE_RATIO` lần phân vị `_SLICE_PERCENTILE` run mặt nạ vuông góc qua tim nó: lát của khối lớn.
+
+    Bắt cả lát giữa cung/chéo lẫn dải mép (răng cưa) và chồng dải song song mà run-length cắt ra từ một mảng dày khi
+    đọc ở hệ xoay — distance transform dọc tim (bản trước) thấy mép là mỏng nên để lọt chúng (NO-820, NO-821). Đo sau
+    `_trim_ends`: phần dải nằm trong tường vuông góc (nút T, góc) đã bị cắt.
     """
-    if strip.length() >= _SLICE_MAX_LEN:
-        return False
+    run = across[strip.axis]
     lo, hi = math.floor(strip.lo), max(math.floor(strip.lo) + 1, math.ceil(strip.hi))
-    centre = min(dist.shape[0 if strip.axis == "h" else 1] - 1, math.floor(strip.value))
-    line = dist[centre, lo:hi] if strip.axis == "h" else dist[lo:hi, centre]
-    return strip.thick < _SLICE_RATIO * 2.0 * float(np.percentile(line, 80))
+    centre = min(run.shape[0 if strip.axis == "h" else 1] - 1, math.floor(strip.value))
+    line = run[centre, lo:hi] if strip.axis == "h" else run[lo:hi, centre]
+    return strip.thick < _SLICE_RATIO * float(np.percentile(line, _SLICE_PERCENTILE))
 
 
 def _trim_ends(strips: list[_Strip]) -> None:
@@ -155,7 +169,6 @@ def _trim_ends(strips: list[_Strip]) -> None:
 def _strips(mask: NDArray[np.bool_]) -> list[_Strip]:
     """Chữ nhật hai lượt quét → đoạn thẳng trục: bỏ ô vuông, hình tô thưa, hình đã bị hình lớn hơn phủ; cắt đầu dải
     về tim dải vuông góc rồi mới bỏ lát cắt mỏng."""
-    dist = np.asarray(cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5), np.float32)
     rects = [
         r
         for r in _rects(mask, "h") + _rects(mask, "v")
@@ -174,7 +187,8 @@ def _strips(mask: NDArray[np.bool_]) -> list[_Strip]:
         else:
             out.append(_Strip("v", x + w / 2.0, float(y), float(y + h), float(w)))
     _trim_ends(out)
-    return [s for s in out if not _is_slice(s, dist)]
+    across: dict[Axis, NDArray[np.int32]] = {"h": _run_lengths(mask.T).T, "v": _run_lengths(mask)}
+    return [s for s in out if not _is_slice(s, across)]
 
 
 def _mergeable(kept: _Strip, new: _Strip) -> bool:
@@ -197,30 +211,65 @@ def _bins(low: float, high: float) -> range:
 
 
 def _fuse(strips: list[_Strip]) -> list[_Strip]:
-    """Gộp lặp các đoạn thẳng hàng (tim, bề dày trung bình trọng số độ dài) tới khi không còn cặp nào.
-
-    Ứng viên gộp tra theo ô lưới của tim (`_BIN_PX` ≥ dung sai tim) nên mỗi dải chỉ so với vài dải lân cận.
-    """
+    """Gộp lặp các đoạn thẳng hàng (tim, bề dày trung bình trọng số độ dài) tới khi không còn cặp nào."""
     changed = True
     while changed:
-        changed = False
-        out: list[_Strip] = []
-        index: defaultdict[tuple[str, int], list[_Strip]] = defaultdict(list)
-        for s in sorted(strips, key=lambda s: (s.axis, s.value, s.lo)):
-            cell = math.floor(s.value / _BIN_PX)
-            near = (o for k in (cell - 1, cell, cell + 1) for o in index[(s.axis, k)])
-            kept = next((o for o in near if _mergeable(o, s)), None)
-            if kept is None:
-                out.append(s)
-                index[(s.axis, cell)].append(s)
-                continue
-            w0, w1 = kept.length(), s.length()
-            kept.value = (kept.value * w0 + s.value * w1) / (w0 + w1)
-            kept.thick = (kept.thick * w0 + s.thick * w1) / (w0 + w1)
-            kept.lo, kept.hi = min(kept.lo, s.lo), max(kept.hi, s.hi)
-            changed = True
-        strips = out
+        strips, changed = _fuse_once(strips)
     return strips
+
+
+_FuseIndex = defaultdict[tuple[Axis, int, int], list[int]]
+"""(trục, ô tim, ô dọc trục) → chỉ số các dải đã giữ ghi ở ô đó."""
+
+
+def _fuse_once(strips: list[_Strip]) -> tuple[list[_Strip], bool]:
+    """Một lượt gộp theo thứ tự (trục, tim, đầu): mỗi dải nhập vào dải đã giữ đầu tiên gộp được với nó.
+
+    Ứng viên tra theo ô tim kề (`_BIN_PX` ≥ dung sai tim) **và** ô dọc trục: dải giữ ghi vào mọi ô của thân nó nới
+    `_FUSE_GAP_RATIO` bề dày, dải mới tra ô của thân nó nới theo bề dày của nó, nên cặp gộp được (khe ≤ hệ số x bề dày
+    lớn hơn) luôn chung một ô. Chỉ tra ô tim thì hàng trăm thanh cùng hàng so từng cặp (lưới thanh 141x150: 137 s,
+    NO-822). Ô tim giữ theo tim lúc ghi, ứng viên xét theo ô tim rồi thứ tự ghi — như bản chỉ tra ô tim, cùng kết quả.
+    """
+    out: list[_Strip] = []
+    index: _FuseIndex = defaultdict(list)
+    homes: list[tuple[int, set[int]]] = []
+    changed = False
+    for s in sorted(strips, key=lambda s: (s.axis, s.value, s.lo)):
+        kept = _first_mergeable(s, out, index)
+        if kept is None:
+            kept = len(out)
+            out.append(s)
+            homes.append((math.floor(s.value / _BIN_PX), set()))
+        else:
+            k = out[kept]
+            w0, w1 = k.length(), s.length()
+            k.value = (k.value * w0 + s.value * w1) / (w0 + w1)
+            k.thick = (k.thick * w0 + s.thick * w1) / (w0 + w1)
+            k.lo, k.hi = min(k.lo, s.lo), max(k.hi, s.hi)
+            changed = True
+        cell, seen = homes[kept]
+        for a in _reach(out[kept]):
+            if a not in seen:
+                seen.add(a)
+                index[(s.axis, cell, a)].append(kept)
+    return out, changed
+
+
+def _reach(s: _Strip) -> range:
+    """Ô dọc trục của thân dải nới `_FUSE_GAP_RATIO` bề dày (+1 px phòng làm tròn số thực)."""
+    pad = _FUSE_GAP_RATIO * s.thick + 1.0
+    return _bins(s.lo - pad, s.hi + pad)
+
+
+def _first_mergeable(s: _Strip, out: list[_Strip], index: _FuseIndex) -> int | None:
+    """Chỉ số dải đã giữ đầu tiên (ô tim kề tăng dần, rồi thứ tự ghi) gộp được với `s`; không có → None."""
+    cell = math.floor(s.value / _BIN_PX)
+    along = _reach(s)
+    for k in (cell - 1, cell, cell + 1):
+        for i in sorted({i for a in along for i in index.get((s.axis, k, a), ())}):
+            if _mergeable(out[i], s):
+                return i
+    return None
 
 
 def _bbox(s: _Strip) -> tuple[float, float, float, float]:
@@ -260,10 +309,14 @@ def _absorb_slivers(strips: list[_Strip]) -> list[_Strip]:
 
 
 def _dominant_tilt(mask: NDArray[np.bool_]) -> float:
-    """Góc trội (độ, -45..45) của nét mặt nạ theo HoughLinesP, trọng số độ dài; không đủ nét → 0."""
+    """Góc trội (độ, -45..45) của nét mặt nạ theo HoughLinesP, trọng số độ dài; không đủ nét → 0.
+
+    OpenCV 5.0 trả `None` khi không thấy đoạn nào, 5.1 trả mảng rỗng: cả hai là "không nét". Bỏ sót mảng rỗng thì
+    histogram toàn 0 cho `argmax` = ô đầu → -44,5° và cung tròn bị xoay đọc thành dải giả (NO-821).
+    """
     edges = cv2.Canny(mask.astype(np.uint8) * 255, 50, 150)
     lines = cv2.HoughLinesP(edges, 1, np.pi / 360, 60, minLineLength=40, maxLineGap=4)
-    if lines is None:
+    if lines is None or len(lines) == 0:
         return 0.0
     angles, weights = [], []
     for x1, y1, x2, y2 in lines.reshape(-1, 4).tolist():
@@ -322,12 +375,19 @@ def _iou(a: NDArray[np.bool_], b: NDArray[np.bool_]) -> float:
     return float((a & b).sum() / max(1, int((a | b).sum())))
 
 
-def _pass(mask: NDArray[np.bool_], gray: NDArray[np.uint8] | None, frame: Frame) -> list[_Strip]:
-    """Một lượt trên mặt nạ đã thẳng trục: chữ nhật → gộp → (tuỳ) chỉnh theo mực."""
-    strips = _fuse(_absorb_slivers(_fuse(_strips(mask))))
+def _pass(mask: NDArray[np.bool_], gray: NDArray[np.uint8] | None, frame: Frame) -> tuple[list[_Strip], list[_Strip]]:
+    """Một lượt trên mặt nạ đã thẳng trục: (tường: chữ nhật → gộp → (tuỳ) chỉnh theo mực, phần mặt nạ đã đọc).
+
+    Phần đã đọc là dải theo mặt nạ **trước** khi nuốt dải mép và chỉnh mực: tim/bề dày mực hẹp hơn dải mặt nạ phình,
+    và dải mép bị nuốt vẫn thuộc tường đó — trừ theo tường đã chỉnh thì phần phình/mép thành "phần còn lại" và xương
+    đọc ra tường ma song song sát mặt tường (NO-820).
+    """
+    fused = _fuse(_strips(mask))
+    claimed = [replace(s) for s in fused]
+    strips = _fuse(_absorb_slivers(fused))
     if gray is not None and strips:
         _refine(strips, gray, frame)
-    return strips
+    return strips, claimed
 
 
 def rect_walls(
@@ -335,14 +395,15 @@ def rect_walls(
 ) -> tuple[list[WallSegment], NDArray[np.bool_]]:
     """Tường thẳng trục từ dải mặt nạ và phần mặt nạ còn lại cho vector hoá xương.
 
-    Thử ở trục ảnh; nếu góc trội ≥ `_TILT_MIN_DEG` thì thử thêm ở hệ đã xoay và giữ kết quả phủ
-    mặt nạ tốt hơn (IoU thân tường với mặt nạ). `gray` (ảnh xám `uint8` cùng khổ) → tim/bề dày
-    theo nét mực như bước 8c. Phần còn lại = mặt nạ trừ thân tường nới `_RESIDUAL_PAD_PX`, chỉ giữ
-    thành phần có cạnh bao ≥ `_RESIDUAL_MIN_SIDE`.
+    Thử ở trục ảnh; nếu góc trội ≥ `_TILT_MIN_DEG` thì thử thêm ở hệ đã xoay và giữ kết quả mà phần
+    đã đọc phủ mặt nạ tốt hơn (IoU). `gray` (ảnh xám `uint8` cùng khổ) → tim/bề dày theo nét mực như
+    bước 8c. Phần còn lại = mặt nạ trừ phần đã đọc nới `_RESIDUAL_PAD_PX`, chỉ giữ thành phần có cạnh
+    bao ≥ `_RESIDUAL_MIN_SIDE`.
     """
     height, width = mask.shape
     centre = ((width - 1) / 2.0, (height - 1) / 2.0)
-    walls = _to_walls(_pass(mask, gray, Frame(0.0, centre)), None)
+    strips, claimed = _pass(mask, gray, Frame(0.0, centre))
+    walls, read = _to_walls(strips, None), _raster(_to_walls(claimed, None), mask.shape)
     tilt = _dominant_tilt(mask)
     if abs(tilt) >= _TILT_MIN_DEG:
         size = math.ceil(math.hypot(height, width))
@@ -359,17 +420,71 @@ def rect_walls(
             rotated_gray = np.asarray(cv2.warpAffine(big_gray, turn, (size, size), borderValue=255), np.uint8)
         back = np.asarray(cv2.getRotationMatrix2D(pivot, -tilt, 1.0), np.float64)
         back[:, 2] -= (pad_x, pad_y)
-        candidate = _to_walls(_pass(rotated, rotated_gray, Frame(0.0, pivot)), back)
-        if _iou(_raster(candidate, mask.shape), mask) > _iou(_raster(walls, mask.shape), mask):
-            walls = candidate
-    body = _raster(walls, mask.shape).astype(np.uint8)
+        strips, claimed = _pass(rotated, rotated_gray, Frame(0.0, pivot))
+        turned = _raster(_to_walls(claimed, back), mask.shape)
+        if _iou(turned, mask) > _iou(read, mask):
+            walls, read = _to_walls(strips, back), turned
+    return walls, _residual(mask, read)
+
+
+def join_residual(rest: Sequence[WallSegment], boxed: Sequence[WallSegment]) -> list[WallSegment]:
+    """Kéo đầu tường thẳng của phần còn lại (xương) theo hướng của nó tới tim tường chữ nhật đầu tiên trong tầm.
+
+    Phần còn lại bị cắt cách thân tường chữ nhật `_RESIDUAL_PAD_PX` nên tường xương dừng trước tim tường kia nửa bề
+    dày + đệm: nút giao hở, phòng không khép (NO-820). Tầm = nửa bề dày tường chữ nhật + đệm + bề dày tường xương +
+    `_JOIN_SLACK_PX`; tia phải cắt tim đoạn chữ nhật trong đoạn, lệch hướng ≥ `_JOIN_MIN_DEG`. Tường cong giữ nguyên.
+    """
+    if not boxed:
+        return list(rest)
+    grid: defaultdict[tuple[int, int], list[WallSegment]] = defaultdict(list)
+    for r in boxed:
+        pad = r.thickness_px / 2 + _RESIDUAL_PAD_PX + _JOIN_SLACK_PX
+        for bx in _bins(min(r.start[0], r.end[0]) - pad, max(r.start[0], r.end[0]) + pad):
+            for by in _bins(min(r.start[1], r.end[1]) - pad, max(r.start[1], r.end[1]) + pad):
+                grid[(bx, by)].append(r)
+    out: list[WallSegment] = []
+    for w in rest:
+        a, b = np.array(w.start), np.array(w.end)
+        length = float(np.hypot(*(b - a)))
+        if w.sagitta_px or length == 0.0:
+            out.append(w)
+            continue
+        u = (b - a) / length
+        start, end = _reach_onto(a, -u, w.thickness_px, grid), _reach_onto(b, u, w.thickness_px, grid)
+        out.append(replace(w, start=min(start, end), end=max(start, end)))
+    return out
+
+
+def _reach_onto(
+    p: NDArray[np.float64], u: NDArray[np.float64], thick: float, grid: defaultdict[tuple[int, int], list[WallSegment]]
+) -> PointPx:
+    """Điểm đầu mút `p` kéo theo hướng `u` tới tim tường chữ nhật gần nhất mà tia cắt trong tầm (không có: giữ `p`)."""
+    best = None
+    near = (
+        grid.get((bx, by), ()) for bx in _bins(p[0] - thick, p[0] + thick) for by in _bins(p[1] - thick, p[1] + thick)
+    )
+    for r in {id(r): r for cell in near for r in cell}.values():
+        c, e = np.array(r.start), np.subtract(r.end, r.start)
+        denom = float(u[0] * e[1] - u[1] * e[0])
+        if abs(denom) < math.sin(math.radians(_JOIN_MIN_DEG)) * float(np.hypot(*e)):
+            continue
+        q = c - p
+        t, s = float(q[0] * e[1] - q[1] * e[0]) / denom, float(q[0] * u[1] - q[1] * u[0]) / denom
+        if 0.0 <= s <= 1.0 and 0.0 < t <= r.thickness_px / 2 + _RESIDUAL_PAD_PX + thick + _JOIN_SLACK_PX:
+            best = t if best is None else min(best, t)
+    if best is None:
+        return (float(p[0]), float(p[1]))
+    return (round(float(p[0] + best * u[0]), 2), round(float(p[1] + best * u[1]), 2))
+
+
+def _residual(mask: NDArray[np.bool_], read: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Mặt nạ trừ phần đã đọc nới `_RESIDUAL_PAD_PX`; chỉ giữ thành phần có cạnh bao ≥ `_RESIDUAL_MIN_SIDE`."""
     kernel = np.ones((2 * _RESIDUAL_PAD_PX + 1, 2 * _RESIDUAL_PAD_PX + 1), np.uint8)
-    rest = (mask & ~cv2.dilate(body, kernel).astype(bool)).astype(np.uint8)
+    rest = (mask & ~cv2.dilate(read.astype(np.uint8), kernel).astype(bool)).astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(rest, connectivity=8)
     keep = [
         i
         for i in range(1, count)
         if max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]) >= _RESIDUAL_MIN_SIDE
     ]
-    residual = np.isin(labels, keep) if keep else np.zeros(mask.shape, bool)
-    return walls, residual
+    return np.isin(labels, keep) if keep else np.zeros(mask.shape, bool)

@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 from skimage.morphology import skeletonize
 
 from packages.vision.walls.ink_refine import AxisWall, Frame, refine_line
-from packages.vision.walls.rect_pass import rect_walls
+from packages.vision.walls.rect_pass import join_residual, rect_walls
 from packages.vision.walls.types import PointPx, VectorizeResult, WallSegment
 
 _OFFSETS: Final = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
@@ -1567,7 +1567,7 @@ def vectorize_with_stats(
             if residual.any()
             else VectorizeResult((), {"spur": 0, "short": 0})
         )
-        walls = tuple(sorted((*boxed, *rest.walls), key=lambda w: (w.start, w.end)))
+        walls = tuple(sorted((*boxed, *join_residual(rest.walls, boxed)), key=lambda w: (w.start, w.end)))
         return VectorizeResult(walls=walls, dropped={**rest.dropped, "rect": len(boxed)})
     dist: NDArray[np.float32] = np.asarray(cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5), np.float32)
     skel = _skeletonize(mask)

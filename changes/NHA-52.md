@@ -78,7 +78,7 @@ Phạm vi kiểm: fast + CI — CI của PR.
 
 | Bước | Trạng thái |
 |---|---|
-| cổng nhanh (`run.sh verify --fast`) | xem PR |
+| cổng nhanh (ruff, mypy, lint-imports, pytest 51 tệp bị ảnh hưởng — 1447 đạt, phủ tệp bị chạm 100 % dòng/nhánh) | đạt |
 | CI đầy đủ | xem PR |
 
 ## Nợ và việc chưa làm

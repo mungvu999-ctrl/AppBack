@@ -125,6 +125,20 @@ async def test_drawing_sets_read_building__C01(
     assert seeded.drawing_set.revision == 0
 
 
+async def test_stored_set_units_decide_the_unit_system(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NO-702: bộ đã lưu bằng chứng hệ đơn vị lúc phân tích (`units_*`) → đề xuất dùng đúng quyết định đó (cùng màn
+    loại hình), không đếm lại trên mặt bằng + mặt cắt: chữ mặt bằng chỉ có cốt mét mà bộ là imperial thì ra imperial,
+    kèm T-06 theo số đã lưu."""
+    stage, seeded = await _house(db_session, local_storage)
+    seeded.drawing_set.units_metric, seeded.drawing_set.units_imperial = 2, 5
+    await db_session.commit()
+    proposal = (await _get(api_client, stage, seeded))["proposal"]
+    assert proposal["unitSystem"] == {"value": "imperial", "confidence": 0.5, "source": "plan", "viewIds": []}
+    assert [hit["values"] for hit in proposal["violations"] if hit["code"] == "T-06"] == [[2, 5]]
+
+
 async def test_drawing_sets_read_building__C17(
     api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
 ) -> None:

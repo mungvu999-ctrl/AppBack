@@ -235,11 +235,16 @@ def _thousands(text: str) -> bool:
     return _THOUSANDS.fullmatch("".join(text.split())) is not None
 
 
-def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit | None]:
-    """Hệ đơn vị của cả bộ từ chữ: đếm chữ feet-inch và cốt mét. Lẫn hai hệ hoặc không có gì thì kèm vi phạm T-06.
+type UnitCounts = tuple[int, int]
+"""`(số cốt mét, số chữ feet-inch)` đếm trên chữ của một bộ: bằng chứng của hai hệ đơn vị (`count_units`)."""
+
+
+def count_units(pages: Sequence[Sequence[OcrText]]) -> UnitCounts:
+    """Đếm bằng chứng hệ đơn vị trên chữ của mọi hình: chữ feet-inch và cốt mét.
 
     Feet trần (`1'`) không tính là feet-inch; cốt không dấu dạng `d,ddd` (`1,500`, `1, 500`) không tính là cốt mét
-    vì có thể là số hàng nghìn của bản vẽ Mỹ (NHA-16, NHA-17). Hoà số lượng thì giữ mét.
+    vì có thể là số hàng nghìn của bản vẽ Mỹ (NHA-16, NHA-17). Đếm **một lần cho cả bộ** lúc phân tích
+    (`set_analysis.solve_set`, lưu ở `drawing_sets.units_*`) để màn loại hình và khối ngôi nhà dùng chung (NO-702).
     """
     metric = imperial = 0
     for texts in pages:
@@ -247,6 +252,13 @@ def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit 
         imperial += sum(_BARE_FEET.fullmatch(item.text.strip()) is None for item in feet)
         marks = levels_from_texts([item for item in texts if item not in feet])
         metric += sum(not _thousands(mark.text) for mark in marks)
+    return metric, imperial
+
+
+def unit_system(counts: UnitCounts) -> tuple[Measured, RuleHit | None]:
+    """Hệ đơn vị từ số bằng chứng `(mét, feet-inch)`: lẫn hai hệ hoặc không có gì thì kèm vi phạm T-06; hoà thì giữ
+    mét."""
+    metric, imperial = counts
     hit = t06_units(metric, imperial)
     confidence = _UNIT_SURE if hit is None else _UNIT_MIXED if metric or imperial else _UNIT_UNKNOWN
     value = "imperial" if imperial > metric else "metric"
@@ -255,13 +267,13 @@ def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit 
 
 def level_texts[T: OcrText](pages: Sequence[Sequence[T]], unit: Measured | None = None) -> list[Sequence[T]]:
     """Chữ của từng hình để đọc cốt: bộ imperial bỏ chữ `d,ddd` không dấu, vì ở đó đó là số hàng nghìn chứ không phải
-    cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt. `unit`: hệ đã quyết trên chính `pages` (người gọi đã
-    có thì truyền vào để khỏi đếm lại); vắng thì tính bằng `_unit_system`.
+    cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt. `unit`: hệ đã quyết của bộ (người gọi đã có thì
+    truyền vào để khỏi đếm lại, NO-702); vắng thì đếm trên chính `pages`.
 
     Lọc ở nơi đã thấy cả bộ (`propose_building`, `set_analysis.solve_set`), không ở `levels.py`: đọc một hình riêng lẻ
     không biết hệ đơn vị, và bản vẽ Việt Nam viết cốt dấu phẩy thập phân.
     """
-    if (unit or _unit_system(pages)[0]).value != "imperial":
+    if (unit or unit_system(count_units(pages))[0]).value != "imperial":
         return list(pages)
     return [tuple(item for item in texts if not _thousands(item.text)) for texts in pages]
 
@@ -479,6 +491,7 @@ def propose_building(
     roof_edits: Mapping[str, Mapping[str, float | str]] | None = None,
     skip_roofs: Collection[str] = (),
     existing: Mapping[str, int] | None = None,
+    units: UnitCounts | None = None,
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
@@ -494,6 +507,8 @@ def propose_building(
     phải thấy ngay ở T-01. Số đã nhập thì trường đó hết mâu thuẫn và hết câu hỏi "giá trị giả định".
     `existing` = hình → cốt đang lưu của tầng có sẵn mà hình được gán (NHA-32): cốt đang hiệu lực lệch quá dung sai
     thì T-05 kèm dấu `existingFloor`; máy không đổi cốt tầng đó.
+    `units` = bằng chứng hệ đơn vị đã đếm một lần cho cả bộ lúc phân tích (NO-702): hệ đơn vị, T-06 và việc lọc
+    `1,500` theo đúng quyết định của màn loại hình; vắng (bộ phân tích trước NHA-50) thì đếm trên mặt bằng + mặt cắt.
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn; cốt lệch tầng có sẵn), T-06, T-07 và M-02, M-03,
     M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
@@ -501,8 +516,8 @@ def propose_building(
         ValueError: hai hình trùng `floor_id` (từ `solve_house`).
     """
     original = [*(view.texts for view in views), *(section.texts for section in sections)]
-    unit_system, unit_hit = _unit_system(original)
-    pages = level_texts(original, unit_system)
+    unit, unit_hit = unit_system(count_units(original) if units is None else units)
+    pages = level_texts(original, unit)
     views = [replace(view, texts=texts) for view, texts in zip(views, pages[: len(views)], strict=True)]
     sections = [replace(section, texts=texts) for section, texts in zip(sections, pages[len(views) :], strict=True)]
     floors = solve_house(views, order_known=order_known, sections=sections, storey_nos=storey_nos).floors
@@ -560,7 +575,7 @@ def propose_building(
         if hit is not None:
             hits.append(hit)
     reading = read_roof({view.floor_id: view.texts for view in roofs}, sections)
-    imperial = unit_system.value == "imperial"
+    imperial = unit.value == "imperial"
     edits = roof_edits or {}
     specs, roof_conflicts, roof_hits = _roofs(
         floors, storeys, reading, current, imperial=imperial, picked=picked, edits=edits, skipped=skip_roofs
@@ -571,7 +586,7 @@ def propose_building(
         if lost and (orphan := m20_orphan_roof(ref, list(fields))) is not None:
             roof_hits.append(orphan)
     return BuildingProposal(
-        unit_system=unit_system,
+        unit_system=unit,
         floors=floors,
         levels=tuple(current.values()),
         roofs=tuple(specs),

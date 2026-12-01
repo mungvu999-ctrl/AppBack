@@ -1,10 +1,13 @@
 """Chặng cuối của lượt phân tích bộ hồ sơ (`drawing_set.publish`, K-32a PR(3)): kết quả đọc → hình `ai`.
 
 Đọc `PageReadingDoc` worker `ml` ghi cho từng trang (có trần byte, kiểm hợp đồng — worker `ml` không được tin),
-gọi `packages.domain.drawing_set.set_analysis.guess_views` (loại K-14, tên, tầng của cả bộ, khung tên K-65), thêm
+gọi `packages.domain.drawing_set.set_analysis.solve_set` (loại K-14, tên, tầng của cả bộ, khung tên K-65), thêm
 nét mái đọc từ PDF vector cho hình mái (NHA-13, `machine.roofLines`), rồi dưới khoá dòng bộ thay mọi hình bằng hình
 máy đề xuất và chuyển bộ sang `review`. Trang thiếu/hỏng kết quả → một hình cả trang `other` + `NO_TEXT` (như bản
 tạm PR(2)): lỗi một trang không làm hỏng cả bộ.
+
+Cũng là lõi của `drawing_set.roof_lines` (NO-751, `read_pending_roof_lines`): nét mái cho hình người duyệt vừa xếp
+mái hay đổi vùng ở N59, đọc sau commit thay vì trên đường request.
 
 Worker nhập module này qua `jobs.py`, nên chỉ nhập `packages.*` (không `fastapi`, không `apps.api.core`).
 """
@@ -14,18 +17,18 @@ import ctypes
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import pypdfium2 as pdfium  # type: ignore[import-untyped]  # pypdfium2 5.14 không có py.typed
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from packages.core.clock import Clock
-from packages.core.errors import AppError
 from packages.core.ids import new_id
 from packages.db.engine import session_scope
-from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
-from packages.domain.drawing_set.set_analysis import PageReading, Text, ViewGuess, guess_views
+from packages.db.models.drawing_sets import DrawingSetFileRow, DrawingSetRow, DrawingSetViewRow
+from packages.domain.drawing_set.building import UnitCounts
+from packages.domain.drawing_set.set_analysis import PageReading, Text, ViewGuess, solve_set
 from packages.ml_contracts.artifacts import ARTIFACT_JSON_MAX_BYTES
 from packages.ml_contracts.drawing_sets import PageReadingDoc, reading_from_json
 from packages.storage.keys import drawing_set_reading
@@ -176,27 +179,112 @@ async def with_roof_lines(
     return out
 
 
-type CropBox = tuple[float, float, float, float]
+class _PendingRoof(NamedTuple):
+    """Hình mái chờ đọc nét, chép ra khỏi DB trước khi chạm kho; `crop` ở dạng cột (`x_ratio`…)."""
+
+    view_id: str
+    file_id: str
+    page_index: int
+    crop: dict[str, float]
 
 
-async def review_roof_lines(
-    storage: ObjectStorage, pdf_keys: Mapping[str, str], views: Sequence[tuple[str, int, CropBox]]
-) -> list[dict[str, Any] | None]:
-    """`machine.roofLines` cho hình người duyệt vừa xếp `roof` ở N59 (NO-675), cùng thứ tự `(tệp, trang, khung)`.
+_FULL_CROP: Final = {"x_ratio": 0.0, "y_ratio": 0.0, "width_ratio": 1.0, "height_ratio": 1.0}
 
-    Cùng bộ đọc và trần với publish (`_RoofReader`, ≤ `ORIGINAL_MAX_BYTES`, PDFium ở luồng phụ). Khác publish: lỗi kho
-    (`AppError`, kể cả 503) không lan ra mà thành `None` (ghi log) — lượt lưu bản duyệt không được hỏng vì nét mái;
-    hình đó chưa có `roofLines` nên lượt lưu sau đọc lại. Người gọi xếp `views` theo tệp/trang để mỗi tệp đọc một lần.
+
+def has_roof_lines(machine: object) -> bool:
+    """`machine` của hình đã có `roofLines` (đọc rồi, bất kể kết quả); vắng = chờ việc nền `drawing_set.roof_lines`."""
+    return isinstance(machine, dict) and "roofLines" in machine
+
+
+async def _pending_roofs(
+    sessionmaker: async_sessionmaker[AsyncSession], set_id: str
+) -> tuple[dict[str, str], list[_PendingRoof]]:
+    """Khoá gốc các tệp PDF lành và hình mái chưa có `roofLines` của bộ chưa xoá, theo tệp rồi trang (mỗi tệp đọc một
+    lần, `_RoofReader`). Session ngắn, trả kết nối trước khi chạm kho (K36); bộ không còn → không hình nào."""
+    async with sessionmaker() as db:
+        views = (
+            await db.execute(
+                select(
+                    DrawingSetViewRow.id,
+                    DrawingSetViewRow.file_id,
+                    DrawingSetViewRow.page_index,
+                    DrawingSetViewRow.crop,
+                    DrawingSetViewRow.machine,
+                )
+                .join(DrawingSetRow, DrawingSetRow.id == DrawingSetViewRow.set_id)
+                .where(
+                    DrawingSetViewRow.set_id == set_id,
+                    DrawingSetViewRow.kind == "roof",
+                    DrawingSetRow.deleted_at.is_(None),
+                )
+                .order_by(DrawingSetViewRow.file_id, DrawingSetViewRow.page_index)
+            )
+        ).all()
+        files = (
+            await db.execute(
+                select(DrawingSetFileRow.id, DrawingSetFileRow.original_key).where(
+                    DrawingSetFileRow.set_id == set_id,
+                    DrawingSetFileRow.status == "complete",
+                    DrawingSetFileRow.sniffed_kind == "pdf",
+                    DrawingSetFileRow.original_key.is_not(None),
+                )
+            )
+        ).all()
+    pending = [
+        _PendingRoof(view.id, view.file_id, view.page_index, view.crop or _FULL_CROP)
+        for view in views
+        if not has_roof_lines(view.machine)
+    ]
+    return {file_id: key for file_id, key in files}, pending
+
+
+async def _store_roof_lines(
+    sessionmaker: async_sessionmaker[AsyncSession], set_id: str, read: Sequence[tuple[_PendingRoof, dict[str, Any]]]
+) -> int:
+    """Dưới khoá dòng bộ (xếp hàng sau lượt N59 đang ghi): ghi `roofLines` cho hình **vẫn** là mái chưa có nét, cùng
+    tệp, trang và khung như lúc đọc; hình đã bị xoá, đổi vùng hay đổi loại trong lúc đọc thì bỏ (lượt N59 đó đã xếp
+    việc nền mới nếu còn mái chờ đọc). Phần còn lại của `machine` giữ nguyên. Trả số hình đã ghi."""
+    async with session_scope(sessionmaker) as db:
+        alive = (
+            await db.execute(
+                select(DrawingSetRow.id)
+                .where(DrawingSetRow.id == set_id, DrawingSetRow.deleted_at.is_(None))
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if alive is None:
+            return 0
+        wanted = {pending.view_id: (pending, doc) for pending, doc in read}
+        rows = (await db.execute(select(DrawingSetViewRow).where(DrawingSetViewRow.id.in_(wanted)))).scalars()
+        written = 0
+        for row in rows:
+            pending, doc = wanted[row.id]
+            same = _PendingRoof(row.id, row.file_id, row.page_index, row.crop or _FULL_CROP) == pending
+            if same and row.kind == "roof" and not has_roof_lines(row.machine):
+                row.machine = (row.machine or {}) | {"roofLines": doc}
+                written += 1
+    return written
+
+
+async def read_pending_roof_lines(
+    sessionmaker: async_sessionmaker[AsyncSession], storage: ObjectStorage, set_id: str
+) -> int:
+    """Lõi của `drawing_set.roof_lines` (NO-751): đọc `roofLines` cho mọi hình mái chưa có của bộ rồi ghi; trả số hình
+    đã ghi (giao lặp, bộ đã xoá hay không còn hình chờ → 0, J06).
+
+    Chạy ở worker sau commit của N59, không trên đường request: tệp gốc (≤ `ORIGINAL_MAX_BYTES`) và PDFium không giữ
+    kết nối DB hay khoá dòng nào. Cùng bộ đọc và kết quả với publish (`_RoofReader`); lỗi kho tạm thời lan ra để hàng
+    đợi thử lại (J02). Hình chờ đọc chỉ thiếu `roofLines` trên dây, như hình đọc hỏng trước đây.
     """
+    pdf_keys, pending = await _pending_roofs(sessionmaker, set_id)
+    if not pending:
+        return 0
     reader = _RoofReader(storage, pdf_keys)
-    out: list[dict[str, Any] | None] = []
-    for file_id, page_index, crop in views:
-        try:
-            out.append(await reader.doc(file_id, page_index, crop))
-        except AppError as exc:
-            _log.warning("drawing_set_review_roof_lines_skipped", extra={"file_id": file_id, "error": exc.code.code})
-            out.append(None)
-    return out
+    read: list[tuple[_PendingRoof, dict[str, Any]]] = []
+    for view in pending:
+        box = (view.crop["x_ratio"], view.crop["y_ratio"], view.crop["width_ratio"], view.crop["height_ratio"])
+        read.append((view, await reader.doc(view.file_id, view.page_index, box)))
+    return await _store_roof_lines(sessionmaker, set_id, read)
 
 
 def _crop(guess: ViewGuess) -> dict[str, float]:
@@ -231,9 +319,13 @@ def view_rows(
 
 
 async def publish_views(
-    sessionmaker: async_sessionmaker[AsyncSession], set_id: str, rows: Sequence[DrawingSetViewRow]
+    sessionmaker: async_sessionmaker[AsyncSession],
+    set_id: str,
+    rows: Sequence[DrawingSetViewRow],
+    units: UnitCounts,
 ) -> bool:
-    """Dưới khoá dòng bộ: còn `analyzing` (chưa xoá) thì thay mọi hình bằng `rows`, bộ sang `review` 100 %.
+    """Dưới khoá dòng bộ: còn `analyzing` (chưa xoá) thì thay mọi hình bằng `rows`, lưu bằng chứng hệ đơn vị `units`
+    của cả bộ (`units_metric`, `units_imperial`; NO-702), bộ sang `review` 100 %.
 
     Xoá hình cũ trước khi chèn: lượt giao lặp tới sau một lượt dở không nhân đôi hình (J06). Trả đã ghi.
     """
@@ -246,6 +338,7 @@ async def publish_views(
         await db.execute(delete(DrawingSetViewRow).where(DrawingSetViewRow.set_id == set_id))
         db.add_all(rows)
         drawing_set.status, drawing_set.progress_percent = "review", 100
+        drawing_set.units_metric, drawing_set.units_imperial = units
     return True
 
 
@@ -258,9 +351,9 @@ async def publish_set(
     clock: Clock,
     pdf_keys: Mapping[str, str],
 ) -> bool:
-    """Đọc kết quả mọi trang, đề xuất hình (kèm nét mái của hình mái trên tệp PDF `pdf_keys`) và ghi; trả `True`
-    khi bộ đã sang `review`."""
+    """Đọc kết quả mọi trang, đề xuất hình (kèm nét mái của hình mái trên tệp PDF `pdf_keys`) và ghi cùng hệ đơn vị
+    của bộ; trả `True` khi bộ đã sang `review`."""
     readings = await page_readings(storage, project_id, set_id, pages)
-    guesses = await asyncio.to_thread(guess_views, readings)  # luật chữ thuần Python, vài giây cho 40 trang (R-23)
+    guesses, _, units = await asyncio.to_thread(solve_set, readings)  # luật chữ thuần Python, vài giây/40 trang (R-23)
     guesses = await with_roof_lines(storage, guesses, pages, pdf_keys)
-    return await publish_views(sessionmaker, set_id, view_rows(set_id, pages, guesses, clock))
+    return await publish_views(sessionmaker, set_id, view_rows(set_id, pages, guesses, clock), units)

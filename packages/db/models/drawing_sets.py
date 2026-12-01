@@ -71,6 +71,11 @@ class DrawingSetRow(Base, TimestampMixin, SoftDeleteMixin):
     building: Mapped[Any] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)
     """Đề xuất ngôi nhà (NHA-06b): `decisions` do N59 ghi khi bộ còn `review`, `confirmed` do N60 đóng băng một lần.
     NULL = chưa ai gửi quyết định; khi đó N60 xác nhận như trước NHA-06b."""
+    units_metric: Mapped[int | None] = mapped_column(Integer, default=None)
+    """Số cốt mét đếm trên chữ mọi hình lúc phân tích (`count_units`, NO-702); cùng `units_imperial` là hệ đơn vị duy
+    nhất của bộ mà màn loại hình và đề xuất ngôi nhà dùng chung. NULL = bộ phân tích trước NHA-50."""
+    units_imperial: Mapped[int | None] = mapped_column(Integer, default=None)
+    """Số chữ feet-inch đếm cùng lượt với `units_metric`; hai cột cùng NULL hay cùng có."""
 
     __table_args__ = (
         CheckConstraint(one_of("status", SET_STATUSES), name="status"),

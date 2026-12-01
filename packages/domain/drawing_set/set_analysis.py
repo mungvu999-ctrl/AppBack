@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
-from packages.domain.drawing_set.building import level_texts
+from packages.domain.drawing_set.building import UnitCounts, count_units, level_texts, unit_system
 from packages.domain.drawing_set.page_kind import PageKind, classify_page
 from packages.domain.drawing_set.proposal import (
     NO_TEXT,
@@ -240,21 +240,26 @@ def _with_storey(guess: ViewGuess, floor: FloorProposal) -> ViewGuess:
     )
 
 
-def solve_set(pages: Sequence[PageReading]) -> tuple[list[ViewGuess], dict[int, FloorProposal]]:
-    """`guess_views` kèm đề xuất cả nhà của từng mặt bằng (khoá = chỉ số hình trong danh sách đề xuất).
+def solve_set(pages: Sequence[PageReading]) -> tuple[list[ViewGuess], dict[int, FloorProposal], UnitCounts]:
+    """`guess_views` kèm đề xuất cả nhà của từng mặt bằng (khoá = chỉ số hình trong danh sách đề xuất) và bằng chứng
+    hệ đơn vị của cả bộ.
 
     Cốt và chiều cao `solve_house` tính ra không lên `ViewGuess` (màn duyệt chưa hỏi chúng), nên thước bộ hồ sơ
     (`tools/bench/muc3/predict.py`, NHA-00) không đo được nếu chỉ có `guess_views`. Bộ không có mặt bằng → `{}`.
+    Hệ đơn vị đếm **một lần** trên chữ mọi hình (`count_units`); publish lưu nó để `propose_building` dùng đúng
+    quyết định này (NO-702).
     """
     views = [view for index, page in enumerate(pages) for view in _views(index, page)]
+    texts = [view.texts for view in views]
+    units = count_units(texts)
     # Bộ imperial: `1,500` là số hàng nghìn, không phải cốt cho loại hình hay số tầng (NHA-17).
-    kept = level_texts([view.texts for view in views])
-    views = [replace(view, texts=tuple(texts)) for view, texts in zip(views, kept, strict=True)]
+    kept = level_texts(texts, unit_system(units)[0])
+    views = [replace(view, texts=tuple(own)) for view, own in zip(views, kept, strict=True)]
     blocks = [_block(read_title_block(page.texts)) if page.read else {} for page in pages]
     guesses = [_guess(view, pages[view.page].size, blocks[view.page]) for view in views]
     plans = [(i, view) for i, (view, guess) in enumerate(zip(views, guesses, strict=True)) if guess.kind == "plan"]
     if not plans:
-        return guesses, {}
+        return guesses, {}, units
     sides = [
         SectionView(view.texts, view.size)
         for view, guess in zip(views, guesses, strict=True)
@@ -264,7 +269,7 @@ def solve_set(pages: Sequence[PageReading]) -> tuple[list[ViewGuess], dict[int, 
     floors = {i: floor for (i, _view), floor in zip(plans, house.floors, strict=True)}
     for i, floor in floors.items():
         guesses[i] = _with_storey(guesses[i], floor)
-    return guesses, floors
+    return guesses, floors, units
 
 
 def guess_views(pages: Sequence[PageReading]) -> list[ViewGuess]:

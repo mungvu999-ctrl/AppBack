@@ -11,7 +11,7 @@ thì mới đọc hiện trạng để tách lượt gửi lặp của chính ng
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -19,8 +19,9 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.core.auth import Principal
-from apps.api.drawing_sets.analysis import review_roof_lines
+from apps.api.drawing_sets.analysis import has_roof_lines
 from apps.api.drawing_sets.errors import DRAWING_SET_CONFIRMED, DRAWING_SET_NOT_READY
+from apps.api.drawing_sets.jobs import send_roof_lines_after_commit
 from apps.api.drawing_sets.set_read import load_set, set_wire
 from apps.api.drawing_sets.set_schemas import (
     BuildingDecisionsIn,
@@ -45,16 +46,15 @@ USER_CONFIDENCE: Final = 1.0
 """Độ tin của giá trị người duyệt gõ (loại, số tầng) — người là nguồn chắc nhất."""
 ROOF_CROP_TOLERANCE: Final = 1e-4
 """Lệch khung (tỉ lệ trang) vẫn coi là cùng khung khi quyết đọc lại `roofLines` (NO-750). Client gửi lại khung qua số
-thực JS (canvas float32, sai ~1e-7), so tuyệt đối thì lượt lưu nào cũng đọc lại PDF; 1e-4 trang (~0,08 mm trên khổ
+thực JS (canvas float32, sai ~1e-7), so tuyệt đối thì lượt lưu nào cũng xếp đọc lại PDF; 1e-4 trang (~0,08 mm trên khổ
 A1, dưới một điểm ảnh của màn duyệt) nhỏ hơn mọi lần kéo khung thật."""
 
 
 @dataclass(frozen=True, slots=True)
 class _Context:
-    """Những gì cần để kiểm một bản duyệt: tệp lành (số trang, khoá gốc của tệp PDF), hình hiện có, tầng chưa xoá."""
+    """Những gì cần để kiểm một bản duyệt: tệp lành (số trang), hình hiện có, tầng chưa xoá."""
 
     pages: Mapping[str, int]
-    pdf_keys: Mapping[str, str]
     views: Mapping[str, DrawingSetViewRow]
     floors: Mapping[str, int]
 
@@ -74,15 +74,12 @@ def _check_status(drawing_set: DrawingSetRow) -> None:
 
 
 async def _context(db: AsyncSession, drawing_set: DrawingSetRow) -> _Context:
-    """Ba câu SQL cố định: tệp `complete` (số trang, loại, khoá gốc), hình của bộ, `level_id → pk` của tầng chưa xoá."""
+    """Ba câu SQL cố định: tệp `complete` (số trang), hình của bộ, `level_id → pk` của tầng chưa xoá."""
     files = (
         await db.execute(
-            select(
-                DrawingSetFileRow.id,
-                DrawingSetFileRow.page_count,
-                DrawingSetFileRow.sniffed_kind,
-                DrawingSetFileRow.original_key,
-            ).where(DrawingSetFileRow.set_id == drawing_set.id, DrawingSetFileRow.status == "complete")
+            select(DrawingSetFileRow.id, DrawingSetFileRow.page_count).where(
+                DrawingSetFileRow.set_id == drawing_set.id, DrawingSetFileRow.status == "complete"
+            )
         )
     ).all()
     views = {
@@ -104,7 +101,6 @@ async def _context(db: AsyncSession, drawing_set: DrawingSetRow) -> _Context:
     )
     return _Context(
         pages={file.id: file.page_count or 0 for file in files},
-        pdf_keys={file.id: file.original_key for file in files if file.sniffed_kind == "pdf" and file.original_key},
         views=views,
         floors=floors,
     )
@@ -146,33 +142,20 @@ def _check_building(building: BuildingDecisionsIn, edits: Sequence[ViewEditIn]) 
             seen.add(ref)
 
 
-async def _new_roof_lines(
-    storage: ObjectStorage, edits: Sequence[ViewEditIn], context: _Context
-) -> dict[int, dict[str, Any] | None]:
-    """`roofLines` mới theo chỉ số trong `edits`; giá trị `None` = bỏ `roofLines` cũ của hình đó.
+def _roof_lines_plan(edits: Sequence[ViewEditIn], context: _Context) -> tuple[frozenset[int], bool]:
+    """`(chỉ số hình phải bỏ roofLines cũ, còn hình mái chờ đọc sau lượt lưu)` theo chỉ số trong `edits`.
 
-    Đọc cho hình xếp `roof` mà chưa có (NO-675: người duyệt đổi loại sang mái, hình người vẽ mới) hay có nhưng đã cũ
-    (NO-750, `_stale_roof_lines`). Hình cũ đọc hỏng, hay không còn là mái, thì bỏ nét cũ để lượt lưu sau đọc lại. Hình
-    không đổi vùng không đọc lại, nên lượt lưu thường không chạm kho. Chạy **trước** câu giành `revision`: đọc tệp gốc +
-    PDFium không giữ khoá dòng bộ. Lỗi kho → `None` từ `review_roof_lines` (hình mới thì vắng khỏi kết quả).
+    Bỏ nét của hình đã có mà vùng đổi (NO-750, `_stale_roof_lines`) — kể cả hình không còn là mái. Hình xếp `roof` mà
+    sau lượt lưu không có nét (NO-675: người duyệt đổi loại sang mái, hình người vẽ mới; hay vừa bị bỏ nét cũ) là mái
+    chờ đọc: N59 không đọc PDF trên đường request mà xếp `drawing_set.roof_lines` sau commit (NO-751).
     """
     stored = [context.views.get(edit.id) if edit.id is not None else None for edit in edits]
-    stale = {index for index, edit in enumerate(edits) if _stale_roof_lines(stored[index], edit)}
-    wanted = sorted(
-        (edit.file_id, edit.page_index, index)
-        for index, edit in enumerate(edits)
-        if edit.kind == "roof" and (index in stale or not _has_roof_lines(stored[index]))
+    stale = frozenset(index for index, edit in enumerate(edits) if _stale_roof_lines(stored[index], edit))
+    unread = any(
+        edit.kind == "roof" and (index in stale or view is None or not has_roof_lines(view.machine))
+        for index, (edit, view) in enumerate(zip(edits, stored, strict=True))
     )
-    crops = [(file_id, page, edits[index].crop) for file_id, page, index in wanted]
-    views = [(file_id, page, (c.x_ratio, c.y_ratio, c.width_ratio, c.height_ratio)) for file_id, page, c in crops]
-    docs = await review_roof_lines(storage, context.pdf_keys, views)
-    out: dict[int, dict[str, Any] | None] = dict.fromkeys(stale)
-    return out | {index: doc for (_, _, index), doc in zip(wanted, docs, strict=True) if doc is not None}
-
-
-def _has_roof_lines(view: DrawingSetViewRow | None) -> bool:
-    """Hình đã lưu có `machine.roofLines` (đọc rồi, bất kể kết quả); hình mới (`None`) thì chưa."""
-    return view is not None and isinstance(view.machine, dict) and "roofLines" in view.machine
+    return stale, unread
 
 
 def _stale_roof_lines(view: DrawingSetViewRow | None, edit: ViewEditIn) -> bool:
@@ -181,7 +164,7 @@ def _stale_roof_lines(view: DrawingSetViewRow | None, edit: ViewEditIn) -> bool:
     `excluded` không tính: nét mái chỉ phụ thuộc vùng ảnh, bỏ ra rồi dùng lại hình không đổi vùng. Khung đã lưu thiếu
     khoá hay không phải số → coi là đổi (đọc lại an toàn hơn giữ nét sai).
     """
-    if view is None or not _has_roof_lines(view):
+    if view is None or not has_roof_lines(view.machine):
         return False
     if (view.file_id, view.page_index) != (edit.file_id, edit.page_index):
         return True
@@ -229,10 +212,10 @@ async def _rewrite_views(
     edits: Sequence[ViewEditIn],
     context: _Context,
     clock: Clock,
-    roof_lines: Mapping[int, dict[str, Any] | None],
+    stale: Collection[int],
 ) -> None:
-    """Thay danh sách hình theo luật ở docstring module (đã kiểm hợp lệ trước đó); `roof_lines` (chỉ số → nét mái mới
-    đọc, `None` = bỏ nét cũ) thay `machine.roofLines` của hình đó, phần còn lại của `machine` giữ nguyên."""
+    """Thay danh sách hình theo luật ở docstring module (đã kiểm hợp lệ trước đó); hình có chỉ số trong `stale` bị bỏ
+    `machine.roofLines` (nét theo vùng cũ), phần còn lại của `machine` giữ nguyên."""
     listed = {edit.id for edit in edits if edit.id is not None}
     dropped = [view_id for view_id, view in context.views.items() if view.source == "user" and view_id not in listed]
     if dropped:
@@ -251,10 +234,8 @@ async def _rewrite_views(
             )
             db.add(view)
         _apply_edit(view, edit, ord_, context.floors)
-        if ord_ in roof_lines:
-            kept_machine = {key: value for key, value in (view.machine or {}).items() if key != "roofLines"}
-            doc = roof_lines[ord_]
-            view.machine = kept_machine if doc is None else kept_machine | {"roofLines": doc}
+        if ord_ in stale:
+            view.machine = {key: value for key, value in (view.machine or {}).items() if key != "roofLines"}
     kept = sorted(
         (view for view in context.views.values() if view.source == "ai" and view.id not in listed), key=lambda v: v.ord
     )
@@ -295,8 +276,8 @@ async def replace_views(
     """N59 — lưu bản duyệt nếu `base_version` còn khớp; lượt lặp của chính người ghi → 200 không đổi gì (C09b).
 
     Quyết định của người duyệt (`body.building`, NHA-06b) lưu vào `building.decisions` trong cùng `revision`. Hình
-    mới xếp `roof`, hay hình mái đổi vùng (NO-750), được đọc nét mái từ PDF (`_new_roof_lines`, NO-675); đọc hỏng
-    không làm hỏng lượt lưu.
+    mới xếp `roof`, hay hình mái đổi vùng (NO-750), chưa có `roofLines` trên dây của lượt lưu này: nét mái đọc ở việc
+    nền `drawing_set.roof_lines` xếp sau commit (`_roof_lines_plan`, NO-675, NO-751), ra dây ở lượt đọc N57 sau đó.
 
     Lỗi: 404 bộ; 409 `DRAWING_SET_CONFIRMED`/`DRAWING_SET_NOT_READY`; 422 `VALIDATION` `field` `body.views.<i>.<khoá>`
     hay `body.building.<nhóm>.<i>.levelRef`;
@@ -310,7 +291,7 @@ async def replace_views(
         _check_edit(index, edit, context, seen)
     if body.building is not None:
         _check_building(body.building, body.views)
-    roof_lines = await _new_roof_lines(storage, body.views, context)
+    stale, unread = _roof_lines_plan(body.views, context)
     digest = body_digest(body)
     claimed = await _claim_revision(db, set_id, base_version, principal.user_id, digest)
     if claimed is None:
@@ -328,5 +309,7 @@ async def replace_views(
     if body.building is not None:
         decisions = Decisions.model_validate(body.building.model_dump())
         claimed.building = (claimed.building or {}) | {"decisions": decisions.model_dump(mode="json", by_alias=True)}
-    await _rewrite_views(db, claimed, body.views, context, clock, roof_lines)
+    await _rewrite_views(db, claimed, body.views, context, clock, stale)
+    if unread:
+        send_roof_lines_after_commit(db, set_id)
     return await set_wire(db, storage, claimed)

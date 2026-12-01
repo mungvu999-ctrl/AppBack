@@ -72,6 +72,26 @@ async def test_failed_run_over_retention_is_purged(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_latest_run_of_floor_is_kept_past_retention(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, status: str
+) -> None:
+    """Lượt mới nhất của tầng quá hạn giữ vẫn còn `runs/`: gợi ý tỉ lệ, đề xuất cả nhà còn đọc `text.json` (NHA-41)."""
+    scene = await build_scene(
+        db_sessionmaker,
+        local_storage,
+        fake_clock,
+        status=status,
+        age=timedelta(seconds=RETENTION_S + 86400),
+        latest=True,
+    )
+
+    await run_pipeline_artifact_purge(db_sessionmaker, local_storage, fake_clock, batch=100)
+
+    assert await _still_has_artifacts(local_storage, scene.run_prefix)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_batch_limits_rows_purged_per_call(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:

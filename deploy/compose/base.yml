@@ -105,6 +105,7 @@ services:
     logging: *logging
     entrypoint: ["sh", "/deploy/minio/init.sh"]
     environment:
+      APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?bắt buộc — khoá gốc MinIO}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?bắt buộc — khoá gốc MinIO}
       S3_ENDPOINT: ${S3_ENDPOINT:?bắt buộc — endpoint MinIO nội bộ}
@@ -179,7 +180,7 @@ services:
     logging: *logging
     command:
       - uvicorn
-      - apps.api.core.app:create_app
+      - apps.api.core.app:serve
       - --factory
       - --workers
       - ${API_WORKERS:-4}

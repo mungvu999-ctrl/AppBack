@@ -12,10 +12,11 @@ from pathlib import Path
 
 import pytest
 from celery import _state as celery_state
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import setup_logging, worker_process_init, worker_process_shutdown
 
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.errors import AppError
+from packages.core.settings import LogSettings
 from packages.messaging import celery_app as celery_app_module
 from packages.messaging.celery_app import (
     AFTER_COMMIT_INLINE_ENV,
@@ -85,6 +86,19 @@ def test_queue_is_derived_from_the_task_name_prefix(name: str, queue: str) -> No
     """Tên task → hàng theo tiền tố."""
     assert queue_for(name) == queue
     assert route_task(name, [], {}, {}) == {"queue": queue}
+
+
+def test_celery_logging_reads_log_env_without_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Receiver `setup_logging` (NHA-41): log đã che theo `LOG_LEVEL`/`LOG_JSON`, không đòi `SECRET_KEY` (ảnh `ml`)."""
+    seen: list[LogSettings] = []
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("LOG_JSON", "false")
+    monkeypatch.setattr(celery_app_module, "configure_logging", seen.append)
+
+    setup_logging.send(sender=None)  # tín hiệu thật: receiver phải đã nối ở cấp module
+
+    assert [(s.log_level, s.log_json) for s in seen] == [("DEBUG", False)]
 
 
 def test_every_derived_queue_is_a_declared_queue() -> None:

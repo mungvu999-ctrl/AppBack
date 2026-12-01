@@ -8,6 +8,7 @@ vào response.
 import asyncio
 import base64
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Final
 
 import httpx
@@ -85,6 +86,27 @@ async def test_drawings_upload_chunk__C01(
     stored = await local_storage.stat(rows[0].object_key)
     assert stored is not None
     assert stored.size == 600
+
+
+async def test_chunk_refreshes_upload_updated_at(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """Mỗi khúc làm mới `uploads.updated_at`: lịch dọn lượt bỏ dở không xoá lượt còn đang nhận khúc (NHA-41)."""
+    stage = await make_stage(db_session)
+    upload_id = await _start_upload(api_client, stage, 600)
+    old = datetime(2020, 1, 1, tzinfo=UTC)
+    await db_session.execute(update(UploadRow).where(UploadRow.id == upload_id).values(updated_at=old))
+    await db_session.commit()
+
+    response = await api_client.post(
+        chunks_path(stage.project_id, upload_id), json=chunk_body(upload_png(600)[:600], 0), headers=stage.headers
+    )
+
+    assert response.status_code == 200, response.text
+    async with db_sessionmaker() as session:
+        fresh = await session.scalar(select(UploadRow.updated_at).where(UploadRow.id == upload_id))
+    assert fresh is not None
+    assert fresh > old
 
 
 async def test_drawings_upload_chunk__C02(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:

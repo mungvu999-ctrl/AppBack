@@ -21,7 +21,7 @@ from types import MappingProxyType
 from typing import Final
 
 from packages.core.instants import to_wire
-from packages.core.settings import CoreSettings
+from packages.core.settings import LogSettings
 
 MASK: Final = "***"
 MAX_STR_LEN: Final = 2000
@@ -171,7 +171,7 @@ class _TextFormatter(JsonFormatter):
         return f"{line}\n{stack}" if stack else line
 
 
-def configure_logging(settings: CoreSettings) -> None:
+def configure_logging(settings: LogSettings) -> None:
     """Gắn `JsonFormatter` (hoặc dạng dòng khi `LOG_JSON=false`) vào root logger theo `settings`."""
     install_log_handler(json_lines=settings.log_json, level=settings.log_level)
 

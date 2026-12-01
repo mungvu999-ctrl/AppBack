@@ -46,7 +46,7 @@ def new_page_key(*, project_id: str, level_id: str, upload_id: str, page_index: 
 async def drawing_urls(storage: ObjectStorage, page_keys: Sequence[str]) -> list[str]:
     """URL ký của cả lô trang đã nắn, cùng thứ tự, trong một lượt `signed_urls` (NO-207).
 
-    Mỗi khoá theo luật của `drawing_url`: `inline` + `kind` png khi khoá do server đặt
+    Mỗi khoá: `inline` + `kind` png khi khoá do server đặt
     (`keys.server_chosen_kind`); khoá khác giữ `attachment`, không `kind`, vì `inline` sẽ buộc kho
     `stat` object và ký loại tệp người dùng khai (K15).
     """
@@ -56,11 +56,6 @@ async def drawing_urls(storage: ObjectStorage, page_keys: Sequence[str]) -> list
         disposition: Disposition = "attachment" if kind is None else "inline"
         requests.append(SignRequest(key, disposition, kind=kind))
     return [signed.url for signed in await storage.signed_urls(requests)]
-
-
-async def drawing_url(storage: ObjectStorage, page_key: str) -> str:
-    """URL ký của một trang đã nắn; cùng đường ký với `drawing_urls`."""
-    return (await drawing_urls(storage, [page_key]))[0]
 
 
 async def current_drawing(db: AsyncSession, floor_pk: int, *, for_update: bool = False) -> DrawingRow | None:

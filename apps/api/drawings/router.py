@@ -58,6 +58,16 @@ _rerun_limit: Final = rate_limit(
 )
 """Hạn mức N51: chặn bấm "Chạy lại" lặp mãi khi lỗi không phải lỗi tạm (ảnh hỏng)."""
 
+_thumbnail_limit: Final = rate_limit(
+    "drawings_thumbnails",
+    limit=lambda: get_drawings_settings().drawings_thumbnail_rate_limit,
+    window_s=lambda: get_drawings_settings().drawings_thumbnail_rate_window_s,
+    key=key_user,
+    store="cache",
+    on_error="open",
+)
+"""Hạn mức N41: mỗi lượt giữ khoá PDF chung của tiến trình, một người gửi dồn không được chiếm nó của người khác."""
+
 
 @router.post(
     "/projects/{project_id}/floors/{floor_id}/drawings/uploads",
@@ -142,7 +152,7 @@ async def drawings_cancel_upload(project_id: str, upload_id: str, db: DbSession,
     return ProgressOut.model_validate(wire)
 
 
-@router.post("/projects/{project_id}/drawings/page-thumbnails", dependencies=[_upload_gate])
+@router.post("/projects/{project_id}/drawings/page-thumbnails", dependencies=[_upload_gate, Depends(_thumbnail_limit)])
 @route_options(body_limit=thumbnails.THUMBNAIL_BODY_LIMIT, idempotency="off")
 async def drawings_page_thumbnails(request: Request) -> thumbnails.PageThumbnailsOut:
     """N41 — thân là byte PDF thô; trả ảnh nhỏ từng trang cho ô chọn trang, không ghi gì (UX41 U05).

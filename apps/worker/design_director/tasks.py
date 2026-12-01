@@ -22,7 +22,6 @@ from apps.api.design_director.state import DESIGN_DIRECTOR_FAILED, DESIGN_DIRECT
 from apps.api.spatial_read.codec import DocumentCorruptError
 from apps.api.spatial_read.documents import EMPTY_LAYER, load_documents
 from apps.worker.design_director.run import DesignDirectorError, DesignInputs, LevelInput, direct_concept
-from packages.core.clock import Clock, SystemClock
 from packages.db.engine import session_scope, worker_sessionmaker
 from packages.db.models.drawings import DrawingRow
 from packages.db.models.floors import FloorRow
@@ -32,6 +31,7 @@ from packages.genai import create_genai, get_genai_settings
 from packages.messaging import define_task, runner
 from packages.messaging.payloads.design_director import DESIGN_DIRECTOR_TASK, DesignConceptPayload
 from packages.storage.port import ObjectStorage, read_all_capped
+from packages.storage.settings import open_worker_storage
 
 __all__ = ["fail_design_concept", "load_inputs", "run_design_concept"]
 
@@ -123,14 +123,6 @@ async def fail_design_concept(sessionmaker: async_sessionmaker[AsyncSession], *,
         await fail(db, concept_id, code if code in _CODES else DESIGN_DIRECTOR_FAILED)
 
 
-def open_storage(clock: Clock) -> ObjectStorage:
-    """Kho thật của tiến trình worker, nhập trễ (khuôn `apps/worker/lighting_bake/tasks.py`)."""
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
-
-
 def _on_failed(payload: DesignConceptPayload, code: str) -> None:
     """`on_failed` của `define_task`: đánh `failed` trên vòng sự kiện dùng chung."""
     _log.error("design_director_failed", extra={"concept_id": payload.concept_id, "code": code})
@@ -142,5 +134,5 @@ async def run_design_concept(payload: DesignConceptPayload) -> None:
     """Hàm task mỏng: dựng tài nguyên thật rồi gọi lõi `direct_concept`."""
     maker = worker_sessionmaker()
     path = DesignDirectorWorkerSettings().design_director_profiles_path
-    load = partial(load_inputs, maker, open_storage(SystemClock()), profiles_path=path)
+    load = partial(load_inputs, maker, open_worker_storage(), profiles_path=path)
     await direct_concept(maker, concept_id=payload.concept_id, load=load, genai=create_genai(get_genai_settings()))

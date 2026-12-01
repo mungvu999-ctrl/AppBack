@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.api.drawings.drawings import current_drawing, drawing_url, drawing_urls, new_page_key, upsert_drawing
+from apps.api.drawings.drawings import current_drawing, drawing_urls, new_page_key, upsert_drawing
 from apps.api.drawings.runs import start_run
 from apps.api.drawings.tests._helpers import Scene, make_scene
 from apps.api.drawings.urls import signer, use_signer
@@ -363,7 +363,7 @@ async def test_current_drawing_locks_row_when_asked(
 async def test_drawing_url__foreign_key_is_signed_attachment(local_storage: LocalDiskStorage) -> None:
     """NO-217: khoá không do server đặt tên không có `kind` tin được → `attachment`, không cần object tồn tại."""
     key = f"{project_prefix('prj_' + '0' * 26)}floors/L-ABCDEFGHIJ/uploads/x/a.png"
-    grant = local_storage.verify_token((await drawing_url(local_storage, key)).rsplit("/", 1)[-1])
+    grant = local_storage.verify_token((await drawing_urls(local_storage, [key]))[0].rsplit("/", 1)[-1])
     assert grant.key == key
     assert grant.disposition == "attachment"
 
@@ -372,7 +372,7 @@ async def test_signer_builds_storage_from_environment(api_env: None) -> None:
     """Chưa ai gọi `use_signer` → `signer()` dựng kho theo biến môi trường (`create_storage`)."""
     use_signer(None)
     built = signer()
-    assert await drawing_url(built, f"{project_prefix('prj_' + '0' * 26)}floors/L-ABCDEFGHIJ/uploads/x/a.png")
+    assert await drawing_urls(built, [f"{project_prefix('prj_' + '0' * 26)}floors/L-ABCDEFGHIJ/uploads/x/a.png"])
 
 
 async def test_signer__default_store_is_not_inherited_from_a_previous_test(
@@ -398,7 +398,7 @@ async def test_use_signer_refuses_outside_test_env(
 async def test_drawing_urls__mixed_keys_follow_drawing_url_rules_in_order(
     db_session: AsyncSession, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
-    """NO-207: lô trộn khoá trang (`inline`) và khoá ngoài (`attachment`) đúng thứ tự, từng URL y hệt `drawing_url`."""
+    """NO-207: lô trộn khoá trang (`inline`) và khoá ngoài (`attachment`) đúng thứ tự, từng URL y hệt lô một khoá."""
     scene = await make_scene(db_session)
     upload, _ = await _upload_with_run(db_session, local_storage, scene, fake_clock)
     page = _page_key(scene, upload, fake_clock)
@@ -406,7 +406,7 @@ async def test_drawing_urls__mixed_keys_follow_drawing_url_rules_in_order(
 
     batch = await drawing_urls(local_storage, [foreign, page, foreign])
 
-    assert batch == [await drawing_url(local_storage, key) for key in (foreign, page, foreign)]
+    assert batch == [(await drawing_urls(local_storage, [key]))[0] for key in (foreign, page, foreign)]
     assert await drawing_urls(local_storage, []) == []
 
 
@@ -417,7 +417,7 @@ async def test_drawing_url__page_is_signed_inline_png(
     scene = await make_scene(db_session)
     upload, _ = await _upload_with_run(db_session, local_storage, scene, fake_clock)
     key = _page_key(scene, upload, fake_clock)
-    grant = local_storage.verify_token((await drawing_url(local_storage, key)).rsplit("/", 1)[-1])
+    grant = local_storage.verify_token((await drawing_urls(local_storage, [key]))[0].rsplit("/", 1)[-1])
     assert grant.key == key
     assert grant.disposition == "inline"
 

@@ -68,3 +68,5 @@ lock = "thành viên"
 op = "drawings_page_thumbnails"
 type = "Đ"
 lock = "floor.upload"
+# C11: hạn mức theo người (mỗi lượt giữ khoá PDF chung của tiến trình).
+extra = ["C11"]

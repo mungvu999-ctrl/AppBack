@@ -16,6 +16,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
+from packages.domain.drawing_set.levels import within_tol
+
 _TOL: Final = 0.06  # hai cốt cách nhau không quá mức này là một sàn
 _STOREY: Final = (2.4, 4.6)  # khoảng cao giống một tầng
 _STOREY_GOOD: Final = (2.7, 4.3)  # khoảng cao tầng "rất hợp lý"
@@ -75,7 +77,7 @@ def _cluster(cnt: dict[float, int], tol: float = _TOL_M) -> list[tuple[float, li
     out: list[tuple[float, list[float], int]] = []
     while left:
         seed = min(left, key=lambda v: (-left[v], v))
-        mem = [v for v in left if abs(v - seed) <= tol]
+        mem = [v for v in left if within_tol(v, seed, tol)]
         out.append((seed, mem, sum(left.pop(v) for v in mem)))
     return out
 

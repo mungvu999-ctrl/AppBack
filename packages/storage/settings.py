@@ -16,6 +16,9 @@ from urllib.parse import urlsplit
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from packages.core.clock import Clock, SystemClock
+from packages.storage.port import ObjectStorage
+
 _PLACEHOLDER_PREFIX = "change-me"
 """Tiền tố khoá mẫu của `deploy/compose/env.example` (SEC-041)."""
 _S3_FIELDS = ("s3_endpoint", "s3_public_endpoint", "s3_bucket", "s3_access_key")
@@ -72,6 +75,17 @@ class StorageSettings(BaseSettings):
 def get_storage_settings() -> StorageSettings:
     """`StorageSettings` đọc một lần mỗi tiến trình."""
     return StorageSettings()
+
+
+def open_worker_storage(clock: Clock | None = None) -> ObjectStorage:
+    """Kho thật của tiến trình không ký URL (worker, việc nền, `ml`): `None` cho `CoreSettings` (NO-085).
+
+    `create_storage` nhập trễ: `minio` là phụ thuộc nặng mà mọi lượt dò module `apps.worker.*` phải nạp nếu nhập ở
+    đầu file. Thiếu `clock` → `SystemClock()`.
+    """
+    from packages.storage.factory import create_storage
+
+    return create_storage(get_storage_settings(), None, clock or SystemClock())
 
 
 def reset_storage_settings_cache() -> None:

@@ -49,6 +49,7 @@ from packages.messaging.payloads.lighting_bake import (
 from packages.messaging.tasks import TASK_TIMEOUT
 from packages.storage.keys import lighting_bake_object, lighting_bake_prefix
 from packages.storage.port import CHUNK_SIZE, ObjectStorage
+from packages.storage.settings import open_worker_storage
 from packages.storage.sniff import SNIFF_BYTES, sniff
 
 __all__ = ["ArgvFor", "bake_lighting", "fail_lighting_bake", "file_chunks", "run_lighting_bake"]
@@ -158,15 +159,17 @@ async def _run_blender(argv: list[str], tmp: Path, *, timeout_s: float, bake_id:
 
     Mất khoá giữa lượt (`LockLost`, Blender đã bị giết) → `DEPENDENCY_UNAVAILABLE`: lượt sau thử lại.
     """
-    lock = SafeLock(safe_redis(), GPU_LOCK_NAME, GPU_LOCK_TTL_MS)
+    client = safe_redis()  # dựng mới mỗi lượt nên đóng trong `finally` (R-24)
     try:
-        async with lock.hold(GPU_LOCK_RENEW_MS):
+        async with SafeLock(client, GPU_LOCK_NAME, GPU_LOCK_TTL_MS).hold(GPU_LOCK_RENEW_MS):
             await _spawn(argv, tmp, gpu=True, timeout_s=timeout_s, bake_id=bake_id)
             return
     except LockBusy:
         _log.info("lighting_bake_gpu_busy", extra={"bake_id": bake_id})
     except LockLost:
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=5) from None
+    finally:
+        await client.aclose()
     await _spawn(argv, tmp, gpu=False, timeout_s=timeout_s, bake_id=bake_id)
 
 
@@ -274,18 +277,10 @@ async def fail_lighting_bake(
         await storage.delete_prefix(lighting_bake_prefix(project_id, bake_id))
 
 
-def open_storage(clock: Clock) -> ObjectStorage:
-    """Kho thật của tiến trình worker, nhập trễ (khuôn `apps/worker/datasets/tasks.py`)."""
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
-
-
 async def _fail_with_process_resources(bake_id: str, code: str) -> None:
     """Chốt `failed` bằng tài nguyên thật, dựng **trong** vòng sự kiện của `runner()`."""
     clock = SystemClock()
-    await fail_lighting_bake(worker_sessionmaker(), open_storage(clock), clock, bake_id=bake_id, code=code)
+    await fail_lighting_bake(worker_sessionmaker(), open_worker_storage(clock), clock, bake_id=bake_id, code=code)
 
 
 def _on_failed(payload: LightingBakePayload, code: str) -> None:
@@ -298,4 +293,4 @@ def _on_failed(payload: LightingBakePayload, code: str) -> None:
 async def run_lighting_bake(payload: LightingBakePayload) -> None:
     """Hàm task mỏng: dựng tài nguyên thật rồi gọi lõi `bake_lighting`."""
     clock = SystemClock()
-    await bake_lighting(worker_sessionmaker(), open_storage(clock), clock, bake_id=payload.bake_id)
+    await bake_lighting(worker_sessionmaker(), open_worker_storage(clock), clock, bake_id=payload.bake_id)

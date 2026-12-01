@@ -45,6 +45,7 @@ from packages.ml_contracts.payloads import (
     TrainingMetricsPayload,
 )
 from packages.storage.port import ObjectInfo, ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 
 async def arm_cancel_key(job_id: str) -> None:
@@ -67,6 +68,10 @@ HEARTBEAT_TASK: Final = "default.training_bridge.heartbeat"
 METRICS_TASK: Final = "default.training_bridge.metrics"
 LOG_TASK: Final = "default.training_bridge.log"
 FINISHED_TASK: Final = "default.training_bridge.finished"
+FINISHED_BACKOFF_S: Final = (10, 60, 300, 900, 1800)
+"""Bậc lùi riêng của `finished` (~51 phút, thang mặc định chỉ ~6 phút): đây là thông điệp duy nhất mang kết quả của
+cả lượt huấn luyện, hết lượt là mất bản model. Giới hạn đã biết: lịch mất nhịp tim vẫn có thể chốt job trước
+(NO-811)."""
 EVALUATION_DONE_TASK: Final = "default.training_bridge.evaluation_done"
 
 WEIGHTS_FORMAT: Final = "onnx"
@@ -375,18 +380,6 @@ async def run_record_model_evaluation(
         _log.info("training_evaluation_skipped", extra={"version_id": payload.version_id, "status": payload.status})
 
 
-def open_storage(clock: Clock) -> ObjectStorage:
-    """Kho thật của tiến trình worker; `None` cho `CoreSettings` vì worker không ký URL (NO-085).
-
-    `minio` nhập trễ: nó là phụ thuộc nặng mà mọi lượt dò module `apps.worker.*` phải nạp nếu
-    nhập ở đầu file (khuôn `apps/worker/datasets/tasks.py`).
-    """
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
-
-
 def _on_job_failed(payload: TrainingHeartbeatPayload | TrainingMetricsPayload | TrainingLogPayload, code: str) -> None:
     """`on_failed` của ba task tiến trình: **chỉ** log (lịch `sweep_lost_training_jobs` lo trạng thái).
 
@@ -424,11 +417,13 @@ async def record_training_log(payload: TrainingLogPayload) -> None:
     await run_training_log(worker_sessionmaker(), SystemClock(), payload)
 
 
-@define_task(name=FINISHED_TASK, payload=TrainingFinishedPayload, on_failed=_on_finished_failed)
+@define_task(
+    name=FINISHED_TASK, payload=TrainingFinishedPayload, on_failed=_on_finished_failed, backoff=FINISHED_BACKOFF_S
+)
 async def finish_training_job(payload: TrainingFinishedPayload) -> None:
     """Task mỏng: kho thật + `worker_sessionmaker()` rồi gọi lõi."""
     clock = SystemClock()
-    await run_finish_training_job(worker_sessionmaker(), open_storage(clock), clock, payload)
+    await run_finish_training_job(worker_sessionmaker(), open_worker_storage(clock), clock, payload)
 
 
 @define_task(name=EVALUATION_DONE_TASK, payload=EvaluationDonePayload, on_failed=_on_evaluation_failed)

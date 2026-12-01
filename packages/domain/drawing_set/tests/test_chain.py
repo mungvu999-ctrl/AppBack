@@ -2,7 +2,7 @@
 
 import pytest
 
-from packages.domain.drawing_set.chain import solve_chain
+from packages.domain.drawing_set.chain import _build_ladder, solve_chain
 
 
 def test_yard_and_side_only_values_do_not_become_levels() -> None:
@@ -38,3 +38,9 @@ def test_oversized_input_is_rejected() -> None:
         solve_chain([[0.0]] * 201, [])
     with pytest.raises(ValueError, match="cốt"):
         solve_chain([[0.0] * 1001], [])
+
+
+@pytest.mark.parametrize(("low", "high"), [(3.30, 3.33), (3.00, 3.03)])
+def test_ladder_merges_levels_exactly_30mm_apart(low: float, high: float) -> None:
+    """Hai cốt cách đúng 30 mm là một bậc của thang, bất kể sai số float đẩy hiệu lên hay xuống."""
+    assert _build_ladder([[low], [low], [high]]) == {low: 3}

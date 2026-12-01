@@ -18,7 +18,7 @@ import json
 import re
 import sys
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, get_args, get_origin
 
@@ -206,11 +206,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"openapi: {expected} lệch với bản vừa xuất")  # noqa: T201 — như trên
             return 1
     return 0
-
-
-def operation_rows() -> list[dict[str, object]]:
-    """Bảng `Operation` dạng dict — báo cáo nghiệm thu và test in ra từ đây."""
-    return [asdict(operation) for operation in operations()]
 
 
 if __name__ == "__main__":

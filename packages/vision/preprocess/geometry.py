@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from packages.domain.spatial.area import js_round
 from packages.vision.preprocess.errors import VisionError
 from packages.vision.preprocess.types import (
     DEFAULT_MAX_PIXELS,
@@ -39,11 +40,6 @@ _BORDER_TOLERANCE_PX: Final = 2.0
 _INK_BLOCK_PX: Final = 15
 _HOUGH_THETA_STEPS: Final = 900
 _AXIS_TOLERANCE_PX: Final = 2.0
-
-
-def js_round(value: float) -> int:
-    """`Math.round` của JS (`floor(x + 0.5)`): nửa luôn làm tròn lên, khác `round` của Python."""
-    return math.floor(value + 0.5)
 
 
 @dataclass(frozen=True, slots=True)

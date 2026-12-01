@@ -4,7 +4,6 @@ import asyncio
 import errno
 import hashlib
 import logging
-import re
 import secrets
 import tempfile
 import threading
@@ -18,7 +17,7 @@ import pytest
 from minio import Minio
 from minio.error import S3Error
 
-from packages.core.error_codes import INTERNAL
+from packages.core.error_codes import DEPENDENCY_UNAVAILABLE, INTERNAL
 from packages.core.errors import AppError
 from packages.storage import keys
 from packages.storage.port import SignRequest
@@ -226,14 +225,20 @@ async def test_delete_prefix_deletes_in_batches(proxied: tuple[S3Storage, FaultP
     assert [info async for info in storage.list_prefix(keys.project_prefix(PROJECT))] == []
 
 
-async def test_delete_prefix_reports_objects_it_could_not_delete(proxied: tuple[S3Storage, FaultProxy]) -> None:
+async def test_delete_prefix_reports_objects_it_could_not_delete(
+    proxied: tuple[S3Storage, FaultProxy], caplog: pytest.LogCaptureFixture
+) -> None:
     """Lỗi từng object trong `DeleteResult` (200) không bị nuốt: dọn rác phải biết mình dọn sót."""
     storage, proxy = proxied
     await storage.put(KEY, PNG, content_type="image/png", max_bytes=MAX_BYTES)
     proxy.faults.append(Fault("POST", 200, delete_error_xml(KEY, "AccessDenied"), query="delete"))
 
-    with pytest.raises(RuntimeError, match=rf"1 object .*{re.escape(KEY)}: AccessDenied"):
+    with caplog.at_level(logging.WARNING, logger="packages.storage.s3"), pytest.raises(AppError) as caught:
         await storage.delete_prefix(keys.project_prefix(PROJECT))
+
+    assert caught.value.code is DEPENDENCY_UNAVAILABLE
+    (record,) = [r for r in caplog.records if r.message == "s3_delete_prefix_partial"]
+    assert (record.failed, record.shown) == (1, f"{KEY}: AccessDenied")  # type: ignore[attr-defined]
 
 
 class _FullDiskSpool:

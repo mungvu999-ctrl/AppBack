@@ -35,6 +35,7 @@ from apps.api.auth.services import AuthServices, soft_redis
 from apps.api.auth.sessions import (
     RefreshDenied,
     Refreshed,
+    client_host,
     issue_session_cookies,
     refresh_session,
     revoke_by_cookie,
@@ -151,11 +152,6 @@ async def _find_account(db: AsyncSession, email: str) -> _Account | None:
     return None if row is None else _Account(*row)
 
 
-def _client_host(request: Request) -> str | None:
-    """IP người gọi (ghi vào `created_ip`), không gom /64 như khoá hạn mức."""
-    return request.client.host if request.client is not None else None
-
-
 @router.post(
     "/login",
     status_code=204,
@@ -185,7 +181,7 @@ async def auth_login(body: SignInBody, request: Request, response: Response, db:
         response,
         user=account,
         remember=body.remember_me,
-        ip=_client_host(request),
+        ip=client_host(request),
         clock=clock,
         replaced_cookie=refresh_cookie_of(request),
     )

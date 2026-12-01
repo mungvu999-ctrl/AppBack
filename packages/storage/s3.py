@@ -299,15 +299,17 @@ class S3Storage:
         """Xoá mọi object dưới tiền tố bằng `DeleteObjects` (đồng bộ, NO-010).
 
         `remove_objects` gom tối đa 1000 khoá mỗi lượt và kéo danh sách lười, nên 10k object là
-        10 lượt đi-về, không 10k. Lỗi từng object nằm trong thân 200 của `DeleteResult`: gom lại
-        và ném, để lịch dọn rác biết mình còn sót (không nuốt, R-16).
+        10 lượt đi-về, không 10k. Lỗi từng object nằm trong thân 200 của `DeleteResult`: log tên rồi ném
+        `DEPENDENCY_UNAVAILABLE` (lịch dọn rác biết mình còn sót, R-16) — cùng loại lỗi kho mà người dọn đã bắt
+        (`AppError`), để một object hỏng không chặn mãi các tiền tố còn lại.
         """
         listed = self._client.list_objects(self._bucket, prefix=prefix, recursive=True)
         names = (DeleteObject(str(obj.object_name)) for obj in listed)
         errors = list(self._client.remove_objects(self._bucket, names))
         if errors:
             shown = ", ".join(f"{error.name}: {error.code}" for error in errors[:DELETE_ERRORS_SHOWN])
-            raise RuntimeError(f"không xoá được {len(errors)} object dưới {prefix}: {shown}")
+            _log.warning("s3_delete_prefix_partial", extra={"prefix": prefix, "failed": len(errors), "shown": shown})
+            raise DEPENDENCY_UNAVAILABLE.error(retry_after=RETRY_AFTER_S)
 
 
 def _close(response: urllib3.BaseHTTPResponse) -> None:

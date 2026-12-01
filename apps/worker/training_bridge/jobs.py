@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.worker.training_bridge.errors import TRAINING_DISPATCH_STALLED, TRAINING_HEARTBEAT_LOST
 from apps.worker.training_bridge.settings import get_training_settings
-from apps.worker.training_bridge.tasks import arm_cancel_key, open_storage
+from apps.worker.training_bridge.tasks import arm_cancel_key
 from packages.core.clock import Clock, SystemClock
 from packages.core.object_keys import model_prefix
 from packages.db.engine import session_scope, worker_sessionmaker
@@ -48,6 +48,7 @@ from packages.messaging.redis import DEPENDENCY_ERRORS
 from packages.ml_contracts.families import TrainableFamily
 from packages.ml_contracts.payloads import TrainJobPayload
 from packages.storage.port import ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 _log: Final = logging.getLogger(__name__)
 
@@ -324,5 +325,5 @@ async def requeue_training_jobs() -> None:
 async def purge_training_job_artifacts() -> None:
     """Hàm lịch: dựng tài nguyên thật rồi gọi lõi dọn artifact của job đã kết thúc."""
     clock = SystemClock()
-    deleted = await run_purge_training_job_artifacts(worker_sessionmaker(), open_storage(clock), clock)
+    deleted = await run_purge_training_job_artifacts(worker_sessionmaker(), open_worker_storage(clock), clock)
     _log.info("training_artifact_purge", extra={"deleted": deleted})

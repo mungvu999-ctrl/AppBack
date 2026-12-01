@@ -36,7 +36,7 @@ from apps.api.access.kinds import ActivityKind
 from apps.api.auth.cookies import clear_auth_cookies, refresh_cookie_of
 from apps.api.auth.emails import validate_wire_email
 from apps.api.auth.passwords import NewPassword, hash_password
-from apps.api.auth.sessions import revoke_sessions, start_session
+from apps.api.auth.sessions import client_host, revoke_sessions, start_session
 from apps.api.auth_recovery.settings import get_recovery_settings
 from apps.api.auth_recovery.tokens import (
     active_clause,
@@ -343,11 +343,6 @@ def _require_accepted(accepted: _AcceptedUser | None, code: ErrorCode) -> _Accep
     return accepted
 
 
-def _client_host(request: Request) -> str | None:
-    """IP người gọi, ghi vào `created_ip` của phiên N10 mở (không gom bucket như hạn mức)."""
-    return request.client.host if request.client is not None else None
-
-
 @router.post(
     "/invitations/accept",
     status_code=204,
@@ -372,7 +367,7 @@ async def auth_accept_invitation(
         response,
         user=account,
         remember=False,
-        ip=_client_host(request),
+        ip=client_host(request),
         clock=clock,
         replaced_cookie=refresh_cookie_of(request),
     )

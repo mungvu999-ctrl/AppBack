@@ -17,21 +17,14 @@ from packages.messaging.payloads.pipeline import RunStepPayload
 from packages.messaging.redis import ProcessLocal
 from packages.messaging.tasks import define_task, runner
 from packages.storage.port import ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 PERSIST_TASK: Final = "pipeline.persist.run"
 """Tên task; B5-06c gửi nó khi `persisted_revision` của lượt còn NULL (B5-06b [2])."""
 _log: Final = logging.getLogger(__name__)
 
 
-def _storage() -> ObjectStorage:
-    """Kho thật dựng từ biến môi trường; `create_storage` nhập trễ (K22, như B5-05, B5-06a)."""
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, SystemClock())
-
-
-_STORAGE: Final = ProcessLocal[ObjectStorage](_storage)
+_STORAGE: Final = ProcessLocal[ObjectStorage](open_worker_storage)
 
 
 def reset_persist_storage() -> None:

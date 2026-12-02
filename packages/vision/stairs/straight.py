@@ -1,16 +1,17 @@
 """Thang thẳng từ ảnh render 300 dpi bằng hình học, không mô hình (NHA-55, port `stairs_geom.py`, việc j4-stairs).
 
 Một vế thang trên mặt bằng = dãy nét bậc song song, cách đều 220-330 mm, dài gần bằng nhau (bề rộng vế 550-3000 mm):
-1. Đoạn LSD ≥ 80 mm; mỗi ô góc 4° nối mảnh thẳng hàng qua khe ≤ 120 mm.
+1. Đoạn LSD ≥ 80 mm, mỗi đoạn vào đúng một ô góc 4,5° (0° và 90° là tâm ô); trong ô nối mảnh thẳng hàng qua khe
+   ≤ 120 mm.
 2. Nét cách nhau một bước (200-350 mm) và chồng ≥ 60 % thì liên kết; thành phần ≥ 3 nét, bước trung vị 220-330 mm,
    ≥ 70 % khe trong ±20 % là một vế.
 3. Hai vế vuông góc chồng > 50 % hộp nhỏ là lưới gạch lát: bỏ cả hai. Ô thang lớn hơn 4,5 x 9 m bị bỏ (ngói, hoa văn).
 4. Vế cách nhau < 700 mm gộp thành một ô thang.
 
-Đo dev (89 mặt bằng, kind = stair): P 0,49 / R 0,57 thô theo nhãn, ~0,66 / ~0,93 sau khi xem bằng mắt; nhầm chính là
-bảng khung tên, mảng ngói/gạch nhỏ, dải kích thước sát thang; bậc rẽ quạt chỉ thấy phần thẳng.
-Nhân có thêm phép thử "lưới cắt ngang" nhưng khoá ô góc lệch 2° so với lưới 4° nên nó chưa từng chạy lúc đo; không
-chuyển (NO-867).
+Đo dev của nhân (89 mặt bằng, kind = stair, lưới 4°): P 0,49 / R 0,57 thô theo nhãn, ~0,66 / ~0,93 sau khi xem bằng
+mắt; nhầm chính là bảng khung tên, mảng ngói/gạch nhỏ, dải kích thước sát thang; bậc rẽ quạt chỉ thấy phần thẳng.
+Lưới 4° của nhân để 90° nằm đúng biên hai ô nên thang dọc bị đếm đôi; đổi sang 4,5° và đo lại ở `changes/NHA-55.md`
+(NO-868). Phép thử "lưới cắt ngang" của nhân chưa từng chạy lúc đo, không chuyển (NO-867).
 """
 
 import itertools
@@ -25,6 +26,7 @@ from packages.vision.stairs.primitives import (
     Array,
     angle_gap,
     as_gray,
+    bin_index,
     check_scale,
     frame,
     groups,
@@ -44,8 +46,8 @@ TREAD_LEN_MM: Final = (550.0, 3000.0)
 """Độ dài nét bậc sau khi nối mảnh = bề rộng vế."""
 PIECE_MM: Final = 80.0
 """Mảnh LSD ngắn nhất được giữ: bậc bị mũi tên, tay vịn, số bậc cắt thành mảnh."""
-BIN_DEG: Final = 4.0
-"""Bề rộng ô góc (mỗi ô nhận đoạn lệch ≤ 2° so với tâm ô)."""
+BIN_DEG: Final = 4.5
+"""Bề rộng ô góc = 180/40: chia hết 90 nên ngang và dọc đều là tâm ô, mỗi đoạn vào ô gần nhất (NO-868)."""
 MIN_LINES: Final = 3
 """Số nét tối thiểu của một vế; 3-4 nét ra "steps"."""
 REGULAR_SHARE: Final = 0.7
@@ -84,13 +86,15 @@ def find_stairs(gray: NDArray[np.uint8], mm_per_px: float) -> list[Stairwell]:
 
 
 def _flights(gray: NDArray[np.uint8], mm_per_px: float) -> list[_Flight]:
-    """Mọi dãy nét song song đều bước, theo từng ô góc 0..176°, trước khi bỏ lưới gạch và gộp."""
+    """Mọi dãy nét song song đều bước, theo từng ô góc 0..175,5°, trước khi bỏ lưới gạch và gộp."""
     seg = _segments(gray, mm_per_px)
+    cell = bin_index(seg[:, 5], BIN_DEG)
     out: list[_Flight] = []
-    for theta in np.arange(0.0, 180.0, BIN_DEG):
-        lines = _bin_lines(seg, float(theta), mm_per_px)
+    for k in range(round(180.0 / BIN_DEG)):
+        theta = k * BIN_DEG
+        lines = _bin_lines(seg[cell == k], theta, mm_per_px)
         for g in _link(lines, mm_per_px):
-            f = _flight(lines[g], float(theta), mm_per_px)
+            f = _flight(lines[g], theta, mm_per_px)
             if f is not None:
                 out.append(f)
     return out
@@ -103,9 +107,8 @@ def _segments(gray: NDArray[np.uint8], mm_per_px: float) -> Array:
     return seg[(ln >= PIECE_MM / mm_per_px) & (ln <= TREAD_LEN_MM[1] / mm_per_px)]
 
 
-def _bin_lines(seg: Array, theta: float, mm_per_px: float) -> Array:
-    """Nét đã nối của ô góc `theta` có độ dài bậc, sắp theo offset; ô ít hơn `MIN_LINES` đoạn → rỗng."""
-    sub = seg[angle_gap(seg[:, 5], theta) <= BIN_DEG / 2]
+def _bin_lines(sub: Array, theta: float, mm_per_px: float) -> Array:
+    """Nét đã nối của các đoạn thuộc ô góc `theta`, có độ dài bậc, sắp theo offset; ít hơn `MIN_LINES` đoạn → rỗng."""
     if len(sub) < MIN_LINES:
         return np.zeros((0, 3))
     lines = join_family(sub, theta, mm_per_px)

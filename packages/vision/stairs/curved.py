@@ -2,7 +2,7 @@
 
 `find_stairs` tìm nét bậc SONG SONG; ở đây nét bậc TOẢ TRÒN: hai bậc kề quay một góc nhỏ gần không đổi và đường kéo
 dài của chúng gặp nhau cùng một phía (tâm):
-1. Mảnh LSD ≥ 60 mm nối theo ô góc 3° (giữ đầu mút thật); nét 500-2500 mm.
+1. Mảnh LSD ≥ 60 mm, mỗi mảnh vào đúng một ô góc 3° (NO-868), nối trong ô (giữ đầu mút thật); nét 500-2500 mm.
 2. Hai nét là láng giềng khi trung điểm cách 150-700 mm, quay 2,5-45°, không cắt nhau bên trong, giao điểm X nằm ngoài
    một đầu mỗi nét (loại tâm hoa gió, giao lưới trục), tia từ X tới hai trung điểm cùng chiều (loại dây cung của cung
    cửa), khoảng cách tới X tương tự.
@@ -24,6 +24,7 @@ from packages.vision.stairs.primitives import (
     Array,
     angle_gap,
     as_gray,
+    bin_index,
     check_scale,
     groups,
     lsd,
@@ -76,9 +77,10 @@ def _candidates(gray: NDArray[np.uint8], mm_per_px: float) -> Array:
     """Mảnh LSD ≥ `PIECE_MM` nối theo từng ô góc 3° → [x0, y0, x1, y1] của nét dài `LEN_MM`."""
     seg = with_length_angle(lsd(gray))
     seg = seg[seg[:, 4] >= PIECE_MM / mm_per_px]
+    cell = bin_index(seg[:, 5], BIN_DEG)
     out: list[list[float]] = []
-    for theta in np.arange(0.0, 180.0, BIN_DEG):
-        out += _join(seg[angle_gap(seg[:, 5], theta) <= BIN_DEG / 2, :4], float(theta), mm_per_px)
+    for k in range(round(180.0 / BIN_DEG)):
+        out += _join(seg[cell == k, :4], k * BIN_DEG, mm_per_px)
     lines = np.array(out, dtype=np.float64).reshape(-1, 4)
     ln = np.hypot(lines[:, 2] - lines[:, 0], lines[:, 3] - lines[:, 1]) * mm_per_px
     return lines[(ln >= LEN_MM[0]) & (ln <= LEN_MM[1])]

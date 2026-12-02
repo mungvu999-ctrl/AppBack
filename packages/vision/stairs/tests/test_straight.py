@@ -82,14 +82,18 @@ def test_find_stairs__four_treads_are_steps() -> None:
     assert w.n_flights == 1
 
 
-def test_find_stairs__vertical_axis_counted_in_two_bins() -> None:
-    """Hành vi đã đo của nhân, giữ nguyên (NO-868): nét đúng 90° rơi vào cả ô 88° và 92° nên 9 bậc dọc ra 18 bậc,
-    hai vế. Sửa lưới ô thì test này phải đổi cùng lượt đo lại dev/test."""
-    g = _page()
+def test_find_stairs__vertical_stair_counted_once_like_horizontal() -> None:
+    """NO-868: lưới 4° của nhân để 90° nằm đúng biên ô 88°/92° nên 9 bậc dọc ra 18 bậc, hai vế. Lưới 4,5° có 90° là
+    tâm ô: thang dọc cho đúng số bậc, một vế, như chính nó xoay ngang."""
+    vertical, horizontal = _page(), _page()
     for k in range(9):
-        cv2.line(g, (100 + k * PITCH_PX, 100), (100 + k * PITCH_PX, 100 + TREAD_PX), 0, 2)
-    (w,) = find_stairs(g, MM)
-    assert (w.n_treads, w.n_flights, w.angle_deg) == (18, 2, 88.0)
+        cv2.line(vertical, (100 + k * PITCH_PX, 100), (100 + k * PITCH_PX, 100 + TREAD_PX), 0, 2)
+    _treads(horizontal, 100, 100, [PITCH_PX] * 8, TREAD_PX)
+    (v,) = find_stairs(vertical, MM)
+    (h,) = find_stairs(horizontal, MM)
+    assert (v.n_treads, v.n_flights, v.angle_deg) == (9, 1, 90.0)
+    assert (h.n_treads, h.n_flights, h.angle_deg) == (9, 1, 0.0)
+    assert v.pitch_mm == h.pitch_mm
 
 
 def test_find_stairs__irregular_pitch_is_not_a_flight() -> None:

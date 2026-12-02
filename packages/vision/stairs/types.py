@@ -17,7 +17,7 @@ CurvedKind = Literal["spiral", "winder", "curved"]
 class Stairwell:
     """Một ô thang thẳng: các vế bậc song song cách đều gộp lại khi cách nhau < 700 mm.
 
-    `pitch_mm`, `angle_deg` lấy từ vế nhiều bậc nhất (góc của nét bậc, bội 4°). `score` là heuristic chưa hiệu chỉnh.
+    `pitch_mm`, `angle_deg` lấy từ vế nhiều bậc nhất (góc của nét bậc, bội 4,5°). `score` là heuristic chưa hiệu chỉnh.
     `merged` = số ô đã nối đầu-đuôi bởi `merge_flights` (1 = chưa nối). Chỉ `kind == "stair"` dùng được ở tầng sau.
     """
 

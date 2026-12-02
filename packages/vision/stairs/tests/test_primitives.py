@@ -8,6 +8,7 @@ import pytest
 from packages.vision.stairs.primitives import (
     angle_gap,
     as_gray,
+    bin_index,
     check_scale,
     groups,
     join_pieces,
@@ -58,6 +59,13 @@ def test_angle_gap__wraps_at_180() -> None:
     """1° và 179° lệch 2°; 0° và 90° lệch 90° (lớn nhất)."""
     assert float(angle_gap(1.0, 179.0)) == pytest.approx(2.0)
     assert float(angle_gap(0.0, 90.0)) == pytest.approx(90.0)
+
+
+def test_bin_index__every_angle_in_exactly_one_cell() -> None:
+    """Lưới 4,5°: 0° và 90° là tâm ô (ô 0, ô 20); 179° quấn về ô 0; biên 2,25° vào đúng một ô (NO-868)."""
+    theta = np.array([0.0, 89.5, 90.0, 90.5, 179.0, 2.25, 2.26, 177.7])
+    assert bin_index(theta, 4.5).tolist() == [0, 20, 20, 20, 0, 0, 1, 39]
+    assert bin_index(np.array([1.5, 88.5, 90.0]), 3.0).tolist() == [0, 30, 30]
 
 
 def test_join_pieces__joins_gap_and_keeps_separate_offsets() -> None:

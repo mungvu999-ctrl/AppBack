@@ -63,6 +63,15 @@ def angle_gap(a: ArrayLike, b: ArrayLike) -> Array:
     return np.abs((np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64) + 90.0) % 180.0 - 90.0)
 
 
+def bin_index(theta_deg: Array, step_deg: float) -> NDArray[np.int64]:
+    """Ô góc gần nhất của từng hướng ∈ [0, 180): tâm ô là bội của `step_deg`, 180° quấn về ô 0.
+
+    Mỗi đoạn vào đúng một ô (NO-868: phép chọn "lệch ≤ nửa ô" đưa đoạn nằm đúng biên vào hai ô kề, nên nét 90° trên lưới
+    4° bị đếm hai lần). `step_deg` phải chia hết 90 để 0° và 90° — hai hướng bản vẽ dùng nhiều nhất — cùng là tâm ô.
+    """
+    return np.round(theta_deg / step_deg).astype(np.int64) % round(180.0 / step_deg)
+
+
 def frame(theta_deg: float) -> tuple[Array, Array]:
     """Khung (u dọc nét, n pháp tuyến) của hướng `theta_deg`; mọi phép chiếu của bộ dò dùng chung quy ước này."""
     r = math.radians(theta_deg)

@@ -48,7 +48,8 @@ async def recount_floor(db: AsyncSession, *, floor_pk: int, clock: Clock) -> boo
             select(FloorDocumentRow).where(FloorDocumentRow.floor_pk == floor_pk).with_for_update(read=True)
         )
     ).scalar_one_or_none()
-    counts = _EMPTY_COUNTS if row is None else layer_counts(document_from_row(row).layer)
+    document = None if row is None else document_from_row(row)
+    counts = _EMPTY_COUNTS if document is None else layer_counts(document.layer, document.dimensions)
 
     # `Row` là tuple nên so thẳng với bộ ba mới: dòng chưa có (`None`) không bao giờ bằng,
     # và `Decimal("238.00") == Decimal("238.00")` bất kể cách viết (cột là `numeric(12,2)`).
@@ -58,13 +59,14 @@ async def recount_floor(db: AsyncSession, *, floor_pk: int, clock: Clock) -> boo
                 ProjectFloorSummary.walls_total,
                 ProjectFloorSummary.walls_reviewed,
                 ProjectFloorSummary.area_m2,
+                ProjectFloorSummary.unreviewed_total,
             ).where(
                 ProjectFloorSummary.project_id == floor.project_id,
                 ProjectFloorSummary.floor_level_id == floor.level_id,
             )
         )
     ).first()
-    if current == (counts.walls_total, counts.walls_reviewed, counts.area_m2):
+    if current == (counts.walls_total, counts.walls_reviewed, counts.area_m2, counts.unreviewed):
         return False
     await set_layer_counts(
         db,
@@ -73,5 +75,6 @@ async def recount_floor(db: AsyncSession, *, floor_pk: int, clock: Clock) -> boo
         walls_total=counts.walls_total,
         walls_reviewed=counts.walls_reviewed,
         area_m2=counts.area_m2,
+        unreviewed=counts.unreviewed,
     )
     return True

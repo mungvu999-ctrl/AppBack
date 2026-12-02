@@ -682,7 +682,7 @@ async def _commit(
             return None
         await _claim(db, request, current=current, layer=nxt.layer)
         await _write_log(db, request, revision=expected + 1, current=current, after=(nxt.layer, dimensions))
-        counts = layer_counts(nxt.layer)
+        counts = layer_counts(nxt.layer, dimensions)
         await set_layer_counts(
             db,
             project_id=request.project_id,
@@ -690,6 +690,7 @@ async def _commit(
             walls_total=counts.walls_total,
             walls_reviewed=counts.walls_reviewed,
             area_m2=counts.area_m2,
+            unreviewed=counts.unreviewed,
         )
         await touch_project(db, project_id=request.project_id, clock=request.clock)
     return WriteResult(expected + 1, nxt.layer, applied=True)

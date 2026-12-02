@@ -156,6 +156,7 @@ def test_summary_without_floors_omits_default_floor_id() -> None:
         "members",
         "hasScale",
         "jobActive",
+        "unreviewedCount",
     }
 
 

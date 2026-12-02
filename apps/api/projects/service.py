@@ -45,6 +45,7 @@ from packages.core.clock import Clock
 from packages.core.error_codes import FORBIDDEN, NOT_FOUND
 from packages.core.errors import ERRORS
 from packages.core.ids import new_id
+from packages.db.locks import lock_project_scope
 from packages.db.models.access import ActivityLog
 from packages.db.models.projects import Project, ProjectMembership
 from packages.storage.port import ObjectStorage
@@ -57,6 +58,9 @@ CURSOR_POSITION: Final = "id"
 
 EDITABLE_FIELDS: Final = ("name", "code", "address")
 """Ba trường #26 được đổi; `null` đã bị `ProjectUpdateIn` chặn nên `None` ở đây là "không gửi"."""
+
+PROJECT_CODE_TAKEN: Final = ERRORS.define("PROJECT_CODE_TAKEN", 409)
+"""BUG-46: mã dự án đã dùng cho một dự án còn sống khác của cùng người tạo; thân mang `field: "code"`."""
 
 
 def _checked[RowT](found: RowT | None) -> RowT:
@@ -89,6 +93,27 @@ async def _live_project(db: AsyncSession, project_id: str) -> Project:
         await db.execute(select(Project).where(Project.id == project_id, Project.deleted_at.is_(None)))
     ).scalar_one_or_none()
     return _checked(found)
+
+
+def _free_code(taken: bool) -> None:
+    """Mã đã có dự án khác dùng → 409 `PROJECT_CODE_TAKEN` kèm `field` để FE báo ngay ở ô Mã."""
+    if taken:
+        raise PROJECT_CODE_TAKEN.error(field="code")
+
+
+async def _claim_code(db: AsyncSession, owner_id: str, code: str, *, project_id: str | None = None) -> None:
+    """Mã dự án duy nhất (không phân biệt hoa thường) trong các dự án còn sống của **cùng người tạo** (BUG-46).
+
+    Phạm vi theo người tạo, không toàn hệ thống: 409 toàn cục sẽ lộ mã dự án của người khác. Khoá
+    tư vấn theo (người tạo, mã) **trước** khi kiểm, nên hai lượt tạo song song (bấm đúp, BUG-52)
+    tuần tự hoá ở đây thay vì cùng thấy "chưa có"; khoá nhả khi giao dịch kết thúc.
+    """
+    key = code.lower()
+    await lock_project_scope(db, "project-code", f"{owner_id}:{key}")
+    clash = [Project.created_by == owner_id, func.lower(Project.code) == key, Project.deleted_at.is_(None)]
+    if project_id is not None:
+        clash.append(Project.id != project_id)
+    _free_code(await db.scalar(select(exists().where(*clash))) is True)
 
 
 async def _floor_parts(
@@ -247,9 +272,11 @@ async def create_project(
 ) -> ProjectOut:
     """#25: dự án mới + người tạo là thành viên + (nếu có cổng) tầng nháp, **một** giao dịch.
 
-    `created_by` lấy từ `sub` của phiên, không từ thân (K05). Không có luật tên duy nhất:
-    hai lượt cùng tên đều 201, không route nào của module này trả 409.
+    `created_by` lấy từ `sub` của phiên, không từ thân (K05). Không có luật tên duy nhất
+    (hai lượt cùng tên đều 201), nhưng `code` thì duy nhất theo người tạo (`_claim_code`, 409).
     """
+    if body.code is not None:
+        await _claim_code(db, principal.user_id, body.code)
     project = Project(
         id=new_id("prj", clock),
         name=body.name,
@@ -311,6 +338,8 @@ async def update_project(
     """
     project = await _live_project(db, project_id)
     changes = _changed_fields(project, body)
+    if "code" in changes:
+        await _claim_code(db, project.created_by, changes["code"], project_id=project.id)
     if changes:
         await _write_changes(db, project, changes, principal, clock)
     return await build_project(db, project, app=app)

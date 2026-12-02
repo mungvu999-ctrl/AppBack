@@ -7,6 +7,7 @@ chính `api_app` (khớp cách `request.app` của route thật sẽ resolve). K
 `service`, `memberships`, `summaries`, `access`, `jobs`.
 """
 
+import asyncio
 import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -15,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.access.kinds import ActivityKind
@@ -250,12 +251,51 @@ async def test_create_project_hook_error_rolls_back_project_and_membership(
 async def test_create_project_twice_with_same_name_both_return_201(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
-    """Không có luật tên duy nhất: hai lượt cùng tên đều 201, không route nào trả 409."""
+    """Không có luật tên duy nhất: hai lượt cùng tên (không mã) đều 201."""
     creator = await make_user(db_session, role="engineer")
     first = await api_client.post(PROJECTS_PATH, json={"name": "Trùng tên"}, headers=headers_of(creator))
     second = await api_client.post(PROJECTS_PATH, json={"name": "Trùng tên"}, headers=headers_of(creator))
     assert (first.status_code, second.status_code) == (201, 201)
     assert first.json()["id"] != second.json()["id"]
+
+
+async def test_create_project_with_taken_code_is_409(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
+    """BUG-46: mã trùng (khác hoa thường) với dự án còn sống của cùng người tạo → 409 `field: code`, không tạo."""
+    creator, other = await make_user(db_session, role="engineer"), await make_user(db_session, role="engineer")
+    await seed_project(db_session, owner=creator, name="Có trước", code="DA-01")
+    gone = await seed_project(db_session, owner=creator, name="Đã xoá", code="DA-02")
+    await db_session.execute(update(Project).where(Project.id == gone.id).values(deleted_at=datetime.now(UTC)))
+    await db_session.commit()
+    taken = await api_client.post(PROJECTS_PATH, json={"name": "Sau", "code": "da-01"}, headers=headers_of(creator))
+    assert (taken.status_code, taken.json()["code"], taken.json()["field"]) == (409, "PROJECT_CODE_TAKEN", "code")
+    reused = await api_client.post(PROJECTS_PATH, json={"name": "Sau", "code": "DA-02"}, headers=headers_of(creator))
+    elsewhere = await api_client.post(PROJECTS_PATH, json={"name": "Khác", "code": "DA-01"}, headers=headers_of(other))
+    assert (reused.status_code, elsewhere.status_code) == (201, 201)
+    count = await db_session.scalar(select(func.count()).where(Project.created_by == creator.id, Project.name == "Sau"))
+    assert count == 1
+
+
+async def test_concurrent_creates_with_same_code_make_one_project(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """BUG-52: năm lượt tạo song song cùng mã (bấm nhanh) → đúng một 201, còn lại 409."""
+    creator = await make_user(db_session, role="engineer")
+    body = {"name": "Bấm nhanh", "code": "DA-NHANH"}
+    responses = await asyncio.gather(
+        *(api_client.post(PROJECTS_PATH, json=body, headers=headers_of(creator)) for _ in range(5))
+    )
+    assert sorted(r.status_code for r in responses) == [201, 409, 409, 409, 409]
+
+
+async def test_update_project_to_taken_code_is_409(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
+    """BUG-46: đổi mã sang mã của dự án khác cùng người tạo → 409; giữ nguyên mã của chính nó → 200."""
+    owner = await make_user(db_session, role="engineer")
+    await seed_project(db_session, owner=owner, name="A", code="DA-A")
+    project = await seed_project(db_session, owner=owner, name="B", code="DA-B")
+    clash = await api_client.patch(project_path(project.id), json={"code": "DA-A"}, headers=headers_of(owner))
+    assert (clash.status_code, clash.json()["code"]) == (409, "PROJECT_CODE_TAKEN")
+    recased = await api_client.patch(project_path(project.id), json={"code": "da-b"}, headers=headers_of(owner))
+    assert (recased.status_code, recased.json()["code"]) == (200, "da-b")
 
 
 # ---------------------------------------------------------------------------

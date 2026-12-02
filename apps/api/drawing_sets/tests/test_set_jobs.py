@@ -23,7 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import analysis, jobs
-from apps.api.drawing_sets.jobs import analyze_set, fail_analysis, publish, send_analyze_after_commit
+from apps.api.drawing_sets.jobs import EMPTY_TEXT_LAYER, analyze_set, fail_analysis, publish, send_analyze_after_commit
 from apps.api.drawing_sets.settings import get_drawing_set_settings
 from apps.api.drawing_sets.tests._set_helpers import DEFAULT_QUEUE
 from apps.api.drawing_sets.tests._set_helpers import broker as broker
@@ -249,7 +249,8 @@ async def _object(storage: LocalDiskStorage, key: str) -> bytes | None:
 async def test_analyze_stores_text_layer_only_for_pdf_pages_with_text(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, sent: Sent
 ) -> None:
-    """NHA-14: trang PDF có chữ thật → `texts/{i}.json` theo khung PNG của trang; PDF không chữ và ảnh PNG → không."""
+    """NHA-14: trang PDF có chữ thật → `texts/{i}.json` theo khung PNG của trang; PDF không chữ và ảnh PNG → lớp rỗng
+    (BUG-30: worker `ml` không phân biệt được khoá vắng với khoá cấm, nên khoá luôn có)."""
     project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
     plain = await _analyzing_set(db_sessionmaker, local_storage)
     vector = make_pdf(PDF_PAGES, ops=b"BT /F2 40 Tf 100 700 Td (+3.600) Tj ET\n")
@@ -268,16 +269,18 @@ async def test_analyze_stores_text_layer_only_for_pdf_pages_with_text(
         assert (item.text, item.confidence) == ("+3.600", 1.0)
         assert item.box.x_max <= width
         assert item.box.y_max <= height
-    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, png, 0)) is None
+    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, png, 0)) == EMPTY_TEXT_LAYER
     plain_project, plain_set, (plain_pdf, _) = plain
-    assert await _object(local_storage, drawing_set_page_text(plain_project, plain_set, plain_pdf, 0)) is None
+    assert (
+        await _object(local_storage, drawing_set_page_text(plain_project, plain_set, plain_pdf, 0)) == EMPTY_TEXT_LAYER
+    )
 
 
-async def test_reanalyze_without_text_layer_deletes_stale_layer(
+async def test_reanalyze_without_text_layer_empties_stale_layer(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, sent: Sent
 ) -> None:
-    """Lượt phân tích lại mà trang không còn lớp chữ dùng được → `texts/{i}.json` cũ bị xoá: không bao giờ có lớp
-    chữ cũ đi cặp với ảnh trang mới."""
+    """Lượt phân tích lại mà trang không còn lớp chữ dùng được → `texts/{i}.json` cũ bị ghi đè bằng lớp rỗng: không
+    bao giờ có lớp chữ cũ đi cặp với ảnh trang mới."""
     project_id, set_id, (pdf, _) = await _analyzing_set(db_sessionmaker, local_storage)
     key = drawing_set_original(project_id, set_id, pdf, "pdf")
     layer_key = drawing_set_page_text(project_id, set_id, pdf, 0)
@@ -285,7 +288,7 @@ async def test_reanalyze_without_text_layer_deletes_stale_layer(
     for data, expected in ((vector, True), (pdf_bytes(PDF_PAGES), False)):
         await local_storage.put(key, data, content_type="application/pdf", max_bytes=len(data))
         assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
-        assert (await _object(local_storage, layer_key) is not None) is expected
+        assert (await _object(local_storage, layer_key) != EMPTY_TEXT_LAYER) is expected
 
 
 @pytest.mark.parametrize("error", [VisionError("FILE_CORRUPT"), pdfium.PdfiumError("textpage")])
@@ -308,7 +311,7 @@ async def test_analyze_text_layer_failure_keeps_page_for_ocr(
     project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
     assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
     assert _read_pages(sent) == [(pdf, 0), (pdf, 1), (png, 0)]
-    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, pdf, 0)) is None
+    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, pdf, 0)) == EMPTY_TEXT_LAYER
 
 
 async def test_analyze_stops_when_set_changed_midway(

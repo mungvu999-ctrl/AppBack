@@ -21,6 +21,7 @@ from apps.api.notifications.tests.support import (
 )
 from packages.db.models.auth import User
 from packages.testing.factories.auth import make_user
+from packages.testing.factories.floors import make_floor
 from packages.testing.factories.notifications import make_notification
 from packages.testing.fixtures.clock import FakeClock
 
@@ -256,3 +257,32 @@ async def test_notifications_list__C15_limit_out_of_range(
     user = await make_user(db_session)
     await db_session.commit()
     assert (await _page(api_client, user, limit=limit)).status_code == 422
+
+
+async def test_notifications_list_resolves_current_floor_name__bug63(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """BUG-63: tầng còn → tên hiện tại (đã đổi sau lúc gửi); tầng đã xoá → tên lúc gửi + " (đã xoá)"; thông báo
+    không gắn tầng giữ nguyên nhãn."""
+    user = await make_user(db_session)
+    project = await seed_project(db_session, owner=user)
+    renamed = await make_floor(db_session, project=project, name="Tầng trệt")
+    gone = await make_floor(db_session, project=project, name="Tầng 1")
+    await db_session.commit()
+    for floor, label in ((renamed, "Tầng cũ"), (gone, "Tầng 1"), (None, "Dự án A")):
+        fake_clock.advance(timedelta(seconds=1))
+        await commit_notify(
+            db_session,
+            fake_clock,
+            user_id=user.id,
+            project_id=project.id,
+            project_name="Dự án A",
+            kind="aiCompleted" if floor else "projectInvite",
+            place="walls" if floor else "projectSettings",
+            floor_level_id=floor.level_id if floor else None,
+            object_label=label,
+        )
+    gone.deleted_at = fake_clock.now()
+    await db_session.commit()
+    labels = [item["objectLabel"] for item in (await get_list(api_client, user)).json()]
+    assert labels == ["Dự án A", "Tầng 1 (đã xoá)", "Tầng trệt"]

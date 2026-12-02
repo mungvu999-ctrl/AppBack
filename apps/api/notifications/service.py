@@ -26,6 +26,7 @@ from packages.core.errors import AppError
 from packages.core.ids import is_id, new_id
 from packages.db.hooks import on_after_commit
 from packages.db.models.auth import User
+from packages.db.models.floors import FloorRow
 from packages.db.models.notifications import INVITE_PLACE, NotificationRow
 from packages.db.models.projects import Project, ProjectMembership
 from packages.messaging.redis import streams_redis_sync
@@ -36,6 +37,8 @@ _log: Final = logging.getLogger(__name__)
 
 DEDUPE_KEY_RE: Final = re.compile(r"[A-Za-z0-9:._-]{1,200}")
 DEDUPE_PREFIX: Final = "notifications:"
+DELETED_FLOOR_SUFFIX: Final = " (đã xoá)"
+"""BUG-63: hậu tố nhãn khi tầng của thông báo không còn (xoá mềm hay đã dọn); không thêm khoá mới cho FE strict."""
 
 
 def dedupe_scope(dedupe_key: str) -> str:
@@ -191,6 +194,25 @@ async def list_notifications(
             tuple_(NotificationRow.created_at, NotificationRow.id) < tuple_(literal(after[0]), literal(after[1]))
         )
     return list((await db.execute(stmt)).scalars())
+
+
+def _floor_label(row: NotificationRow, live: dict[tuple[str, str], str]) -> str:
+    """Tên tầng **hiện tại** nếu tầng còn; không còn → tên lúc gửi (bản chụp) + `DELETED_FLOOR_SUFFIX`."""
+    name = live.get((row.project_id, str(row.floor_level_id)))
+    return name if name is not None else f"{row.object_label}{DELETED_FLOOR_SUFFIX}"
+
+
+async def current_floor_labels(db: AsyncSession, rows: list[NotificationRow]) -> dict[str, str]:
+    """BUG-63: `{id thông báo: nhãn}` cho dòng gắn tầng — `object_label` chỉ là tên lúc gửi, tầng có thể đã đổi tên
+    hay bị xoá sau đó. Một câu SQL cho cả trang; dòng không gắn tầng vắng trong kết quả (giữ nhãn đã lưu)."""
+    pairs = {(row.project_id, row.floor_level_id) for row in rows if row.floor_level_id is not None}
+    if not pairs:
+        return {}
+    stmt = select(FloorRow.project_id, FloorRow.level_id, FloorRow.name).where(
+        tuple_(FloorRow.project_id, FloorRow.level_id).in_(pairs), FloorRow.deleted_at.is_(None)
+    )
+    live = {(project_id, level_id): name for project_id, level_id, name in (await db.execute(stmt)).all()}
+    return {row.id: _floor_label(row, live) for row in rows if row.floor_level_id is not None}
 
 
 async def mark_read(db: AsyncSession, user_id: str, ids: list[str], clock: Clock) -> None:

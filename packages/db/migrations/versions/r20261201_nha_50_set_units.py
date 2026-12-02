@@ -1,7 +1,7 @@
 """set_units
 
 Revision ID: r20261201_nha_50
-Revises: r20261125_nha_06b
+Revises: r20261130_nha_42
 Create Date: 2026-12-01
 
 NHA-50 (NO-702), expand thuần (BE-00 §6.1): `drawing_sets.units_metric`, `units_imperial` — bằng chứng hệ đơn vị đếm
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "r20261201_nha_50"
-down_revision: str | None = "r20261125_nha_06b"
+down_revision: str | None = "r20261130_nha_42"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

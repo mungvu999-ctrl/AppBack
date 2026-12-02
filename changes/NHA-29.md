@@ -92,3 +92,4 @@ Bước 5b, 6, 7: không chạy ở cổng nhanh. Phạm vi kiểm: fast + CI �
   `roof_rects` giữ hộp gần như nằm trọn trong hộp lớn hơn. Gốc: phép phủ chữ nhật không lọc hộp nhỏ bị chứa gần hết
   (`packages/vision/roofs/rects.py`, review `docs/reviews/2026-11-26-feature-nha-07a-set-assembly.md` finding 14). Cần ngưỡng lọc đo trên bộ thật trước khi
   đổi hình học mái đang dựng. Chủ: lát hình học mái (NHA-10x). P3. Mở.
+  **Đóng 01/12/2026** (NHA-52): `_drop_steps` bỏ hộp thò ≤ 300 mm khi phần còn lại vẫn phủ đạt; đo trên 542 tầng thật, xem `changes/NHA-52.md`.

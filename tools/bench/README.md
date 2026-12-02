@@ -59,10 +59,10 @@ ca trượt vì ≥ 3 mốc C) để so số với các lượt trước K-11. L
 
 ## Ghi chú đo: mặc định đồ đạc (L2-N05)
 
-Mặc định `detect_furniture` lệch giữa các tầng: cài đặt dự án `False` (`project_settings`, migration `qt_furn_toggle`),
-còn `BuildStepPayload.detect_furniture` mặc định `True` cho thông điệp cũ vắng trường. Luồng thường luôn truyền giá trị
-dự án nên số đo trên `main` theo `False`; thông điệp tồn trong hàng đợi cũ hoặc stack tích hợp (f14) có thể dựng đồ.
-Ghi trong báo cáo đo mặc định nào đang chạy và hàng đợi có trống không (L2-N06). Chốt một mặc định: theo K-20.
+Mặc định `detect_furniture` nay bật ở mọi tầng (NHA-42 chốt K-20): cài đặt dự án `True` cho dự án chưa có dòng và
+dòng tạo mới (migration `nha_42`), `BuildStepPayload.detect_furniture` cũng `True`. Dòng `project_settings` lưu trước
+NHA-42 giữ giá trị đã ghi (thường `False`), nên dự án cũ vẫn có thể chạy không đồ đạc. Ghi trong báo cáo đo giá trị
+`detect_furniture` của dự án đo và hàng đợi có trống không (L2-N06).
 
 ## Test
 

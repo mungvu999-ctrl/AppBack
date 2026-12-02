@@ -6,7 +6,7 @@ Create Date: 2026-12-02
 
 QA-BE, expand thuần (BE-00 §6.1), hai cột NOT NULL + `server_default 0` (dòng cũ nhận 0, mã cũ không biết cột vẫn
 chèn được; không backfill):
-- `floors.version` (BUG-36) — bộ đếm khoá lạc quan (`version_id_col` của `FloorRow`);
+- `floors.version` (BUG-36) — phiên bản các trường người dùng sửa của tầng (#34, #13 tăng tường minh);
 - `project_floor_summaries.unreviewed_total` (BUG-29) — mục AI chưa duyệt của tầng. Dòng cũ 0 tới lượt ghi hay lượt
   đối chiếu (`recount_floor`) kế tiếp, nên trạng thái "xong" của dự án cũ giữ luật chỉ-tường tới lúc đó.
 """

@@ -67,7 +67,9 @@ def _restorable(rows: Sequence[FloorRow], clock: Clock) -> FloorRow | None:
 
 def _apply_restore(row: FloorRow, body: FloorCreateIn) -> None:
     """Khôi phục một dòng xoá mềm: bỏ ẩn (cả ẩn 3D, như tầng mới), bỏ dấu mặt cắt (HS-03: tầng tạo lại là một
-    mặt bằng mới, dấu cũ thuộc về bản vẽ đã xoá), ghi lại nội dung theo thân, giữ `pk`."""
+    mặt bằng mới, dấu cũ thuộc về bản vẽ đã xoá), ghi lại nội dung theo thân, giữ `pk`; tăng `version` (BUG-36) để thẻ
+    còn giữ bản trước khi xoá nhận 409 thay vì đè nội dung mới."""
+    row.version += 1
     row.deleted_at = None
     row.hidden_in_3d = False
     row.is_section = False
@@ -227,10 +229,12 @@ def _check_matches_set(rows: Sequence[FloorRow], floor_ids: Sequence[str]) -> No
 
 
 def _apply_orders(rows: Sequence[FloorRow], changed: dict[str, int]) -> None:
-    """Ghi `floor_order` mới lên các dòng ORM đã khoá (đồng bộ, gọi ngay sau `await`)."""
+    """Ghi `floor_order` mới lên các dòng ORM đã khoá (đồng bộ, gọi ngay sau `await`); tầng đổi thứ tự tăng `version`
+    (BUG-36) để thẻ còn giữ thứ tự cũ nhận 409 ở #34."""
     for row in rows:
         if row.level_id in changed:
             row.floor_order = changed[row.level_id]
+            row.version += 1
 
 
 async def reorder_floors(
@@ -306,9 +310,14 @@ def _changed_fields(row: FloorRow, body: FloorPatchIn) -> dict[str, object]:
 
 
 def _apply_changes(row: FloorRow, changes: dict[str, object]) -> None:
-    """Ghi các khoá đã đổi lên dòng; `order` dây ↔ `floor_order` của model."""
+    """Ghi các khoá đã đổi lên dòng (`order` dây ↔ `floor_order` của model) và tăng `version` một (BUG-36).
+
+    Chỉ lượt người dùng sửa tầng (#34, #13, khôi phục ở #10) tăng `version`, tường minh: lớp không gian (#35), pipeline,
+    dựng bộ hồ sơ không ghi dòng `floors` hay không được tính là "người khác sửa tầng này".
+    """
     for field, value in changes.items():
         setattr(row, "floor_order" if field == "order" else field, value)
+    row.version += 1
 
 
 async def patch_floor(
@@ -325,7 +334,7 @@ async def patch_floor(
     """#34: `{}` hay giá trị không đổi → 200 không ghi, không nhật ký (B2-03 [6]).
 
     Có `if_match` thì so với `version` của dòng đã khoá (409 khi lệch, kể cả thân không đổi gì: thẻ đó đang xem dữ
-    liệu cũ); không có thì last-write-wins. Mỗi lượt ghi thật tăng `version` (`version_id_col`).
+    liệu cũ); không có thì last-write-wins. Mỗi lượt ghi thật tăng `version` (`_apply_changes`).
     """
     _check_path_body_id(level_id, body.id)
     await lock_project_floors(db, project_id)

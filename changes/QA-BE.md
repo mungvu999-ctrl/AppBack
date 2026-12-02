@@ -11,7 +11,8 @@ thêm BUG-29 (đếm mục chưa duyệt), BUG-56 (tên tệp lỗi của bộ h
 - BUG-46/52: mã dự án duy nhất (không phân biệt hoa thường) trong dự án còn sống của cùng người tạo, khoá tư vấn theo
   (người tạo, mã); trùng → 409 `PROJECT_CODE_TAKEN` `field: "code"`. `Idempotency-Key` của #25 vốn đã có.
 - BUG-40/41: nginx `server_tokens off`, `Permissions-Policy`, `limit_req` theo IP cho `/api/*` (30 r/s, burst 200).
-- BUG-36: `floors.version` (`version_id_col`), `If-Match` tuỳ chọn ở #34, 409 `VERSION_CONFLICT`; phiên bản đi qua
+- BUG-36: `floors.version` (chỉ #34 sửa tầng và #13 sắp lại tăng, tường minh — lượt ghi nền như #35, pipeline, dựng bộ
+  hồ sơ không tăng), `If-Match` tuỳ chọn ở #34, 409 `VERSION_CONFLICT`; phiên bản đi qua
   header (`X-Floor-Versions` ở #12, `ETag` ở #34) vì `FloorSchema` của FE là `.strict()`.
 - BUG-63: #19 dựng `objectLabel` của thông báo gắn tầng theo tên tầng hiện tại; tầng đã xoá → tên lúc gửi + " (đã xoá)".
 - BUG-29: `project_floor_summaries.unreviewed_total` (mục AI chưa duyệt: tường, ô mở, phòng, đồ đạc, kích thước); N1 thêm

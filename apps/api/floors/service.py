@@ -23,6 +23,7 @@ from apps.api.projects.summaries import register_floor, set_floor_orders, touch_
 from apps.api.projects.wire import FloorOut
 from packages.core.clock import Clock
 from packages.core.error_codes import NOT_FOUND, PATH_BODY_MISMATCH
+from packages.core.errors import VersionConflictError
 from packages.db.errors import unique_violation
 from packages.db.models.floors import FloorRow
 
@@ -269,6 +270,13 @@ def _check_path_body_id(level_id: str, body_id: str | None) -> None:
         raise PATH_BODY_MISMATCH.error(field="id")
 
 
+def _check_version(row: FloorRow, if_match: int | None) -> None:
+    """BUG-36: `If-Match` khác `version` hiện tại → 409 `VERSION_CONFLICT` (W20, `remoteChanges: []`) kèm
+    `currentVersion`; vắng `If-Match` → last-write-wins như cũ, để FE chưa gửi header vẫn chạy."""
+    if if_match is not None and if_match != row.version:
+        raise VersionConflictError(current_version=row.version, remote_changes=())
+
+
 def _changed_fields(row: FloorRow, body: FloorPatchIn) -> dict[str, object]:
     """Khoá có mặt trong thân #34 mà khác hiện trạng; `{}` hay giá trị trùng → rỗng.
 
@@ -312,12 +320,18 @@ async def patch_floor(
     clock: Clock,
     *,
     app: object | None,
+    if_match: int | None = None,
 ) -> FloorOut:
-    """#34: last-write-wins; `{}` hay giá trị không đổi → 200 không ghi, không nhật ký (B2-03 [6])."""
+    """#34: `{}` hay giá trị không đổi → 200 không ghi, không nhật ký (B2-03 [6]).
+
+    Có `if_match` thì so với `version` của dòng đã khoá (409 khi lệch, kể cả thân không đổi gì: thẻ đó đang xem dữ
+    liệu cũ); không có thì last-write-wins. Mỗi lượt ghi thật tăng `version` (`version_id_col`).
+    """
     _check_path_body_id(level_id, body.id)
     await lock_project_floors(db, project_id)
     found = await get_floor(db, project_id=project_id, level_id=level_id, for_update=True)
     row = _checked_floor(found)
+    _check_version(row, if_match)
     changes = _changed_fields(row, body)
     if changes:
         _apply_changes(row, changes)

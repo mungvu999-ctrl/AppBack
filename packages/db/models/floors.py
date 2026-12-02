@@ -10,6 +10,8 @@ cho người dùng là `apps/api/floors` (422 theo [2]), không phải DB.
 `hidden_in_3d` (FE3D-B3): tầng bị ẩn khỏi cảnh 3D, mặc định `false`.
 `is_section` (HS-03): bản vẽ của dòng này là mặt cắt chứ không phải mặt bằng một tầng, mặc định `false`;
 đề xuất cho cả nhà (`apps/api/drawing_sets`) đọc cốt trên nó thay vì coi nó là một sàn.
+`version` (BUG-36): bộ đếm khoá lạc quan của SQLAlchemy (`version_id_col`) — mọi lượt ghi ORM lên dòng tăng nó một,
+#34 so nó với `If-Match` để hai thẻ cùng sửa không đè nhau im lặng. Dòng cũ bắt đầu từ 0.
 """
 
 from typing import Final
@@ -38,6 +40,9 @@ class FloorRow(Base, TimestampMixin, SoftDeleteMixin):
     hidden_in_3d: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     is_section: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_by: Mapped[str] = mapped_column(Text)
+    version: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+
+    __mapper_args__ = {"version_id_col": version}  # noqa: RUF012 — khai báo mapper của SQLAlchemy, không phải trạng thái
 
     __table_args__ = (
         CheckConstraint("level_id ~ '^L-[0-9A-Z]{10,64}$'", name="level_id_format"),

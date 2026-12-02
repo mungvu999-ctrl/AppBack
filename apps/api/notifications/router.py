@@ -67,7 +67,11 @@ async def notifications_list(
         response.headers[NEXT_CURSOR_HEADER] = encode_cursor(
             LIST_OP, {"user": principal.user_id}, {"at": last.created_at.isoformat(), "id": last.id}
         )
-    return [NotificationOut.model_validate(notification_wire(row)) for row in rows]
+    labels = await service.current_floor_labels(db, rows)
+    return [
+        NotificationOut.model_validate({**notification_wire(row), "objectLabel": labels.get(row.id, row.object_label)})
+        for row in rows
+    ]
 
 
 @router.post("/notifications/read", status_code=204, response_class=Response, response_model=None)

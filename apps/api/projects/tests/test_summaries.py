@@ -46,6 +46,7 @@ class Floor:
     area: Decimal | None = None
     upload: bool = True
     state: str = "completed"
+    unreviewed: int = 0
 
 
 async def _project(db: AsyncSession, floors: list[Floor]) -> Project:
@@ -60,6 +61,7 @@ async def _project(db: AsyncSession, floors: list[Floor]) -> Project:
             walls_total=floor.total,
             walls_reviewed=floor.reviewed,
             area_m2=floor.area,
+            unreviewed=floor.unreviewed,
         )
         await set_upload_state(
             db,
@@ -169,6 +171,23 @@ async def test_rollup_sums_areas_and_walls(
     ]
     rollup = await _rollup(db_sessionmaker, (await _project(db_session, floors)).id)
     assert (rollup.area_m2, rollup.walls_total, rollup.walls_reviewed) == (Decimal("11.75"), 5, 3)
+
+
+async def test_rollup_is_done_only_without_unreviewed_items__bug29(
+    db_session: AsyncSession, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """BUG-29: mọi tường đã duyệt nhưng còn cửa/phòng/kích thước AI chưa duyệt → `qc`, không `done`/`approved`;
+    `unreviewed` là tổng các tầng và tầng còn mục chưa duyệt được mở trước."""
+    floors = [Floor(total=2, reviewed=2), Floor(OTHER, order=1, total=1, reviewed=1, unreviewed=3)]
+    rollup = await _rollup(db_sessionmaker, (await _project(db_session, floors)).id)
+    assert (rollup.status, rollup.legacy_status, rollup.unreviewed, rollup.default_floor_id) == (
+        "qc",
+        "draft",
+        3,
+        OTHER,
+    )
+    clean = await _rollup(db_sessionmaker, (await _project(db_session, [Floor(total=2, reviewed=2)])).id)
+    assert (clean.status, clean.legacy_status, clean.unreviewed) == ("done", "approved", 0)
 
 
 async def test_default_floor_id_prefers_unreviewed_then_order_then_id(

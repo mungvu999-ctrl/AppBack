@@ -13,6 +13,7 @@ _EXPECTED_PAIRS = {
     ("s3:GetObject", "projects/*/floors/*/uploads/*/pages/*"),
     ("s3:GetObject", "projects/*/floors/*/uploads/*/runs/*/preprocess/vectors.json"),  # UX41-B1
     ("s3:GetObject", "projects/*/drawing-sets/*/files/*/pages/*"),  # K-32a: ảnh trang bộ hồ sơ
+    ("s3:GetObject", "projects/*/drawing-sets/*/files/*/texts/*"),  # NHA-14/BUG-30: lớp chữ PDF của trang
     ("s3:GetObject", "ml/models/*"),
     ("s3:GetObject", "ml/datasets/*"),
     ("s3:PutObject", "projects/*/floors/*/uploads/*/runs/*"),
@@ -59,8 +60,8 @@ def _statement_pairs(statement: dict) -> list[tuple[str, str]]:
 
 
 def test_minio_ml_policy_exact_read_write_pairs() -> None:
-    """Tập cặp (GetObject/PutObject, tiền tố) đúng **bằng** 8 cặp của hợp đồng §4 (UX41-B1 thêm `vectors.json`,
-    K-32a thêm ảnh trang và kết quả đọc của bộ hồ sơ)."""
+    """Tập cặp (GetObject/PutObject, tiền tố) đúng **bằng** 9 cặp của hợp đồng §4 (UX41-B1 thêm `vectors.json`,
+    K-32a thêm ảnh trang và kết quả đọc của bộ hồ sơ, BUG-30 thêm lớp chữ trang)."""
     policy = _load_policy("ml-policy.json")
     all_pairs = {
         pair

@@ -33,7 +33,13 @@ from apps.api.drawing_sets.errors import (
 )
 from apps.api.drawing_sets.jobs import send_analyze_after_commit
 from apps.api.drawing_sets.set_read import load_set, set_wire
-from apps.api.drawing_sets.set_schemas import CreateSetBody, DrawingSetFileOut, DrawingSetOut, SetChunkBody
+from apps.api.drawing_sets.set_schemas import (
+    CreateSetBody,
+    DrawingSetFileOut,
+    DrawingSetOut,
+    FileDeclIn,
+    SetChunkBody,
+)
 from apps.api.drawings.complete import _Chunk, _concat, _EndMarker, _page_count, _read_head
 from apps.api.drawings.errors import UPLOAD_CHUNKS_CHANGED
 from apps.api.drawings.settings import get_drawings_settings
@@ -95,6 +101,34 @@ class _Built:
     page_count: int
 
 
+def _declared_problem(declared: FileDeclIn) -> str | None:
+    """Lỗi khai của một tệp N54 (BUG-56): rỗng → `EMPTY_FILE`, `.dwg` → `CAD_NOT_SUPPORTED`, đuôi/MIME không phải
+    ảnh hay PDF → `NOT_AN_IMAGE`; hợp lệ → `None`. Magic bytes vẫn chỉ kiểm ở N56 (K14)."""
+    if declared.size_bytes == 0:
+        return "EMPTY_FILE"
+    try:
+        declared_kind(declared.file_name, declared.mime_type)
+    except AppError as exc:
+        return "CAD_NOT_SUPPORTED" if exc.code is CAD_NOT_SUPPORTED else "NOT_AN_IMAGE"
+    return None
+
+
+def _check_declared(files: Sequence[FileDeclIn]) -> None:
+    """Mọi tệp khai lỗi → **một** 422 mang `files: [{index, name, code}]` (BUG-56), mã giữ như cũ theo tệp lỗi đầu:
+    rỗng → `VALIDATION` `field: files.<i>.sizeBytes`, `.dwg` → `CAD_NOT_SUPPORTED`, đuôi lạ → `FILE_TYPE_MISMATCH`."""
+    problems = tuple(
+        (index, declared.file_name, problem)
+        for index, declared in enumerate(files)
+        if (problem := _declared_problem(declared)) is not None
+    )
+    if not problems:
+        return
+    index, _, first = problems[0]
+    if first == "EMPTY_FILE":
+        raise VALIDATION.error(field=f"files.{index}.sizeBytes", files=problems)
+    raise (CAD_NOT_SUPPORTED if first == "CAD_NOT_SUPPORTED" else FILE_TYPE_MISMATCH).error(files=problems)
+
+
 async def create_set(
     db: AsyncSession,
     storage: ObjectStorage,
@@ -106,12 +140,13 @@ async def create_set(
 ) -> DrawingSetOut:
     """N54 — mở một bộ `receiving` với các tệp đã khai; 201.
 
-    Lỗi: `CAD_NOT_SUPPORTED` (U12), `FILE_TYPE_MISMATCH` (U08; MIME rỗng được nhận — U09), 422 `field`
+    Lỗi: `CAD_NOT_SUPPORTED` (U12), `FILE_TYPE_MISMATCH` (U08; MIME rỗng được nhận — U09), tệp rỗng 422 `VALIDATION`
+    — ba lỗi khai này kèm `files` liệt kê mọi tệp lỗi (BUG-56, `_check_declared`); 422 `field`
     `files.<i>.sizeBytes` (tệp quá `UPLOAD_MAX_BYTES`) hay `files` (cả bộ quá `SET_BYTES_MAX`).
     """
     settings = get_drawings_settings()
+    _check_declared(body.files)
     for index, declared in enumerate(body.files):
-        declared_kind(declared.file_name, declared.mime_type)
         if declared.size_bytes > settings.upload_max_bytes:
             raise VALIDATION.error(field=f"files.{index}.sizeBytes")
     if sum(declared.size_bytes for declared in body.files) > SET_BYTES_MAX:

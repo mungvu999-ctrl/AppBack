@@ -309,3 +309,29 @@ def test_remote_change_bad_changed_by_rejected(changed_by: str) -> None:
 def test_remote_change_bad_field_rejected(name: str, value: object) -> None:
     with pytest.raises(ValueError, match=name):
         _change(**{name: value})
+
+
+def test_files_param_goes_to_wire_as_objects__bug56() -> None:
+    """BUG-56: `files` (bộ ba index, tên, mã) ra dây thành `[{index, name, code}]`."""
+    err = error_codes.VALIDATION.error(field="files.1.sizeBytes", files=((1, "empty.jpg", "EMPTY_FILE"),))
+    assert err.wire_params() == {
+        "field": "files.1.sizeBytes",
+        "files": [{"index": 1, "name": "empty.jpg", "code": "EMPTY_FILE"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (),
+        [(0, "a", "EMPTY_FILE")],
+        ((0, "a", "BAD"),),
+        ((-1, "a", "EMPTY_FILE"),),
+        ((0, "", "EMPTY_FILE"),),
+        ((0, "a"),),
+    ],
+)
+def test_files_param_rejects_malformed_values(files: object) -> None:
+    """Rỗng, không phải tuple, mã lạ, chỉ số âm, tên rỗng, thiếu phần tử → `ValueError` (lỗi lập trình)."""
+    with pytest.raises(ValueError, match="files"):
+        error_codes.VALIDATION.error(files=files)

@@ -18,6 +18,7 @@ resolver 127.0.0.11 valid=10s;
 
 include /etc/nginx/appback/snippets/access_log_files_map.conf;
 include /etc/nginx/appback/snippets/streams_conn_zone.conf;
+include /etc/nginx/appback/snippets/http_hardening.conf;
 
 server {
     listen 8080 default_server;

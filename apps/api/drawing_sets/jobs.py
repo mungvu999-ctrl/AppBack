@@ -71,6 +71,10 @@ trước khi co về `PAGE_MAX_PIXELS` (NO-567); dưới trần riêng của Pil
 READ_PROGRESS: Final = 40
 """Tiến độ khi đã dựng xong trang và đang chờ worker `ml` đọc (N57 hiện cho người dùng)."""
 TEXT_FAMILY: Final = "dimensionReading"
+EMPTY_TEXT_LAYER: Final = text_to_json(TextResult(items=()))
+"""Lớp chữ của trang không có chữ PDF (ảnh, trang quét): worker `ml` OCR như cũ. Ghi thay vì để vắng vì khoá `ml`
+không có `s3:ListBucket`, nên GET một khoá vắng trả `AccessDenied` chứ không phải `NoSuchKey` — lỗi đó làm hỏng cả
+lượt đọc và mọi trang thành "Khác · không đọc được chữ" (BUG-30)."""
 PUBLISH_SAFETY_DELAY_S: Final = READ_BUDGET_S + 120.0
 """Hạn của `drawing_set.publish` trễ gửi kèm lượt đọc (NO-565): ngân sách OCR + 2 phút cho trang cuối và hàng chờ,
 vẫn dưới mốc treo 15 phút (`drawing_set_analysis_stall_s`). Publish no-op khi bộ không còn `analyzing` (J06), nên
@@ -189,12 +193,10 @@ async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, fil
             continue
         key = drawing_set_page(project_id, set_id, file.id, index)
         await storage.put(key, png, content_type="image/png", max_bytes=len(png))
+        # Luôn ghi (ghi đè cả lớp chữ cũ của lượt phân tích lại): rỗng khi trang không có chữ PDF (BUG-30).
+        layer = EMPTY_TEXT_LAYER if text_layer is None else text_layer
         text_key = drawing_set_page_text(project_id, set_id, file.id, index)
-        if text_layer is None:
-            # Lượt phân tích lại: lớp chữ cũ không được đi cặp với ảnh mới (xoá vắng là no-op).
-            await storage.delete(text_key)
-        else:
-            await storage.put(text_key, text_layer, content_type="application/json", max_bytes=len(text_layer))
+        await storage.put(text_key, layer, content_type="application/json", max_bytes=len(layer))
         written.append(index)
     return written
 

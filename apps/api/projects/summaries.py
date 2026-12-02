@@ -50,6 +50,7 @@ _EMPTY_ROLLUP: Final = ProjectRollup(
 _DEFAULTS: Final[dict[str, Any]] = {
     "walls_total": 0,
     "walls_reviewed": 0,
+    "unreviewed_total": 0,
     "area_m2": None,
     "has_upload": False,
     "pipeline_state": "none",
@@ -145,13 +146,15 @@ async def set_layer_counts(
     walls_total: int,
     walls_reviewed: int,
     area_m2: Decimal | None,
+    unreviewed: int = 0,
 ) -> None:
-    """Ghi số tường và diện tích của một tầng; số âm hay `walls_reviewed > walls_total` → `ValueError`.
+    """Ghi số tường, diện tích và số mục AI chưa duyệt (BUG-29) của một tầng; số âm hay `walls_reviewed > walls_total`
+    → `ValueError`.
 
     Kiểm **trước** khi ghi chứ không để `CHECK` của DB ném: `IntegrityError` làm hỏng cả
     giao dịch của người gọi, còn `ValueError` để họ trả 422 và làm tiếp việc khác.
     """
-    if walls_total < 0 or walls_reviewed < 0 or (area_m2 is not None and area_m2 < 0):
+    if min(walls_total, walls_reviewed, unreviewed) < 0 or (area_m2 is not None and area_m2 < 0):
         raise ValueError(f"số đếm âm: walls_total={walls_total}, walls_reviewed={walls_reviewed}, area_m2={area_m2}")
     if walls_reviewed > walls_total:
         raise ValueError(f"walls_reviewed={walls_reviewed} lớn hơn walls_total={walls_total}")
@@ -159,7 +162,12 @@ async def set_layer_counts(
         db,
         project_id,
         floor_level_id,
-        {"walls_total": walls_total, "walls_reviewed": walls_reviewed, "area_m2": area_m2},
+        {
+            "walls_total": walls_total,
+            "walls_reviewed": walls_reviewed,
+            "area_m2": area_m2,
+            "unreviewed_total": unreviewed,
+        },
     )
 
 
@@ -194,14 +202,22 @@ async def touch_project(db: AsyncSession, *, project_id: str, clock: Clock) -> N
 
 
 def _derive_status(
-    floor_count: int, walls_total: int, walls_reviewed: int, *, no_upload: bool, running: bool, failed: bool
+    floor_count: int,
+    walls_total: int,
+    walls_reviewed: int,
+    *,
+    no_upload: bool,
+    running: bool,
+    failed: bool,
+    unreviewed: int = 0,
 ) -> tuple[SummaryStatus, ProjectStatus]:
     """Suy `(status, legacy_status)` từ bộ cờ của một dự án — một chỗ, đúng thứ tự xét ở [6].
 
     Đã có tường thì chỉ lượt đang chạy mới giữ `processing`: tầng trống hay lượt mới nhất
     hỏng không làm tường sẵn có hết cần duyệt (U10, H-15 ghi "Đang xử lý" khi chưa chạy).
+    BUG-29: "xong" còn đòi không mục AI nào chưa duyệt (`unreviewed`) — cửa, phòng, đồ đạc, kích thước — như màn Xuất.
     """
-    all_reviewed = walls_total > 0 and walls_reviewed == walls_total
+    all_reviewed = walls_total > 0 and walls_reviewed == walls_total and unreviewed == 0
     status: SummaryStatus = "done"
     if not all_reviewed:
         not_started = walls_total == 0 and (floor_count == 0 or no_upload or failed)
@@ -229,7 +245,7 @@ async def project_rollups(db: AsyncSession, project_ids: Sequence[str]) -> dict[
     if not project_ids:
         return {}
     summary = ProjectFloorSummary
-    reviewed_all = summary.walls_reviewed >= summary.walls_total
+    reviewed_all = and_(summary.walls_reviewed >= summary.walls_total, summary.unreviewed_total == 0)
     # Tầng đã chạy pipeline mà tài liệu chưa có tỉ lệ thật → diện tích là số px, không phải m².
     scale_source = func.coalesce(FloorDocumentRow.scale_source, "none")
     no_scale = and_(summary.has_upload, scale_source.not_in(_REAL_SCALE_SOURCES))
@@ -240,6 +256,7 @@ async def project_rollups(db: AsyncSession, project_ids: Sequence[str]) -> dict[
             func.coalesce(func.sum(summary.area_m2), 0).label("area_m2"),
             func.sum(summary.walls_total).label("walls_total"),
             func.sum(summary.walls_reviewed).label("walls_reviewed"),
+            func.sum(summary.unreviewed_total).label("unreviewed"),
             func.bool_or(~summary.has_upload).label("no_upload"),
             func.bool_or(summary.pipeline_state.in_(_RUNNING_STATES)).label("running"),
             func.bool_or(summary.pipeline_state == "failed").label("failed"),
@@ -275,6 +292,7 @@ async def project_rollups(db: AsyncSession, project_ids: Sequence[str]) -> dict[
             no_upload=row.no_upload,
             running=row.running,
             failed=row.failed,
+            unreviewed=row.unreviewed,
         )
         rollups[row.project_id] = ProjectRollup(
             floor_count=row.floor_count,
@@ -286,5 +304,6 @@ async def project_rollups(db: AsyncSession, project_ids: Sequence[str]) -> dict[
             default_floor_id=row.default_floor_id,
             has_scale=not row.no_scale,
             job_active=row.running,
+            unreviewed=row.unreviewed,
         )
     return rollups

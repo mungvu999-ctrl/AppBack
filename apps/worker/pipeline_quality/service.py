@@ -144,7 +144,7 @@ def _critical_count(report: RunQualityReport) -> int:
     )
 
 
-NOTICE_CODES: Final = frozenset({"OPENING_SIZE_IMPLAUSIBLE", "ROOM_AREA_TEXT_MISMATCH"})
+NOTICE_CODES: Final = frozenset({"OPENING_SIZE_IMPLAUSIBLE", "ROOM_AREA_TEXT_MISMATCH", "NOT_A_FLOOR_PLAN_LIKELY"})
 """Mã kiểm mức nhắc được đưa tới người dùng (K-15, K-16). Danh sách trắng, không phải "mọi kiểm `critical:false`": đo
 replay 96 ca, `ROOMS_WITHOUT_DOOR` bản không chặn có ở 41 ca (cả `OPEN_ENVELOPE`, `MULTIPLE_PLANS` không chặn nữa), hiện
 hết sẽ là nhắc chung chung ở nửa số tầng. Thêm mã (`ROTATED_PLAN`…) khi FE có câu riêng."""
@@ -245,6 +245,7 @@ async def run_quality(
         area_notes=() if built is None else built.area_notes,
         area_labels=() if built is None else built.area_labels,
         page_unavailable=built is not None and built.page_unavailable,
+        text_shape=None if built is None else built.text_shape,
     )
     key = run_artifact(ctx.project_id, ctx.level_id, ctx.upload_id, payload.run_id, STEP, QUALITY_ARTIFACT)
     await storage.put(key, report.to_json_bytes(), content_type="application/json", max_bytes=QUALITY_REPORT_MAX_BYTES)

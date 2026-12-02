@@ -151,7 +151,7 @@ ScaleBasis = Literal["chain", "paired", "note", "door", "wallThickness", "defaul
 
 _SCALE_BASES: Final = frozenset(get_args(ScaleBasis))
 _OPTIONAL_KEYS: Final = frozenset(
-    {"scaleBasis", "scaleChecks", "labelOrientation", "areaNotes", "areaLabels", "pageUnavailable"}
+    {"scaleBasis", "scaleChecks", "labelOrientation", "areaNotes", "areaLabels", "pageUnavailable", "textShape"}
 )
 """Khoá gốc tuỳ chọn: `layer.json` dựng trước QT-SCALE không có `scaleBasis` vẫn đọc được."""
 
@@ -198,6 +198,9 @@ class BuiltLayer:
     """BENCH3D-24: các số "N m²" (≥ `AREA_NOTE_MIN_M2`) OCR đọc trên bản vẽ (`area_notes`) cho `AREA_TEXT_MISMATCH`."""
     area_labels: tuple[AreaLabel, ...] = ()
     """K-16: mọi chữ "N m²" kèm vị trí (`area_labels`) cho `ROOM_AREA_TEXT_MISMATCH`; rỗng khi không có."""
+    text_shape: Mapping[str, int] = field(default_factory=dict)
+    """BUG-26: `{count, sentences}` — số chữ OCR và số chữ dạng câu (`text_shape`) cho `NOT_A_FLOOR_PLAN_LIKELY`;
+    rỗng khi không có chữ nào."""
     page_unavailable: bool = False
     """L2-N02: lượt có trang nhưng không đọc được raster (trang/`walls.png` vắng, quá trần, hỏng) nên dựng ở chế độ suy
     giảm (không đọc cánh cửa, không bỏ tường ký hiệu cửa); quality báo `PAGE_RASTER_UNAVAILABLE`."""
@@ -224,6 +227,8 @@ class BuiltLayer:
             payload["areaLabels"] = [{"x": a.x_mm, "y": a.y_mm, "m2": a.m2} for a in self.area_labels]
         if self.page_unavailable:
             payload["pageUnavailable"] = True
+        if self.text_shape:
+            payload["textShape"] = dict(self.text_shape)
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
 
     @classmethod
@@ -271,6 +276,7 @@ class BuiltLayer:
             area_notes=tuple(float(x) for x in notes),
             area_labels=_area_labels_of(payload.get("areaLabels", [])),
             page_unavailable=_optional_flag(payload, "pageUnavailable"),
+            text_shape=_text_shape_of(payload.get("textShape", {})),
         )
 
 
@@ -280,6 +286,20 @@ def _optional_flag(payload: Mapping[str, object], key: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"layer.json {key} lạ: {value!r}")
     return value
+
+
+def _text_shape_of(raw: object) -> dict[str, int]:
+    """`textShape` của `layer.json`: `{}` hay `{count, sentences}` nguyên ≥ 0, `sentences ≤ count`; sai → lỗi."""
+    if raw == {}:
+        return {}
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != _TEXT_SHAPE_KEYS
+        or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in raw.values())
+        or raw["sentences"] > raw["count"]
+    ):
+        raise ValueError(f"layer.json textShape lạ: {raw!r}")
+    return {key: int(raw[key]) for key in sorted(_TEXT_SHAPE_KEYS)}
 
 
 def _area_labels_of(raw: object) -> tuple[AreaLabel, ...]:
@@ -1034,6 +1054,7 @@ def build_layer(
         scale_basis=basis,
         scale_checks=checks,
         label_orientation=label_orientation(texts),
+        text_shape=text_shape(texts),
         area_notes=area_notes(texts),
         area_labels=area_labels(texts, float(scale)),
     )
@@ -1059,6 +1080,21 @@ def label_orientation(texts: Sequence[TextPx]) -> dict[str, int]:
         vertical += height >= _TEXT_ASPECT * width
         horizontal += width >= _TEXT_ASPECT * height
     return {"vertical": vertical, "horizontal": horizontal} if vertical + horizontal else {}
+
+
+_TEXT_SHAPE_KEYS: Final = frozenset({"count", "sentences"})
+SENTENCE_MIN_WORDS: Final = 3
+SENTENCE_MIN_CHARS: Final = 12
+"""Một chữ OCR "dạng câu" (BUG-26): ≥ 3 từ và ≥ 12 ký tự — dòng chữ giao diện, đoạn văn; nhãn phòng, số kích thước của
+mặt bằng thường ngắn hơn."""
+
+
+def text_shape(texts: Sequence[TextPx]) -> dict[str, int]:
+    """`{count, sentences}` của chữ OCR cả trang (BUG-26); không chữ nào → `{}`."""
+    if not texts:
+        return {}
+    sentences = sum(1 for t in texts if len(t.text.split()) >= SENTENCE_MIN_WORDS and len(t.text) >= SENTENCE_MIN_CHARS)
+    return {"count": len(texts), "sentences": sentences}
 
 
 AREA_NOTE_MIN_M2: Final = 25.0

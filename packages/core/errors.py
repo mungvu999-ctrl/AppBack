@@ -52,6 +52,27 @@ _STEP_IDS: Final = frozenset(step for step, _ in PIPELINE_STEPS)
 _FIELD_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*")
 
 
+FILE_PROBLEM_CODES: Final = frozenset({"EMPTY_FILE", "NOT_AN_IMAGE", "CAD_NOT_SUPPORTED"})
+"""BUG-56: mã lỗi từng tệp trong tham số `files` (N54 bộ hồ sơ)."""
+_FILE_PROBLEMS_MAX: Final = 100
+
+
+def _file_problems(value: object) -> bool:
+    """`files`: 1-100 bộ `(index, name, code)` — chỉ số ≥ 0, tên không rỗng, `code` thuộc `FILE_PROBLEM_CODES`."""
+    return (
+        isinstance(value, tuple)
+        and 1 <= len(value) <= _FILE_PROBLEMS_MAX
+        and all(
+            isinstance(item, tuple)
+            and len(item) == 3
+            and _non_negative_int(item[0])
+            and _non_empty_str(item[1])
+            and item[2] in FILE_PROBLEM_CODES
+            for item in value
+        )
+    )
+
+
 def _non_empty_str(value: object) -> bool:
     return isinstance(value, str) and value != ""
 
@@ -70,6 +91,7 @@ _PARAMS: Final[Mapping[str, tuple[str, Callable[[object], bool]]]] = {
     "file_name": ("fileName", _non_empty_str),
     "layer": ("layer", _non_empty_str),
     "reason": ("reason", lambda v: v in ("revoked", "expired")),  # 404 liên kết chia sẻ (U59)
+    "files": ("files", _file_problems),  # BUG-56: tệp hỏng của N54, `[{index, name, code}]` trên dây
 }
 
 
@@ -112,14 +134,14 @@ class AppError(Exception):
     """Lỗi có mã; `params` đã đổi sang khoá dây."""
 
     def __init__(self, code: ErrorCode, *, retry_after: int | None = None, **params: object) -> None:
-        wire: dict[str, str | int] = {}
+        wire: dict[str, object] = {}
         for name, value in params.items():
             if name not in _PARAMS:
                 raise ValueError(f"tham số lỗi lạ: {name}")
             key, valid = _PARAMS[name]
             if not valid(value):
                 raise ValueError(f"giá trị sai cho tham số lỗi {name}")
-            wire[key] = cast("str | int", value)  # `valid` đã kiểm kiểu
+            wire[key] = value
         if code.status in _RETRY_STATUSES:
             if not (_non_negative_int(retry_after) and 1 <= cast("int", retry_after) <= _MAX_RETRY_AFTER):
                 raise ValueError(f"{code.code} ({code.status}) cần retry_after nguyên 1-{_MAX_RETRY_AFTER} (W9)")
@@ -127,11 +149,17 @@ class AppError(Exception):
             raise ValueError(f"retry_after chỉ dùng cho 429/503, không cho {code.code}")
         super().__init__(code.code)
         self.code: Final = code
-        self.params: Final[Mapping[str, str | int]] = MappingProxyType(wire)
+        self.params: Final[Mapping[str, object]] = MappingProxyType(wire)
         self.retry_after: Final = retry_after
 
-    def wire_params(self) -> dict[str, str | int]:
-        return dict(self.params)
+    def wire_params(self) -> dict[str, object]:
+        """Tham số ra dây; `files` (bộ ba) thành `[{index, name, code}]`."""
+        return {
+            key: [{"index": i, "name": n, "code": c} for i, n, c in cast("tuple[tuple[int, str, str], ...]", value)]
+            if key == "files"
+            else value
+            for key, value in self.params.items()
+        }
 
 
 class _Missing:

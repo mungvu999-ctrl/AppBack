@@ -44,7 +44,8 @@ class FileDeclIn(WireRequest):
 
     file_name: FileName
     mime_type: str = Field(max_length=MIME_TYPE_MAX)
-    size_bytes: int = Field(ge=1)
+    size_bytes: int = Field(ge=0)
+    """0 được nhận ở lớp schema để N54 báo **mọi** tệp rỗng theo tên trong `files` (BUG-56), rồi mới 422."""
 
 
 class CreateSetBody(WireRequest):

@@ -70,11 +70,17 @@ def test_build_layer_stairs_adds_stair_furniture() -> None:
     assert (again.kind, again.source) == ("stair", "ai")
 
 
-def test_build_layer_without_stairs_flag_or_furniture_has_no_stair() -> None:
-    """Một tầng (`stairs=False`), tắt đồ đạc, hay tỉ lệ còn đoán → không có thang."""
+def test_build_layer_without_stairs_flag_or_trusted_scale_has_no_stair() -> None:
+    """Một tầng (`stairs=False`, kể cả tắt đồ đạc) hay tỉ lệ còn đoán → không có thang."""
     assert "stair" not in _kinds(_build(stairs=False))
-    assert _kinds(_build(stairs=True, furniture=False)) == []
+    assert _kinds(_build(stairs=False, furniture=False)) == []
     assert "stair" not in _kinds(_build(stairs=True, trusted=False))
+
+
+def test_build_layer_stairs_kept_when_furniture_off() -> None:
+    """NO-871: nhà nhiều tầng tắt đồ đạc vẫn có thang (kết cấu), không đồ nào khác, không gợi ý mực dư."""
+    built = _build(stairs=True, furniture=False)
+    assert [item.kind for item in built.layer.furniture] == ["stair"]
 
 
 def test_stairs_needs_page_and_scale() -> None:

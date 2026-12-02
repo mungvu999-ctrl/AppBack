@@ -830,6 +830,8 @@ class _Attempt:
     """Dựng đồ đạc từ hộp phát hiện (QT-FURN-TOGGLE); `False` → lớp không có đồ, hộp vẫn dùng cho ô mở và phòng."""
     page: PageRaster | None = None
     """Trang + mặt nạ tường: đọc chiều mở cửa từ nét vẽ (QT-SWING)."""
+    stairs: bool = False
+    """Dự án nhiều tầng (NHA-56): hộp `stair` thành đồ đạc kể cả khi `furniture=False` (thang là kết cấu, NO-871)."""
 
 
 def _assembled(
@@ -874,6 +876,10 @@ def _assembled(
         detected = build_furniture(context.detections, rooms, scale_trusted=trusted, **shared)
         suggested = build_furniture(context.suggestions, rooms, scale_trusted=trusted, **shared)
         furniture = (*detected, *(item.model_copy(update={"suggested": True}) for item in suggested))
+    elif context.stairs:
+        # NO-871: tắt đồ đạc không tắt thang của nhà nhiều tầng — miền mô hình thang là đồ đạc nhưng nó là kết cấu.
+        stair_boxes = [d for d in context.detections if d.label == "stair"]
+        furniture = build_furniture(stair_boxes, rooms, scale_trusted=trusted, **shared)
     layer = SpatialLayer(walls=wall_set.walls, openings=wall_set.openings, rooms=rooms, furniture=furniture)
     return layer, wall_set
 
@@ -977,7 +983,8 @@ def build_layer(
     cửa đi (`_trusted_note`). Ảnh giãn không đều (`scaleChecks.anisotropic`, hai cụm trục sát khung tường chính) → tỉ lệ
     chuỗi là trung bình nhân hai trục. `furniture=False` (cài đặt dự án `detectFurniture` tắt):
     không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng. `stairs=True` (dự án
-    nhiều tầng, NHA-56): thêm hộp `stair` của bộ dò hình học trước khi tìm mực dư, thành đồ đạc `kind="stair"`.
+    nhiều tầng, NHA-56): thêm hộp `stair` của bộ dò hình học trước khi tìm mực dư, thành đồ đạc `kind="stair"` kể
+    cả khi `furniture=False` (NO-871).
     """
     if width_px < 1 or height_px < 1:
         raise ValueError(f"ảnh {width_px}x{height_px} px không hợp lệ")
@@ -1013,7 +1020,7 @@ def build_layer(
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
-    if stairs and furniture:
+    if stairs:
         detections = (*detections, *_stairs(page, texts, final if trusted else None))
     suggestions = _suggestions(page, walls_px, detections, texts, final if trusted else None) if furniture else ()
     # Tỉ lệ ước từ tường chỉ đúng tầm ±30 %: không dựng `Dimension` từ mẫu "khớp" nó (bước 7).
@@ -1032,7 +1039,7 @@ def build_layer(
         first_of,
         furniture,
     )
-    context = replace(context, page=page)
+    context = replace(context, page=page, stairs=stairs)
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)
     if build != final:

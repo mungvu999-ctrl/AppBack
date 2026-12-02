@@ -28,7 +28,7 @@ Chọn R1. Soi 11 ca: ô thừa là sàn gỗ/gạch lát, ngói mái (trang má
 
 - NO-870 (mở, vừa, chủ `apps/ml/objects` + huấn luyện): lớp `stair` của model sản phẩm không thấy thang trên bản vẽ
   nhà VN (0/229 ô); NO-866 (ngưỡng) vô nghĩa đến khi huấn luyện lại có ảnh thang nhà phố (bộ `train_stairs` của muc3).
-- NO-871 (mở, nhỏ, chủ `apps/worker/pipeline_build`): thang đi theo cài đặt `detectFurniture` vì miền mô hình nó là
+- NO-871 (**đóng** ở NHA-57, nhỏ, chủ `apps/worker/pipeline_build`): thang đi theo cài đặt `detectFurniture` vì miền mô hình nó là
   đồ đạc; tắt đồ đạc thì mất thang dù thang là kết cấu.
 - NO-872 (mở, vừa, chủ `packages/vision/stairs`): ô thừa còn lại là sàn gỗ/gạch lát ở WC, ngói mái, dải hatch; thang
   4 bậc bị cắt bởi `MIN_TREADS`. Chưa đo trên ảnh quét (`_300scan`) mà bộ hồ sơ thật đưa vào.

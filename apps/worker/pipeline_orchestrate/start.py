@@ -18,7 +18,7 @@ from apps.api.admin_ml_registry.registry import active_versions
 from apps.api.drawings.drawings import current_drawing, upsert_drawing
 from apps.api.drawings.runs import RunRow, lock_run, publish_progress_after_commit, record_step
 from apps.api.quality.assessments import load_assessment, save_assessment
-from apps.worker.pipeline_orchestrate.dispatch import queue_infer
+from apps.worker.pipeline_orchestrate.dispatch import is_multistorey, queue_infer
 from apps.worker.pipeline_orchestrate.keys import run_prefix
 from apps.worker.pipeline_orchestrate.pins import load_pins, pin_models, set_step_requeue
 from apps.worker.pipeline_orchestrate.preprocess import (
@@ -189,6 +189,7 @@ async def _gd2(
         height_px=page.height_px,
         px_per_paper_mm=page.px_per_paper_mm,
         vectors_key=page.vectors_key,
+        detect_stairs=await is_multistorey(db, run.floor_pk),
     )
     return True
 

@@ -75,7 +75,7 @@ CubiCasa thu nhỏ x1, x1/1,5, x1/2,2 kèm nén JPEG và phủ màu — mô ph�
 train (B2 vật sót 2026-10-28, `F:/runs/bench-can-ho/b2/thresholds.json`, `sweep.txt`), làm tròn 0,05,
 không chỉnh trên bench. Ngưỡng cũ (giường 0,8, bàn 0,6) chỉnh trên CubiCasa cỡ gốc nên bỏ sót giường
 trên bản thật. Nhãn vắng ở đây dùng `CONFIDENCE_MIN`; model COCO dùng `COCO_CONFIDENCE_MIN` cho mọi
-nhãn. `stair` tắt ở bước pipeline (`labels.pipeline_labels`), không qua ngưỡng."""
+nhãn. `stair` tắt ở bước pipeline trên dự án một tầng (`labels.pipeline_labels`), bật thì dùng `CONFIDENCE_MIN`."""
 NMS_IOU: Final = 0.5
 MERGE_OVERLAP: Final = 0.7
 CUT_COVER_MIN: Final = 0.7
@@ -248,8 +248,8 @@ def decode_tile(
     class_scores = arr[:, 4:]
     none_mask = np.array([label is None for label in labels], dtype=bool)
     if tuple(labels) != COCO_LABELS:
-        # Lớp `None` của model miền chỉ là `DISABLED_LABELS` (stair): che trước argmax để anchor sofa mà stair
-        # nhỉnh điểm vẫn ra lớp kế tiếp, không mất hộp. Lớp `None` của COCO giữ cách cũ (bỏ sau argmax).
+        # Lớp `None` của model miền chỉ là `DISABLED_LABELS` (stair, dự án một tầng): che trước argmax để anchor
+        # sofa mà stair nhỉnh điểm vẫn ra lớp kế tiếp, không mất hộp. Lớp `None` của COCO giữ cách cũ (bỏ sau argmax).
         class_scores = np.where(none_mask[None, :], -np.inf, class_scores)
     classes = class_scores.argmax(axis=1)
     scores = class_scores[np.arange(classes.shape[0]), classes]

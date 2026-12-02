@@ -82,9 +82,6 @@ _VN_LATIN1 = frozenset("àáâãèéêìíòóôõùúýÀÁÂÃÈÉÊÌÍÒÓÔ
 _T3_STRONG = frozenset(c for c in TCVN3 if c not in _VN_LATIN1) | frozenset(TCVN3_UPPER_ONLY)
 _ASCII = re.compile(r"^[\x00-\x7f]*$")
 _UNI_VN = re.compile("[ĂăĐđĨĩŨũƠơƯưẠ-ỹ]")
-_SYLLABLE = re.compile(
-    "^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdđghklmnpqrstvx])?[aăâeêioôơuưy]{1,3}(ch|ng|nh|[cmnpt])?$"
-)
 _WORD = re.compile(r"[^\W\d_]+")
 _CONSONANTS_ONLY = re.compile("[b-df-hj-np-tv-xzđ]+")
 
@@ -184,9 +181,85 @@ def _strip_tones(word: str) -> str:
     return _nfc("".join(c for c in decomposed if c not in _TONES))
 
 
-def _valid_syllable(word: str) -> bool:
-    """Từ có dạng một âm tiết tiếng Việt (sau khi bỏ dấu thanh)."""
-    return bool(_SYLLABLE.match(_strip_tones(word)))
+# ---------------------------------------------------------------- âm tiết tiếng Việt (NHA-51)
+# Âm tiết = phụ âm đầu + nhóm nguyên âm + phụ âm cuối, dấu thanh đặt đúng nguyên âm. Bảng viết theo chính tả, rộng
+# tay: vần hiếm thiếu (`oong`) chỉ làm một từ thật bị coi là không hợp lệ.
+_ONSETS = ("ngh", "ch", "gh", "gi", "kh", "ng", "nh", "ph", "qu", "th", "tr", *"bcdđghklmnprstvx", "")
+_ONLY_BEFORE = {"k": "eêiy", "gh": "eêi", "ngh": "eêi"}  # k/gh/ngh chỉ đứng trước e ê i (y)
+_NOT_BEFORE = {"c": "eêiy", "ng": "eêiy", "g": "eêy", "qu": "u", "gi": "i"}
+_OPEN_TONE: dict[str, tuple[int, ...]] = {  # nhóm nguyên âm không phụ âm cuối -> vị trí dấu thanh cho phép
+    group: places
+    for groups, places in (
+        ("a e ê i o ô ơ u ư y ai ao au ay âu ây eo êu ia iu oi ôi ơi ua ui ưa ưi ưu", (0,)),
+        ("oa oe uy", (0, 1)),  # cả kiểu cũ `hóa` lẫn kiểu mới `hoá`
+        ("uê uơ oai oay oao oeo uây uôi ươi ươu iêu yêu uya uyu", (1,)),
+    )
+    for group in groups.split()
+}
+_CODAS: dict[str, tuple[str, ...]] = {  # nhóm có phụ âm cuối -> phụ âm cuối cho phép; dấu ở nguyên âm cuối nhóm
+    group: codas
+    for groups, codas in (
+        ("a oa", ("c", "ch", "m", "n", "ng", "nh", "p", "t")),
+        ("ê i uê uy", ("ch", "m", "n", "nh", "p", "t")),
+        ("ă â e o ô ơ u ư oă oe uâ iê yê uô ươ uyê", ("c", "m", "n", "ng", "p", "t")),
+    )
+    for group in groups.split()
+}
+_STOP_TONES = (_TONES[1], _TONES[4])  # sau phụ âm tắc c ch p t chỉ có sắc, nặng
+
+
+def _split_tone(word: str) -> tuple[str, str | None, int] | None:
+    """`(chữ thường bỏ dấu thanh, dấu thanh, vị trí chữ mang dấu)`; None khi có hai dấu thanh hay dấu đứng đầu."""
+    letters: list[str] = []
+    tone: str | None = None
+    at = -1
+    for char in unicodedata.normalize("NFD", word.lower()):
+        if not unicodedata.combining(char):
+            letters.append(char)
+        elif not letters or (char in _TONES and tone is not None):
+            return None
+        elif char in _TONES:
+            tone, at = char, len(letters) - 1
+        else:
+            letters[-1] = _nfc(letters[-1] + char)
+    return "".join(letters), tone, at
+
+
+def _rhyme_ok(onset: str, rhyme: str, tone: str | None, at: int) -> bool:
+    """`rhyme` (vần sau `onset`) là nhóm nguyên âm + phụ âm cuối hợp lệ, dấu thanh ở chỉ số `at` của vần."""
+    for coda in ("ng", "nh", "ch", "c", "m", "n", "p", "t", ""):
+        group = rhyme[: len(rhyme) - len(coda)]
+        if not group or not rhyme.endswith(coda):
+            continue
+        if coda:
+            places: tuple[int, ...] = (len(group) - 1,) if coda in _CODAS.get(group, ()) else ()
+        else:
+            places = _OPEN_TONE.get(group, ())
+        spelled = group[0] in _ONLY_BEFORE.get(onset, group[0]) and group[0] not in _NOT_BEFORE.get(onset, "")
+        stop_ok = coda not in ("c", "ch", "p", "t") or tone in _STOP_TONES
+        if places and spelled and stop_ok and (tone is None or at in places):
+            return True
+    return False
+
+
+def is_syllable(word: str) -> bool:
+    """`word` là đúng một âm tiết tiếng Việt: phụ âm đầu, vần, phụ âm cuối, dấu thanh đúng chỗ (NHA-51).
+
+    Luật chính tả, không phải từ điển: `cã`, `soá` hợp lệ dù không có nghĩa. Kiểm `k c g gh ng ngh` theo nguyên âm
+    sau, phụ âm tắc chỉ đi với sắc/nặng (`tèt` sai, `tốt` đúng). Chữ ngoài bảng (`f`, `ä`, `ñ`, `º`) → False.
+    """
+    parts = _split_tone(word)
+    if parts is None:
+        return False
+    plain, tone, at = parts
+    return any(
+        plain.startswith(onset) and _rhyme_ok(onset, plain[len(onset) :], tone, at - len(onset)) for onset in _ONSETS
+    )
+
+
+def decode_as(text: str, encoding: Literal["vni", "tcvn3"]) -> str:
+    """`text` đọc theo đúng bảng mã `encoding`, không đoán (người gọi tự quyết bảng nào hợp lý)."""
+    return _DECODERS[encoding](text)[0]
 
 
 def _junk(text: str) -> bool:
@@ -199,7 +272,7 @@ def _junk(text: str) -> bool:
 def _invalid(decoded: str) -> int:
     """Số từ có chữ ngoài ASCII mà không phải âm tiết Việt (từ viết tắt ĐT, MĐ không tính); chỉ dùng để xếp hạng."""
     words = [w for w in _WORD.findall(decoded) if not w.isascii()]
-    return sum(not _valid_syllable(w) for w in words if not _CONSONANTS_ONLY.fullmatch(_strip_tones(w)))
+    return sum(not is_syllable(w) for w in words if not _CONSONANTS_ONLY.fullmatch(_strip_tones(w)))
 
 
 def _evidence(text: str) -> tuple[int, int]:
@@ -241,7 +314,7 @@ def _prefer_decoding(text: str, enc: Encoding, prefer: str) -> str | None:
         return None
     decoded = _DECODERS[prefer](text)[0]
     changed = [w for w in _WORD.findall(decoded) if w not in text and any(ord(c) > 127 for c in w)]
-    if decoded != text and changed and all(_valid_syllable(w) for w in changed) and (enc == "unicode" or enc != prefer):
+    if decoded != text and changed and all(is_syllable(w) for w in changed) and (enc == "unicode" or enc != prefer):
         return decoded
     return None
 

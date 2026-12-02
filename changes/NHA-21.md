@@ -61,8 +61,13 @@ Phạm vi kiểm: fast + CI — xem PR. Chỉ chạm `packages/vision/preprocess
   ra chữ sai, độ chắc 1,0. Nguyên nhân gốc: bảng TCVN3 phủ lên Latin-1 nên có byte vừa là chữ TCVN3 vừa là ký hiệu/chữ
   hợp lệ; tên phông `.Vn*` vẫn bắt khi không đổi tên. Chưa có mẫu thật để biết trang TCVN3 nào không có byte rác khác
   (`Ç ¸ ¶ ®`…). Chủ: `pdf_text.py`. P3. Mở.
+  **Đóng 01/12/2026** (NHA-51): luật âm tiết bắt ký hiệu `· × ¼ ½ ¾` dính trong từ (`M·` = Mã, `th¼ng`) và `ã è`
+  khi cách đọc thẳng sai luật (`tèt` = tốt); `Cã`/`Sè` (hai cách đọc đều hợp lệ) chuyển NO-855.
 - NO-741 — Luật bigram NO-691 bỏ có chủ ý các cặp VNI va chữ Unicode thật: `o` + `à á ã` (VNI `ồ ố ỗ`, va `hoà`,
   `toán`), `u` + `à á â`, `i`/`y` + dấu. Nhãn VNI chỉ có các vần đó (`Soá`, `Toái`) dưới phông đổi tên vẫn lọt. Nguyên
   nhân gốc: cặp hai ký tự không phân biệt được VNI với Unicode; cần luật theo từ (từ điển âm tiết tiếng Việt) hay đếm
   tần suất trên bộ PDF thật (NO-640). Chủ: `pdf_text.py`. P3. Mở.
+  **Vẫn mở 01/12/2026** (NHA-51): luật âm tiết đã có (`is_syllable`) nhưng mọi vần VNI `oà oá oã` đọc thẳng vẫn là
+  vần `oa` hợp lệ (`Soá` = soá, `Toái` = toái có thật, `Moãi`): chính tả không phân biệt được, cần từ điển hay tần
+  suất (NO-640). Ghim ở `test_legacy_word_both_readings_valid_is_kept`.
 - NO-642 vẫn mở (không làm, xem "Không làm").

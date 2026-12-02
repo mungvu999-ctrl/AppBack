@@ -34,7 +34,7 @@ from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set import HouseView, SectionView
 from packages.domain.drawing_set.assembly import FloorAssembly, LowerRoof
-from packages.domain.drawing_set.building import BuildingProposal
+from packages.domain.drawing_set.building import BuildingProposal, UnitCounts
 from packages.domain.drawing_set.decisions import Decisions, decide
 from packages.domain.drawing_set.set_analysis import (
     NOT_PLAN_SURE,
@@ -86,12 +86,14 @@ class BuildingSource:
 
 @dataclass(frozen=True)
 class BuildingInputs:
-    """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord`, quyết định của người duyệt (nếu có), và cốt
-    đang lưu của tầng có sẵn mà từng hình được gán (luật T-05 với tầng có sẵn, NHA-32)."""
+    """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord`, quyết định của người duyệt (nếu có), cốt
+    đang lưu của tầng có sẵn mà từng hình được gán (luật T-05 với tầng có sẵn, NHA-32), và bằng chứng hệ đơn vị đã
+    lưu lúc phân tích (NO-702; `None` = bộ phân tích trước NHA-50)."""
 
     sources: tuple[BuildingSource, ...]
     decisions: Decisions | None
     existing: Mapping[str, int] = field(default_factory=dict)
+    units: UnitCounts | None = None
 
 
 async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
@@ -190,6 +192,7 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
         roofs=[HouseView(source.view_id, *drawn[source.view_id], 0) for source in sure if source.kind == "roof"],
         storey_nos={source.view_id: source.reviewed_storey for source in plans if source.reviewed_storey is not None},
         existing=inputs.existing,
+        units=inputs.units,
     )
 
 
@@ -222,10 +225,12 @@ def _frozen(drawing_set: DrawingSetRow) -> BuildingProposal | None:
 
 
 async def load_inputs(db: AsyncSession, drawing_set: DrawingSetRow) -> BuildingInputs:
-    """Mọi thứ của DB mà đề xuất cần (hình chưa bị loại, quyết định đã lưu, cốt tầng có sẵn được gán), chép ra trước
-    khi trả kết nối."""
+    """Mọi thứ của DB mà đề xuất cần (hình chưa bị loại, quyết định đã lưu, cốt tầng có sẵn được gán, hệ đơn vị của
+    bộ), chép ra trước khi trả kết nối."""
     views = tuple(await _load_views(db, drawing_set.id))
-    return BuildingInputs(views, stored_decisions(drawing_set), await _existing_levels(db, drawing_set.id))
+    metric, imperial = drawing_set.units_metric, drawing_set.units_imperial
+    units = None if metric is None or imperial is None else (metric, imperial)
+    return BuildingInputs(views, stored_decisions(drawing_set), await _existing_levels(db, drawing_set.id), units)
 
 
 async def propose(storage: ObjectStorage, project_id: str, set_id: str, inputs: BuildingInputs) -> BuildingProposal:

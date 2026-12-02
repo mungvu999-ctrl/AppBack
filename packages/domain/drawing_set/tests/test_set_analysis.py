@@ -11,7 +11,8 @@ from typing import Any, Final
 
 import pytest
 
-from packages.domain.drawing_set import classify_page
+from packages.domain.drawing_set import HouseView, classify_page
+from packages.domain.drawing_set.building import propose_building, unit_system
 from packages.domain.drawing_set.set_analysis import (
     NOT_PLAN_SURE,
     VIEW_MIN_AREA,
@@ -149,11 +150,27 @@ def test_view_code_lands_in_machine_only_when_the_title_has_one() -> None:
 def test_solve_set_returns_house_floors_of_plans_only() -> None:
     """`solve_set` trả đúng đề xuất của `guess_views`, kèm đề xuất cả nhà chỉ cho hình máy xếp mặt bằng."""
     pages = [plan_page("MẶT BẰNG TẦNG 1"), PageReading((800, 600)), plan_page("MẶT BẰNG TẦNG 2")]
-    guesses, floors = solve_set(pages)
+    guesses, floors, _ = solve_set(pages)
     assert guesses == guess_views(pages)
     assert sorted(floors) == [0, 2]
     assert [floors[i].storey_no for i in (0, 2)] == [1, 2]
     assert solve_set([PageReading((800, 600))])[1] == {}
+
+
+def test_solve_set_decides_units_once_for_the_whole_set() -> None:
+    """NO-702: hệ đơn vị đếm một lần trên chữ mọi hình (cả trang ghi chú feet-inch không phải mặt bằng) và trả ra để
+    lưu; `propose_building` nhận đúng số đó thì ra cùng hệ với màn loại hình dù chữ mặt bằng chỉ có cốt mét."""
+    feet = ("10'-6\"", "8'-0\"", "12'-4\"")
+    notes = PageReading(
+        (2000, 1200), (), [line(text, (200, 200 + 60 * i, 400, 240 + 60 * i)) for i, text in enumerate(feet)]
+    )
+    pages = [_levelled_plan("MẶT BẰNG TẦNG 1", "±0.000"), notes]
+    _, floors, units = solve_set(pages)
+    assert units == (1, 3)
+    plan = HouseView("v0", tuple(pages[0].texts), pages[0].size, 0)
+    assert propose_building([plan]).unit_system.value == "metric"  # đếm riêng mặt bằng: lệch màn loại hình
+    assert propose_building([plan], units=units).unit_system.value == unit_system(units)[0].value == "imperial"
+    assert floors[0].storey_no == 1
 
 
 def _levelled_plan(title: str, mark: str) -> PageReading:
@@ -195,7 +212,7 @@ def test_sure_sections_feed_the_level_ladder(
 
     monkeypatch.setattr(set_analysis, "classify_page", classify)
     plans = [_levelled_plan("MẶT BẰNG TẦNG 1", "±0.000"), _levelled_plan("MẶT BẰNG TẦNG 2", "+3.300")]
-    _, floors = solve_set([*plans, _side_page("HÌNH BÊN"), _side_page("HÌNH BÊN")])
+    _, floors, _ = solve_set([*plans, _side_page("HÌNH BÊN"), _side_page("HÌNH BÊN")])
     assert [floors[i].elevation_mm for i in (0, 1)] == [0, 3300]
     assert [floors[i].elevation_source for i in (0, 1)] == [level_source] * 2
     assert floors[1].height_source == top_height_source
@@ -215,7 +232,7 @@ def test_auto_section_needs_three_levels(levels: int, source: str, monkeypatch: 
 
     monkeypatch.setattr(set_analysis, "classify_page", classify)
     plans = [_levelled_plan("MẶT BẰNG TẦNG 1", "±0.000"), _levelled_plan("MẶT BẰNG TẦNG 2", "+3.300")]
-    _, floors = solve_set([*plans, _side_page("HÌNH BÊN", levels), _side_page("HÌNH BÊN", levels)])
+    _, floors, _ = solve_set([*plans, _side_page("HÌNH BÊN", levels), _side_page("HÌNH BÊN", levels)])
     assert [floors[i].elevation_source for i in (0, 1)] == [source] * 2
 
 

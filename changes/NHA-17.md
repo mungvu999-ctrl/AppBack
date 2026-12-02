@@ -97,3 +97,4 @@ Test viết trước mã: reviewer chạy 4 tệp test trên mã cũ — 17 hỏ
   (cả mặt bằng tổng thể, ghi chú), `propose_building` trên mặt bằng + mặt cắt; bộ sát ngưỡng có thể bị lọc `1,500` ở
   màn loại hình mà không ở khối ngôi nhà (hay ngược lại). Chưa thấy trên dữ liệu (50/50 bộ cùng `metric`). Nguyên nhân:
   chưa có chỗ lưu hệ đơn vị của bộ để truyền xuống. Chủ: lát feet-inch kế tiếp (NHA-16/17). P3. Mở.
+  **Đóng 01/12/2026** (NHA-50): publish đếm hệ đơn vị một lần (`solve_set`), lưu `drawing_sets.units_*`; `propose_building` dùng số đó.

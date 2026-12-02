@@ -18,6 +18,8 @@ Máy chỉ đề xuất (loại, tên, tầng, câu hỏi); không hình nào c�
 Thêm lịch `drawing_set.assemble` (NHA-07a): mỗi phút ráp mái AI cho tầng của bộ đã xác nhận; lõi ở `assembly.py`.
 Cùng lịch đó chồng các cặp tầng liền nhau và kiểm luật nhóm X (NHA-11a); lõi ở `stacking.py`. Sau cùng dựng mái
 tầng thấp từ kết quả chồng tầng (NHA-12); lõi ở `lower_roofs.py`.
+
+Thêm `drawing_set.roof_lines` (NO-751): N59 xếp sau commit khi còn hình mái chưa có `roofLines`; lõi ở `analysis.py`.
 """
 
 import asyncio
@@ -30,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.admin_ml_registry.registry import active_versions
-from apps.api.drawing_sets.analysis import ORIGINAL_MAX_BYTES, publish_set
+from apps.api.drawing_sets.analysis import ORIGINAL_MAX_BYTES, publish_set, read_pending_roof_lines
 from apps.api.drawing_sets.assembly import ASSEMBLE_EVERY, ASSEMBLE_TASK, assemble_sets
 from apps.api.drawing_sets.errors import ANALYSIS_FAILED
 from apps.api.drawing_sets.lower_roofs import roof_lower_floors
@@ -43,8 +45,10 @@ from packages.messaging import PermanentError, define_task, periodic, runner, se
 from packages.messaging.payloads.drawing_sets import (
     DRAWING_SET_ANALYZE_TASK,
     DRAWING_SET_PUBLISH_TASK,
+    DRAWING_SET_ROOF_LINES_TASK,
     DrawingSetAnalyzePayload,
     DrawingSetPublishPayload,
+    DrawingSetRoofLinesPayload,
 )
 from packages.ml_contracts.artifacts import TextResult, text_to_json
 from packages.ml_contracts.drawing_sets import DRAWING_SET_READ_TASK, READ_BUDGET_S, DrawingSetReadPayload, PageRef
@@ -96,6 +100,12 @@ def send_analyze_after_commit(db: AsyncSession, set_id: str) -> None:
     """Xếp `drawing_set.analyze` cho `set_id` **sau** commit của `db` (K17, J09)."""
     payload = DrawingSetAnalyzePayload(set_id=set_id)
     on_after_commit(db, lambda: send_task(DRAWING_SET_ANALYZE_TASK, payload))
+
+
+def send_roof_lines_after_commit(db: AsyncSession, set_id: str) -> None:
+    """Xếp `drawing_set.roof_lines` cho `set_id` **sau** commit của `db` (K17, NO-751): rollback thì không gửi."""
+    payload = DrawingSetRoofLinesPayload(set_id=set_id)
+    on_after_commit(db, lambda: send_task(DRAWING_SET_ROOF_LINES_TASK, payload))
 
 
 async def _snapshot(sessionmaker: async_sessionmaker[AsyncSession], set_id: str) -> tuple[str, list[_File]] | None:
@@ -284,6 +294,18 @@ async def publish_drawing_set(payload: DrawingSetPublishPayload) -> None:
     """Hàm task mỏng: dựng tài nguyên thật rồi gọi `publish`."""
     clock = SystemClock()
     await publish(worker_sessionmaker(), open_worker_storage(clock), payload.set_id, clock)
+
+
+def _on_roof_lines_failed(payload: DrawingSetRoofLinesPayload, code: str) -> None:
+    """`on_failed` của `drawing_set.roof_lines`: chỉ ghi log. Hình mái giữ nguyên không có `roofLines` (nét mái là tín
+    hiệu hiển thị, không vào `readiness` hay ráp mái); lượt lưu N59 sau còn hình mái chờ đọc thì xếp lại."""
+    _log.error("drawing_set_review_roof_lines_failed", extra={"set_id": payload.set_id, "code": code})
+
+
+@define_task(name=DRAWING_SET_ROOF_LINES_TASK, payload=DrawingSetRoofLinesPayload, on_failed=_on_roof_lines_failed)
+async def read_drawing_set_roof_lines(payload: DrawingSetRoofLinesPayload) -> None:
+    """Hàm task mỏng: dựng tài nguyên thật rồi gọi `read_pending_roof_lines`."""
+    await read_pending_roof_lines(worker_sessionmaker(), open_worker_storage(SystemClock()), payload.set_id)
 
 
 @periodic(ASSEMBLE_TASK, every=ASSEMBLE_EVERY)

@@ -87,6 +87,7 @@ Phần đính chính, NO-752 và dòng lượt 5 viết sau lượt 5 (chỉ tà
 - NO-751 — Đọc nét mái ở N59 nằm trên đường request: tệp gốc tới `ORIGINAL_MAX_BYTES` (100 MB) vào RAM và một lần
   PDFium cho mỗi trang có hình mới thành mái, trong lúc giao dịch DB mở (chưa giữ khoá dòng bộ). Chỉ xảy ra một lần mỗi
   hình; chưa đo độ trễ trên PDF CAD thật. Đường nâng cấp: việc nền sau commit. Chủ: `apps/api/drawing_sets`. P3. Mở.
+  **Đóng 01/12/2026** (NHA-50): N59 không còn mở PDF; xếp `drawing_set.roof_lines` sau commit, worker đọc và ghi nét.
 - NO-752 — Cổng nhanh trên máy báo bước 8 `openapi` "đạt" mà không so với `docs/contracts/openapi.json` (chỉ so khi
   `VERIFY_BRANCH=integration`, `tools/verify/steps.py` `step_openapi`), nên lệch dây chỉ lộ ở CI. Nguyên nhân gốc: so
   sánh gắn với nhánh tích hợp từ NO-105. Cần: cổng nhanh cũng `--compare` khi đầu vào bước 8 đổi (hay in "chỉ xuất,

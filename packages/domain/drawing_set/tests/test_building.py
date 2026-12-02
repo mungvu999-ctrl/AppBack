@@ -314,6 +314,20 @@ def test_mixed_units_ask_the_reviewer() -> None:
     assert [hit.values for hit in proposal.violations if hit.code == "T-06"] == [(2, 1)]
 
 
+def test_stored_set_units_override_the_plan_count() -> None:
+    """NO-702: bằng chứng hệ đơn vị đếm một lần cho cả bộ (`units`) quyết hệ đơn vị, T-06 và việc lọc `1,500`, không
+    đếm lại trên mặt bằng: chữ mặt bằng toàn cốt mét mà bộ là imperial thì `3,300` không còn là cốt; vắng thì đếm như
+    cũ."""
+    views = _stack("±0.000", "3,300")
+    counted = propose_building(views, order_known=True)
+    assert (counted.unit_system.value, [floor.elevation_mm for floor in counted.floors]) == ("metric", [0, 3300])
+    imperial = propose_building(views, order_known=True, units=(0, 2))
+    assert (imperial.unit_system.value, imperial.unit_system.confidence) == ("imperial", 0.9)
+    assert [floor.elevation_mm for floor in imperial.floors][1] != 3300
+    assert hits(imperial, "T-06") == []
+    assert hits(propose_building(views, order_known=True, units=(2, 1)), "T-06") == [((), (2, 1))]
+
+
 def test_no_unit_evidence_defaults_to_metric_and_asks() -> None:
     """Không chữ nào cho biết hệ đơn vị: mặc định mét, nguồn `default`, T-06."""
     proposal = propose_building([_view("a", "MẶT BẰNG TẦNG 1")])

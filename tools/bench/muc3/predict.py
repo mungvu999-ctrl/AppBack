@@ -171,7 +171,7 @@ def roof_draft(proposal: BuildingProposal) -> Json:
 
 def predict_set(sheets: Sequence[Sheet]) -> Json:
     """Dự đoán của một bộ: mọi tờ vào `solve_set` một lần (tầng giải chung cả bộ), rồi đặt tên hình theo nhãn tờ."""
-    guesses, floors = solve_set([reading for _, reading, _ in sheets])
+    guesses, floors, _ = solve_set([reading for _, reading, _ in sheets])
     sheet_views: dict[str, list[Json]] = {}
     ids: dict[int, str] = {}
     for page, (stem, _reading, label) in enumerate(sheets):

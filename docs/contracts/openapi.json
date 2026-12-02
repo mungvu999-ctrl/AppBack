@@ -2804,7 +2804,7 @@
             "type": "string"
           },
           "sizeBytes": {
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Sizebytes",
             "type": "integer"
           }
@@ -7011,6 +7011,18 @@
           },
           "status": {
             "$ref": "#/components/schemas/SummaryStatus"
+          },
+          "unreviewedCount": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unreviewedcount"
           },
           "updatedAt": {
             "format": "date-time",
@@ -13739,7 +13751,7 @@
     },
     "/api/projects/{project_id}/floors": {
       "get": {
-        "description": "#12 — mọi tầng chưa xoá của dự án, tối đa `FLOORS_MAX`.",
+        "description": "#12 — mọi tầng chưa xoá của dự án, tối đa `FLOORS_MAX`; phiên bản từng tầng ở `X-Floor-Versions` (BUG-36).",
         "operationId": "floors_list_floors_api_projects__project_id__floors_get",
         "parameters": [
           {
@@ -13765,7 +13777,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-Floor-Versions": {
+                "description": "`<floorId>=<version>` từng tầng, cách nhau `, `; gửi lại làm `If-Match` của #34.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {
@@ -14229,7 +14249,7 @@
         ]
       },
       "patch": {
-        "description": "#34 — sửa tầng (last-write-wins); `id` khác đường → 422 `PATH_BODY_MISMATCH`.",
+        "description": "#34 — sửa tầng; `id` khác đường → 422 `PATH_BODY_MISMATCH`.\n\nBUG-36: `If-Match: \"<version>\"` (lấy từ `X-Floor-Versions` của #12 hay `ETag` của lượt #34 trước) lệch → 409\n`VERSION_CONFLICT` kèm `currentVersion`; vắng → last-write-wins như cũ. 200 luôn có `ETag` mới.",
         "operationId": "floors_patch_spatial_floor_api_projects__project_id__floors__floor_id__spatial_patch",
         "parameters": [
           {
@@ -14248,6 +14268,22 @@
             "schema": {
               "title": "Floor Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
             }
           }
         ],
@@ -14270,7 +14306,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "`\"<version>\"` của tầng sau lượt ghi này.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {

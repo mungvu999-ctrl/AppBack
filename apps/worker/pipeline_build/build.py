@@ -73,6 +73,7 @@ from packages.ml_contracts.artifacts import (
 )
 from packages.vision.dimensions import pair_dimension_lines, parse_length_mm, parse_scale_note, wall_spans
 from packages.vision.dimensions.chains import CLUSTER_TOLERANCE, densest_cluster
+from packages.vision.stairs import TextBox, plan_stairs
 
 _log = logging.getLogger(__name__)
 
@@ -878,6 +879,28 @@ def _attempt(
     return layer, dimensions
 
 
+def _corners(box: BoxPx) -> tuple[float, float, float, float]:
+    """Bốn toạ độ `(x0, y0, x1, y1)` của hộp px, dạng các bộ dò ảnh nhận."""
+    return (box.x_min, box.y_min, box.x_max, box.y_max)
+
+
+def _stairs(page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float | None) -> tuple[DetectionPx, ...]:
+    """Hộp `stair` từ bộ dò thang hình học (NHA-56, NO-869, luật R1 của `packages.vision.stairs.plan`).
+
+    Không có trang hay tỉ lệ còn đoán (`None`) → `()`: ngưỡng bậc/bước thang tính bằng mm, tỉ lệ sai thì dò sai.
+    Điểm `stair_score` của bộ lọc (heuristic, chưa hiệu chỉnh) làm `confidence`, kẹp vào `[0, 1]`.
+    """
+    if page is None or mm_per_px is None:
+        return ()
+    found = plan_stairs(page.gray, mm_per_px, [TextBox(t.text, _corners(t.box)) for t in texts])
+    out: list[DetectionPx] = []
+    for check in found:
+        x0, y0, x1, y1 = check.well.box
+        box = BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y1)
+        out.append(DetectionPx(label="stair", confidence=min(1.0, max(0.0, check.stair_score)), box=box))
+    return tuple(out)
+
+
 def _suggestions(
     page: PageRaster | None,
     walls_px: Sequence[WallPx],
@@ -891,15 +914,10 @@ def _suggestions(
     """
     if page is None or page.gray.shape != page.walls.shape or mm_per_px is None:
         return ()
-
-    def corners(box: BoxPx) -> tuple[float, float, float, float]:
-        """Bốn toạ độ của hộp px."""
-        return (box.x_min, box.y_min, box.x_max, box.y_max)
-
     boxes = residual_ink_boxes(
         page,
-        detections=[(d.label, corners(d.box)) for d in detections],
-        texts=[corners(t.box) for t in texts],
+        detections=[(d.label, _corners(d.box)) for d in detections],
+        texts=[_corners(t.box) for t in texts],
         mm_per_px=mm_per_px,
     )
     return tuple(
@@ -926,6 +944,7 @@ def build_layer(
     px_per_paper_mm: float | None = None,
     vector_page: bool = True,
     furniture: bool = True,
+    stairs: bool = False,
 ) -> BuiltLayer:
     """Ba artifact ML (px) → lớp không gian (mm) theo B5-05 [6]; không sửa đối số, không I/O.
 
@@ -937,7 +956,8 @@ def build_layer(
     thắng tỉ lệ dự án và ước lượng từ bề dày tường; `vector_page=False` (PDF chỉ chứa ảnh) thì ghi chú phải khớp ước
     cửa đi (`_trusted_note`). Ảnh giãn không đều (`scaleChecks.anisotropic`, hai cụm trục sát khung tường chính) → tỉ lệ
     chuỗi là trung bình nhân hai trục. `furniture=False` (cài đặt dự án `detectFurniture` tắt):
-    không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng.
+    không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng. `stairs=True` (dự án
+    nhiều tầng, NHA-56): thêm hộp `stair` của bộ dò hình học trước khi tìm mực dư, thành đồ đạc `kind="stair"`.
     """
     if width_px < 1 or height_px < 1:
         raise ValueError(f"ảnh {width_px}x{height_px} px không hợp lệ")
@@ -973,6 +993,8 @@ def build_layer(
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
+    if stairs and furniture:
+        detections = (*detections, *_stairs(page, texts, final if trusted else None))
     suggestions = _suggestions(page, walls_px, detections, texts, final if trusted else None) if furniture else ()
     # Tỉ lệ ước từ tường chỉ đúng tầm ±30 %: không dựng `Dimension` từ mẫu "khớp" nó (bước 7).
     attempt_source = source if trusted else "estimate"

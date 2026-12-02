@@ -55,6 +55,12 @@ class BuildStepPayload(TaskPayload):
     Khớp mặc định `True` của cài đặt dự án (`project_settings`, NHA-42 chốt K-20 của L2-N05); `step_done` luôn
     truyền giá trị dự án nên mặc định này chỉ áp cho thông điệp cũ/thiếu trường.
     """
+    detect_stairs: bool = False
+    """Dự án nhiều tầng (`is_multistorey`, NHA-56): dựng thang từ bộ dò hình học + lớp YOLO `stair` (NO-869).
+
+    Vắng ở thông điệp cũ → không dò thang hình học (căn hộ một tầng); hộp `stair` có sẵn trong `objects.json` vẫn
+    đi qua luật xác nhận.
+    """
 
     @model_validator(mode="after")
     def _check_run_prefix(self) -> Self:

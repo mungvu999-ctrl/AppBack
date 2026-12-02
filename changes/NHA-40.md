@@ -23,6 +23,11 @@ Chủ dự án yêu cầu "giải quyết các vấn đề tồn đọng và b�
 - Nhãn mái nháp do máy soạn **không** được nâng thành đáp án: dùng máy chấm máy thì số đo vô nghĩa. Số mái trên DN3 vẫn
   chỉ mang tính tham khảo tới khi có người gắn nhãn (§6 câu 2).
 
+## Lệch khỏi R-37
+
+PR 161 gộp ngày 30/11/2026 (`8eacd1b7`, squash) khi CI xanh, **không có phán quyết `/merge-review`**, theo lệnh chủ
+"Gộp khi CI xanh" (cùng lựa chọn bỏ review đã ghi ở `changes/NHA-39.md`). Mọi job CI bắt buộc của PR đều qua.
+
 ## Trạng thái cổng
 
 Phạm vi kiểm: fast + CI — CI của PR.

@@ -138,3 +138,11 @@ def test_pipeline_labels__drops_stair_only() -> None:
     assert "stair" not in labels
     assert [label for label in ARTIFACT_LABELS if label != "stair"] == [label for label in labels if label is not None]
     assert pipeline_labels(_model_ref(pinned_name="yolov8n")) == COCO_LABELS
+
+
+def test_pipeline_labels__stairs_true_keeps_every_label() -> None:
+    """Dự án nhiều tầng (`stairs=True`): `stair` giữ đúng chỉ số, bảng nhãn trùng `labels_for`; COCO không đổi."""
+    ref = _model_ref(pinned_name=None)
+    assert pipeline_labels(ref, stairs=True) == labels_for(ref)
+    assert "stair" in pipeline_labels(ref, stairs=True)
+    assert pipeline_labels(_model_ref(pinned_name="yolov8n"), stairs=True) == COCO_LABELS

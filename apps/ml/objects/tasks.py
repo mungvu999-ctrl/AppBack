@@ -61,7 +61,8 @@ async def _prepare(payload: InferStepPayload) -> ObjectDetector:
         return _InactiveDetector()
     models_dir = Path(context.settings.ml_models_dir)
     session = await load_onnx(context.storage, payload.model, models_dir=models_dir)
-    return YoloOnnxDetector(session, pipeline_labels(payload.model, class_count(session)), multiscale=True)
+    labels = pipeline_labels(payload.model, class_count(session), stairs=payload.detect_stairs)
+    return YoloOnnxDetector(session, labels, multiscale=True)
 
 
 def _detect(image: NDArray[np.uint8], payload: InferStepPayload, detector: ObjectDetector | None) -> StepOutput:

@@ -36,8 +36,9 @@ PINNED_COCO_MODELS: Final = OPENING_BLIND_PINNED
 """Bí danh giữ tương thích; nguồn là `packages.ml_contracts.labels.OPENING_BLIND_PINNED`."""
 
 DISABLED_LABELS: Final = frozenset({"stair"})
-"""Nhãn bước pipeline bỏ hẳn: sản phẩm chỉ làm căn hộ một tầng, còn `stair` (F1 ≈ 0,70) bắn nhầm
-sofa (B2 vật sót 2026-10-28). Đánh giá model vẫn giữ để số đo so được với lúc train."""
+"""Nhãn bước pipeline bỏ trên dự án một tầng: căn hộ không có thang, còn `stair` (F1 ≈ 0,70) bắn nhầm
+sofa (B2 vật sót 2026-10-28). Dự án nhiều tầng bật lại (`stairs=True`, NHA-54/NO-529). Đánh giá model
+vẫn giữ để số đo so được với lúc train."""
 
 
 def class_count(session: Any) -> int | None:
@@ -61,9 +62,16 @@ def labels_for(ref: ModelRef, n_classes: int | None = None) -> tuple[DetectionLa
     return ARTIFACT_LABELS
 
 
-def pipeline_labels(ref: ModelRef, n_classes: int | None = None) -> tuple[DetectionLabel | None, ...]:
-    """`labels_for` với nhãn `DISABLED_LABELS` đổi thành `None` (detector bỏ lớp `None` lúc decode)."""
-    return tuple(None if label in DISABLED_LABELS else label for label in labels_for(ref, n_classes))
+def pipeline_labels(
+    ref: ModelRef, n_classes: int | None = None, *, stairs: bool = False
+) -> tuple[DetectionLabel | None, ...]:
+    """`labels_for` với nhãn `DISABLED_LABELS` đổi thành `None` (detector bỏ lớp `None` lúc decode).
+
+    `stairs=True` (lượt của dự án nhiều tầng, `InferStepPayload.detect_stairs`) giữ `stair`: nhà phố có thang
+    thật, cái giá nhầm sofa đáng trả; căn hộ một tầng vẫn tắt (NHA-54, NO-529).
+    """
+    disabled = frozenset[str]() if stairs else DISABLED_LABELS
+    return tuple(None if label in disabled else label for label in labels_for(ref, n_classes))
 
 
 def check_labels(labels: Sequence[str | None]) -> None:

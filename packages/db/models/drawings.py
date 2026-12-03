@@ -126,6 +126,8 @@ class PipelineRunRow(Base, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     ended_at: Mapped[datetime | None] = mapped_column(default=None)
     superseded_by: Mapped[str | None] = mapped_column(Text, default=None)
+    step_ended_at: Mapped[Any] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)
+    """`{bước: ISO giờ xong/hỏng}` (QA-11) — mốc từng bước cho tab Nhật ký; lượt cũ `NULL`."""
 
     __table_args__ = (
         CheckConstraint(one_of("status", RUN_STATUSES), name="status"),

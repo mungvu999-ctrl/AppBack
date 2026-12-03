@@ -156,6 +156,7 @@ class PipelineRunOut(WireModel):
     `step` + `progressPercent` cùng nghĩa với `Progress`: FE tự dựng các giai
     đoạn từ chúng. `startedAt`/`endedAt`/`errorCode`/`supersededBy` vắng khoá khi chưa có (W2).
     Lượt `failed` **không** có `endedAt` (K33): giờ dừng của nó là `updatedAt`.
+    `stepEndedAt` (QA-11): giờ xong (hay hỏng) của từng bước đã qua; vắng với lượt cũ.
     """
 
     run_id: str
@@ -171,6 +172,7 @@ class PipelineRunOut(WireModel):
     started_at: WireDatetime | None = None
     ended_at: WireDatetime | None = None
     superseded_by: str | None = None
+    step_ended_at: dict[str, WireDatetime] | None = None
 
 
 PipelineRunPage = CursorPage[PipelineRunOut]

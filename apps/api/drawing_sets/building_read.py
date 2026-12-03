@@ -82,6 +82,8 @@ class BuildingSource:
     kind: str
     kind_confidence: float
     reviewed_storey: int | None = None
+    targeted: bool = False
+    """Người duyệt đã gán hình vào một tầng (có sẵn hay mới) ở N59: hai hình như vậy là hai tầng khác nhau (T-04)."""
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,7 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
             row.kind,
             row.kind_confidence,
             row.storey_no if row.storey_confidence == USER_CONFIDENCE else None,
+            row.target_mode in ("floor", "newFloor"),
         )
         for row in rows
     ]
@@ -193,6 +196,7 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
         storey_nos={source.view_id: source.reviewed_storey for source in plans if source.reviewed_storey is not None},
         existing=inputs.existing,
         units=inputs.units,
+        targeted={source.view_id for source in plans if source.targeted},
     )
 
 

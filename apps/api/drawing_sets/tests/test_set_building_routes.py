@@ -490,6 +490,23 @@ async def test_reviewer_storey_number_drives_the_proposal(
     assert floors[0]["storeyConfidence"] < 1.0
 
 
+async def test_two_targeted_plans_on_one_level_are_flagged(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """BUG-67: hai mặt bằng cùng ghi ±0.000, người duyệt gán vào hai tầng mới → T-01 lỗi chồng lấn (N60 chặn); chưa gán
+    đích thì chưa báo (có thể là hai bản của một tầng)."""
+    stage, seeded = await _house(db_session, local_storage)
+    await _store(local_storage, stage, seeded, 1, _drawing("MẶT BẰNG TẦNG 1", "±0.000"))
+    first, second = seeded.views[0], seeded.views[1]
+    assert "T-01" not in {hit["code"] for hit in (await _get(api_client, stage, seeded))["proposal"]["violations"]}
+    for view, level_id in ((first, "L-" + "A" * 20), (second, "L-" + "B" * 20)):
+        view.target_mode, view.new_floor_id, view.new_floor_name = "newFloor", level_id, level_id
+    await db_session.commit()
+    violations = (await _get(api_client, stage, seeded))["proposal"]["violations"]
+    overlap = [hit for hit in violations if hit["code"] == "T-01"]
+    assert [(hit["level"], set(hit["floorRefs"])) for hit in overlap] == [("error", {first.id, second.id})]
+
+
 async def test_drawing_sets_read_building__C11(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,

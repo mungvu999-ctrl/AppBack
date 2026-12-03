@@ -8,7 +8,7 @@ nhận (N59); ở đây chỉ giữ kiểu dữ liệu để JSONB hỏng bị t
 
 import hashlib
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Final
 
 from pydantic import Field
@@ -75,12 +75,13 @@ def decide(
     storey_nos: Mapping[str, int] | None = None,
     existing: Mapping[str, int] | None = None,
     units: UnitCounts | None = None,
+    targeted: Collection[str] = (),
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà tính kèm quyết định của người duyệt (`None` = chưa có quyết định nào: đề xuất của máy).
 
     `storey_nos`: số tầng người duyệt đặt cho từng hình ở N59 (cột của hình, không thuộc `Decisions`; NHA-20).
     `existing`: hình → cốt đang lưu của tầng có sẵn mà hình được gán; `units`: bằng chứng hệ đơn vị của cả bộ đã lưu
-    lúc phân tích (NO-702). Cả hai như ở `propose_building`.
+    lúc phân tích (NO-702); `targeted`: mặt bằng đã có đích tầng (BUG-67). Cả ba như ở `propose_building`.
 
     Quyết định trỏ tới hình không còn trong `views` bị bỏ qua ở đây; `blockers` báo nó để N60 từ chối.
     """
@@ -100,6 +101,7 @@ def decide(
         skip_roofs={roof.level_ref for roof in chosen.roofs if roof.skip},
         existing=existing,
         units=units,
+        targeted=targeted,
     )
 
 

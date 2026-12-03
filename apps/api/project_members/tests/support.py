@@ -49,6 +49,21 @@ async def remove(client: httpx.AsyncClient, actor: User, project_id: str, user_i
     return await client.delete(members_path(project_id, user_id), headers=headers_of(actor))
 
 
+async def patch_role(
+    client: httpx.AsyncClient, actor: User, project_id: str, user_id: str, body: Any
+) -> httpx.Response:
+    """SHR-02 với tư cách `actor`; `body` gửi nguyên trạng (case thân sai kiểu dùng chung hàm này)."""
+    return await client.patch(members_path(project_id, user_id), json=body, headers=headers_of(actor))
+
+
+async def member_role(db: AsyncSession, project_id: str, user_id: str) -> str | None:
+    """`project_memberships.role` của một thành viên, đọc lại từ DB (bỏ bản đã nạp trong session)."""
+    stmt = select(ProjectMembership.role).where(
+        ProjectMembership.project_id == project_id, ProjectMembership.user_id == user_id
+    )
+    return (await db.execute(stmt.execution_options(populate_existing=True))).scalar_one()
+
+
 async def member_ids(db: AsyncSession, project_id: str) -> list[str]:
     """Id thành viên của dự án, đọc lại từ DB (session mới của `db`, không cache đối tượng)."""
     stmt = select(ProjectMembership.user_id).where(ProjectMembership.project_id == project_id)

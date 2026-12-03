@@ -9,9 +9,10 @@ COPY --from=appfront . .
 # 11.19.1, /usr/local/bin chỉ có node/npm/npx) — `corepack enable` thoát 127
 # nên cả ảnh web không build được (NO-174, FIX-100). npm có sẵn trong mọi ảnh
 # node; ghim đủ ba số để hai lần build dùng cùng một bản pnpm.
+# VITE_TELEMETRY_ENABLED=true (LOG-01): sender của FE đóng khi vắng cờ, bản web sẽ không gửi /api/telemetry.
 RUN npm install -g pnpm@9.4.0 \
     && pnpm install --frozen-lockfile \
-    && pnpm build \
+    && VITE_TELEMETRY_ENABLED=true pnpm build \
     && test -f dist/draco/draco_decoder.wasm \
     && test -f dist/assets/pascal/pascal-mount.js
 

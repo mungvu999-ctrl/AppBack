@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import analysis, jobs
 from apps.api.drawing_sets.jobs import EMPTY_TEXT_LAYER, analyze_set, fail_analysis, publish, send_analyze_after_commit
+from apps.api.drawing_sets.set_schemas import VIEWS_MAX
 from apps.api.drawing_sets.settings import get_drawing_set_settings
 from apps.api.drawing_sets.tests._set_helpers import DEFAULT_QUEUE
 from apps.api.drawing_sets.tests._set_helpers import broker as broker
@@ -34,6 +35,7 @@ from packages.core.errors import AppError
 from packages.db.hooks import after_commit_idle
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.domain.drawing_set.set_analysis import VIEW_MIN_AREA, ViewGuess
+from packages.domain.drawing_set.set_analysis import VIEWS_MAX as DOMAIN_VIEWS_MAX
 from packages.messaging import PermanentError
 from packages.messaging.payloads.drawing_sets import (
     DrawingSetAnalyzePayload,
@@ -814,3 +816,9 @@ def test_read_drawing_set_roof_lines__J03(caplog: pytest.LogCaptureFixture) -> N
 def test_view_min_area_matches_crop_rule() -> None:
     """Khung máy nhỏ nhất (gói domain) bằng trần `CropRect` của #5: khung máy luôn lưu lại được qua N59."""
     assert VIEW_MIN_AREA == CROP_MIN_AREA
+
+
+def test_views_max_matches_replace_views_rule() -> None:
+    """QA-08: trần số hình máy đề xuất cho cả bộ (gói domain) bằng trần `body.views` của N59 — bộ máy dựng luôn lưu lại
+    được cả danh sách, không 422."""
+    assert DOMAIN_VIEWS_MAX == VIEWS_MAX

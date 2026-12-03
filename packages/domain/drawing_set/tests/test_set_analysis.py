@@ -16,6 +16,7 @@ from packages.domain.drawing_set.building import propose_building, unit_system
 from packages.domain.drawing_set.set_analysis import (
     NOT_PLAN_SURE,
     VIEW_MIN_AREA,
+    VIEWS_MAX,
     PageReading,
     Text,
     ViewGuess,
@@ -289,6 +290,24 @@ def test_small_boxes_fall_back_to_whole_page() -> None:
     assert guess.crop == (0.0, 0.0, 1.0, 1.0)
     assert guess.machine["split"] == {"score": 0.0}
     assert VIEW_MIN_AREA == 0.01
+
+
+def test_set_over_views_max_collapses_the_most_split_page() -> None:
+    """QA-08: tờ phối cảnh bị tách 49 khung làm cả bộ vượt trần N59 → tờ tách nhiều nhất về một hình cả trang."""
+
+    def strips(count: int) -> PageReading:
+        """Một tờ 1000x1000 tách thành `count` dải dọc, mỗi dải đủ 1 % trang."""
+        width = 1000 / count
+        return PageReading((1000, 1000), [((i * width, 0.0, (i + 1) * width, 1000.0), 0.9) for i in range(count)])
+
+    guesses = guess_views([strips(3), strips(49), strips(20)])
+    per_page = [sum(1 for g in guesses if g.page == page) for page in range(3)]
+    assert per_page == [3, 1, 20]
+    assert len(guesses) <= VIEWS_MAX == 60
+    whole = next(g for g in guesses if g.page == 1)
+    assert whole.crop == (0.0, 0.0, 1.0, 1.0)
+    assert whole.machine["split"] == {"score": 0.0}
+    assert len(guess_views([strips(30), strips(30)])) == 60  # vừa đúng trần thì giữ nguyên
 
 
 def test_box_outside_page_is_clamped() -> None:

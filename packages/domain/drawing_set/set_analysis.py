@@ -46,6 +46,9 @@ NOT_PLAN_SURE: Final = 0.8
 VIEW_MIN_AREA: Final = 0.01
 """Khung nhỏ hơn 1 % trang bị bỏ: bằng `CROP_MIN_AREA` của #5 (`apps/api/drawings/schemas.py`, gói domain không
 nhập `apps`) — khung máy nhỏ hơn thì người duyệt lưu lại qua N59 sẽ bị 422."""
+VIEWS_MAX: Final = 60
+"""Trần số hình của cả bộ: bằng `VIEWS_MAX` của N59 (`apps/api/drawing_sets/set_schemas.py`). N59 gửi **cả** danh sách,
+nên bộ máy đề xuất nhiều hình hơn thì mọi lượt lưu đều 422 (QA-08: tờ phối cảnh bị tách 49 khung, cả bộ 72 hình)."""
 _SIDE_KINDS: Final = frozenset({"section"})
 """Loại hình mà chữ tự vào `solve_house(sections=…)` khi độ tin >= `NOT_PLAN_SURE` (NHA-04); hình chưa chắc không
 vào: cốt đọc nhầm từ một mặt bằng sẽ thành bậc thang giả. **Chưa có `elevation`**: đo trên 50 tờ (changes/NHA-04.md)
@@ -174,6 +177,21 @@ def _views(index: int, page: PageReading) -> list[_View]:
     ]
 
 
+def _within_budget(pages: Sequence[PageReading], per_page: list[list[_View]]) -> list[list[_View]]:
+    """Giữ tổng số hình <= `VIEWS_MAX`: trang tách nhiều khung nhất (hoà → trang trước) về một hình cả trang, lặp lại.
+
+    Tờ bị băm nhiều khung nhất là tờ máy tách kém nhất, nên gộp nó mất ít nhất; người duyệt vẫn sửa khung được.
+    Bộ <= `VIEWS_MAX` trang luôn về được dưới trần; nhiều trang hơn thì dừng ở một hình mỗi trang.
+    """
+    out = list(per_page)
+    while sum(map(len, out)) > VIEWS_MAX:
+        index = max(range(len(out)), key=lambda i: len(out[i]))
+        if len(out[index]) <= 1:
+            break
+        out[index] = _views(index, replace(pages[index], boxes=()))
+    return out
+
+
 def _crop(view: _View, size: tuple[int, int]) -> tuple[float, float, float, float]:
     """Khung theo tỉ lệ trang `(x, y, rộng, cao)`, kẹp trong [0, 1] (dạng `CropRect` #5)."""
     width, height = size
@@ -249,7 +267,8 @@ def solve_set(pages: Sequence[PageReading]) -> tuple[list[ViewGuess], dict[int, 
     Hệ đơn vị đếm **một lần** trên chữ mọi hình (`count_units`); publish lưu nó để `propose_building` dùng đúng
     quyết định này (NO-702).
     """
-    views = [view for index, page in enumerate(pages) for view in _views(index, page)]
+    per_page = _within_budget(pages, [_views(index, page) for index, page in enumerate(pages)])
+    views = [view for page_views in per_page for view in page_views]
     texts = [view.texts for view in views]
     units = count_units(texts)
     # Bộ imperial: `1,500` là số hàng nghìn, không phải cốt cho loại hình hay số tầng (NHA-17).

@@ -1,7 +1,7 @@
-"""Nghiệp vụ N3 thêm và N4 gỡ thành viên (B2-02 [6]); không nhập `fastapi`.
+"""Nghiệp vụ N3 thêm, N4 gỡ và SHR-02 đổi vai thành viên (B2-02 [6]); không nhập `fastapi`.
 
-Thứ tự khoá cố định (BE-00 §7): N4 khoá tập người sửa (`lock_editor_ids`) **trước** mọi khoá
-khác, rồi dòng membership, và `touch_project` luôn là lời khoá cuối. Nhờ vậy hai người sửa duy
+Thứ tự khoá cố định (BE-00 §7): N4 và SHR-02 khoá tập người sửa (`lock_editor_ids`) **trước** mọi
+khoá khác, rồi dòng membership, và `touch_project` luôn là lời khoá cuối. Nhờ vậy hai người sửa duy
 nhất gỡ lẫn nhau chỉ một bên thắng (C14). N3 không khoá gì trước `ON CONFLICT DO NOTHING`, nên
 hai lượt cùng email nối đuôi nhau: lượt sau chờ lượt trước commit rồi thấy `False`.
 
@@ -9,7 +9,7 @@ Quyết định đọc dữ liệu vừa `await` được tách vào hàm **đ�
 không đo được nhánh nằm ngay sau `await` của SQLAlchemy async).
 """
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.access.activity import record_activity
@@ -46,6 +46,12 @@ def _require_member(user: User | None) -> User:
     return user
 
 
+def _require_editor_left(editors: list[str]) -> None:
+    """SHR-02: sau khi đổi vai mà dự án không còn ai sửa được → 422 `MEMBER_LAST_EDITOR` (rollback cả lượt)."""
+    if not editors:
+        raise MEMBER_LAST_EDITOR.error()
+
+
 def _require_not_last_editor(editors: list[str], user_id: str) -> None:
     """N4: gỡ người sửa cuối → 422 `MEMBER_LAST_EDITOR`; tự gỡ khi còn người sửa khác thì được."""
     if editors == [user_id]:
@@ -56,6 +62,22 @@ def _require_wire_id(user_id: str) -> None:
     """N4: `{user_id}` sai mẫu `usr_<ULID>` → 404 `resource:"member"`, không truy vấn."""
     if not is_id("usr", user_id):
         raise NOT_FOUND.error(resource="member")
+
+
+async def _lock_member(db: AsyncSession, project_id: str, user_id: str) -> User:
+    """N4, SHR-02: khoá dòng membership của một thành viên chưa xoá mềm và trả `User` của họ.
+
+    Người gọi đã kiểm `_require_wire_id` và khoá tập người sửa (`lock_editor_ids`) trước — đúng
+    thứ tự khoá ở docstring module. Không là thành viên → 404 `resource:"member"`.
+    """
+    stmt = (
+        select(User)
+        .join(ProjectMembership, ProjectMembership.user_id == User.id)
+        .where(ProjectMembership.project_id == project_id, User.id == user_id, User.deleted_at.is_(None))
+        .with_for_update(of=ProjectMembership)
+        .execution_options(populate_existing=True)
+    )
+    return _require_member((await db.execute(stmt)).scalar_one_or_none())
 
 
 async def add_project_member(
@@ -107,14 +129,7 @@ async def remove_project_member(
     """N4: gỡ một thành viên; trả `UserOut` dựng **trước** khi gỡ. Hiệu lực ngay, không cache."""
     _require_wire_id(user_id)
     editors = await lock_editor_ids(db, project_id)
-    stmt = (
-        select(User)
-        .join(ProjectMembership, ProjectMembership.user_id == User.id)
-        .where(ProjectMembership.project_id == project_id, User.id == user_id, User.deleted_at.is_(None))
-        .with_for_update(of=ProjectMembership)
-        .execution_options(populate_existing=True)
-    )
-    user = _require_member((await db.execute(stmt)).scalar_one_or_none())
+    user = await _lock_member(db, project_id, user_id)
     if user_id in editors:
         _require_not_last_editor(editors, user_id)
     out = await user_out(user, storage)
@@ -130,6 +145,46 @@ async def remove_project_member(
     )
     await touch_project(db, project_id=project_id, clock=clock)
     return out
+
+
+async def change_member_role(
+    db: AsyncSession,
+    storage: ObjectStorage | None,
+    *,
+    project_id: str,
+    actor_id: str,
+    user_id: str,
+    role: str | None,
+    clock: Clock,
+) -> UserOut:
+    """SHR-02: đặt vai dự án của một thành viên (`None` = theo vai hệ thống); trả `UserOut` với vai mới.
+
+    Giữ bất biến của N4: người đang sửa được mà sau khi đổi dự án không còn ai sửa → 422
+    `MEMBER_LAST_EDITOR`. Tập người sửa được đọc lại bằng chính `lock_editor_ids` (gương SQL của
+    `project_role`, admin hệ thống luôn sửa được) thay vì chép luật vai sang Python; lỗi ném sau
+    `UPDATE` nên giao dịch rollback và không có gì đổi.
+    """
+    _require_wire_id(user_id)
+    editors = await lock_editor_ids(db, project_id)
+    user = await _lock_member(db, project_id, user_id)
+    await db.execute(
+        update(ProjectMembership)
+        .where(ProjectMembership.project_id == project_id, ProjectMembership.user_id == user_id)
+        .values(role=role, updated_at=clock.now())
+    )
+    if user_id in editors:
+        _require_editor_left(await lock_editor_ids(db, project_id))
+    await record_activity(
+        db,
+        actor_id=actor_id,
+        kind=ActivityKind.MEMBER_ROLE_CHANGE,
+        object_code=user_id,
+        object_label=user.email[:OBJECT_LABEL_MAX],
+        clock=clock,
+        project_id=project_id,
+    )
+    await touch_project(db, project_id=project_id, clock=clock)
+    return await user_out(user, storage, role)
 
 
 async def require_editors_left(db: AsyncSession, user_id: str) -> None:

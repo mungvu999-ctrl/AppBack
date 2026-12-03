@@ -9739,6 +9739,27 @@
         "title": "UpdateMeBody",
         "type": "object"
       },
+      "UpdateMemberBody": {
+        "additionalProperties": false,
+        "description": "SHR-02: vai mới trong dự án; khoá `role` bắt buộc, `null` = theo vai hệ thống (U24).",
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "UpdateMemberBody",
+        "type": "object"
+      },
       "UploadChunkBody": {
         "additionalProperties": false,
         "description": "Thân #6: một khúc base64 và chỉ số của nó; trần độ dài thật theo `UPLOAD_CHUNK_BYTES` ở route.",
@@ -14914,6 +14935,66 @@
           }
         },
         "summary": "Members Remove Member",
+        "tags": [
+          "members"
+        ]
+      },
+      "patch": {
+        "description": "SHR-02 — đổi vai dự án của thành viên; thân là `UserOut` với `projectRole` mới (vắng khi `null`).",
+        "operationId": "members_update_member_api_projects__project_id__members__user_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMemberBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Members Update Member",
         "tags": [
           "members"
         ]

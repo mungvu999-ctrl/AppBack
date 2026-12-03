@@ -283,14 +283,14 @@ def test_dockerfile_python_minor_matches_across_stages_and_workspace() -> None:
 
 
 def test_dockerfile_web_has_draco_build_and_wasm_check() -> None:
-    """`web`: tầng build chạy `pnpm build` (đã chép Draco và dựng Pascal) rồi kiểm
-    `dist/draco/draco_decoder.wasm` và `dist/assets/pascal/pascal-mount.js`.
+    """`web`: tầng build chạy `pnpm build` có bật telemetry (LOG-01; đã chép Draco và dựng Pascal)
+    rồi kiểm `dist/draco/draco_decoder.wasm` và `dist/assets/pascal/pascal-mount.js`.
 
     Hàng catalog: [B05-G-152].
     """
     _, instructions = _load("web")
     run_text = " ".join(i.args for i in instructions if i.name == "RUN")
-    assert "pnpm build" in run_text, "web: thiếu pnpm build"
+    assert "VITE_TELEMETRY_ENABLED=true pnpm build" in run_text, "web: thiếu pnpm build bật telemetry"
     assert "test -f dist/draco/draco_decoder.wasm" in run_text, "web: thiếu kiểm draco_decoder.wasm"
     assert "test -f dist/assets/pascal/pascal-mount.js" in run_text, "web: thiếu kiểm pascal-mount.js"
 

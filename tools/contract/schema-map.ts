@@ -102,6 +102,7 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   projects_list_summaries: object('@/api/schemas/projectSummaries', 'ProjectSummaryPageSchema'), // N1
   members_add_member: object(INDEX, 'UserSchema'), // N3 (response `UserSchema` cũ)
   members_remove_member: object(INDEX, 'UserSchema'), // N4
+  members_update_member: object(INDEX, 'UserSchema'), // SHR-02 (đổi vai dự án)
   settings_read_settings: object('@/api/schemas/projectSettings', 'ProjectSettingsSchema'), // N5
   settings_replace_settings: object('@/api/schemas/projectSettings', 'ProjectSettingsSchema'), // N6
   drawings_list_latest_uploads: object('@/api/schemas/uploads', 'LatestFloorUploadPageSchema'), // N7

@@ -24,6 +24,7 @@ from apps.api.core import extensions
 from apps.api.core.auth import Principal
 from apps.api.core.wire import WireModel
 from apps.api.projects.parts import PROJECT_CREATE_FLOORS, PROJECT_FLOORS, SUBMODULE, CreateHook, FloorDraft, ViewPart
+from apps.api.projects.settings import reset_projects_settings_cache
 from apps.api.projects.tests.test_routes_common import (
     FORBIDDEN_ROLE,
     PROJECTS_PATH,
@@ -41,7 +42,7 @@ from packages.testing.fixtures.access import activity_rows, assert_one_activity
 from packages.testing.fixtures.clock import FakeClock
 
 # ---------------------------------------------------------------------------
-# #25 POST /api/projects — G*: C01 C02 C03 C17; extra C07 C16 C18
+# #25 POST /api/projects — G*: C01 C02 C03 C17; extra C07 C11 C16 C18
 # ---------------------------------------------------------------------------
 
 
@@ -132,6 +133,27 @@ async def test_projects_create_project__C18(
         object_code=response.json()["id"],
     )
     assert row.object_label == "Nhà ghi nhật ký"
+
+
+async def test_projects_create_project__C11(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hạn mức đặt 3/10 s: lượt thứ 4 → 429 `RATE_LIMITED` + `Retry-After` ≤ 10 (SEC-11)."""
+    monkeypatch.setenv("PROJECT_CREATE_RATE_LIMIT", "3")
+    monkeypatch.setenv("PROJECT_CREATE_RATE_WINDOW_S", "10")
+    reset_projects_settings_cache()
+    try:
+        creator = await make_user(db_session, role="engineer")
+        for index in range(3):
+            body = {"name": f"Nhà {index}"}
+            assert (await api_client.post(PROJECTS_PATH, json=body, headers=headers_of(creator))).status_code == 201
+        blocked = await api_client.post(PROJECTS_PATH, json={"name": "Nhà 3"}, headers=headers_of(creator))
+    finally:
+        monkeypatch.delenv("PROJECT_CREATE_RATE_LIMIT")
+        monkeypatch.delenv("PROJECT_CREATE_RATE_WINDOW_S")
+        reset_projects_settings_cache()
+    assert (blocked.status_code, blocked.json()["code"]) == (429, "RATE_LIMITED")
+    assert 0 < int(blocked.headers["retry-after"]) <= 10
 
 
 async def test_create_project_ignores_status_members_progress_current_version(

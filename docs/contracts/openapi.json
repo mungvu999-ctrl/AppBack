@@ -6280,7 +6280,7 @@
       },
       "PipelineRunOut": {
         "additionalProperties": false,
-        "description": "Mục N7b: một lượt chạy pipeline của một tầng (màn Nhật ký lượt xử lý, UIFIX-B7).\n\n`step` + `progressPercent` cùng nghĩa với `Progress`: FE tự dựng các giai\nđoạn từ chúng. `startedAt`/`endedAt`/`errorCode`/`supersededBy` vắng khoá khi chưa có (W2).\nLượt `failed` **không** có `endedAt` (K33): giờ dừng của nó là `updatedAt`.",
+        "description": "Mục N7b: một lượt chạy pipeline của một tầng (màn Nhật ký lượt xử lý, UIFIX-B7).\n\n`step` + `progressPercent` cùng nghĩa với `Progress`: FE tự dựng các giai\nđoạn từ chúng. `startedAt`/`endedAt`/`errorCode`/`supersededBy` vắng khoá khi chưa có (W2).\nLượt `failed` **không** có `endedAt` (K33): giờ dừng của nó là `updatedAt`.\n`stepEndedAt` (QA-11): giờ xong (hay hỏng) của từng bước đã qua; vắng với lượt cũ.",
         "properties": {
           "createdAt": {
             "format": "date-time",
@@ -6351,6 +6351,21 @@
           "step": {
             "title": "Step",
             "type": "string"
+          },
+          "stepEndedAt": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stependedat"
           },
           "supersededBy": {
             "anyOf": [

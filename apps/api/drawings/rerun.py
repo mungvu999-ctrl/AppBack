@@ -1,8 +1,10 @@
-"""N51 — chạy lại một lượt tải đã `complete` từ tệp gốc trong kho (K-06, phương án A2).
+"""N51 — chạy lại một lượt tải đã `complete` từ tệp gốc trong kho (K-06, phương án A2; QA-06).
 
 Không tải lại byte: `start_run` mở lượt chạy mới cho **cùng** lượt tải, giữ `original_key`,
 `page_index`, `crop_corners` của nó, nên pipeline chạy lại đúng trang và vùng đã chọn. Chỉ
-lượt tải mới nhất của tầng, và chỉ khi lượt chạy mới nhất của nó đã `failed`.
+lượt tải mới nhất của tầng, và chỉ khi lượt chạy mới nhất của nó đã kết thúc (`failed` hay
+`completed`): nút "Xử lý lại" của FE chạy lại tầng đã xong để áp cài đặt dự án mới (QA-06);
+`merge_pipeline_result` giữ nguyên mọi mục đã duyệt/sửa tay như lần tải bản vẽ mới.
 
 Ba chặng như #7 (`complete.py`): đọc dưới giao dịch request → `rollback` rồi hỏi kho (R-20,
 không giữ kết nối Postgres khi gọi MinIO) → giao dịch cuối khoá `floors` → `uploads`, kiểm lại
@@ -16,7 +18,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.drawings.errors import (
-    PIPELINE_NOT_FAILED,
     PIPELINE_RUNNING,
     UPLOAD_NOT_COMPLETE,
     UPLOAD_SOURCE_GONE,
@@ -63,11 +64,11 @@ async def _lock_complete_upload(db: AsyncSession, upload_id: str) -> bool:
 async def rerun_upload(
     db: AsyncSession, storage: ObjectStorage, *, project_id: str, upload_id: str, clock: Clock
 ) -> dict[str, object]:
-    """N51 — mở lượt chạy mới cho lượt tải hỏng; trả `Progress` `pending` của nó.
+    """N51 — mở lượt chạy mới cho lượt tải đã kết thúc; trả `Progress` `pending` của nó.
 
     404 `upload` (không thuộc dự án, tầng đã xoá) · 409 `UPLOAD_NOT_COMPLETE` · 409
     `UPLOAD_SOURCE_GONE` (kho mất `original.*`) · 409 `UPLOAD_SUPERSEDED` (tầng có bản mới hơn) ·
-    409 `PIPELINE_RUNNING` (lượt mới nhất còn chạy) · 409 `PIPELINE_NOT_FAILED` (đã xong).
+    409 `PIPELINE_RUNNING` (lượt mới nhất còn chạy).
     """
     facts = await load_upload(db, project_id=project_id, upload_id=upload_id)
     if facts.status != "complete":
@@ -86,7 +87,5 @@ async def rerun_upload(
     status = await _latest_run_status(db, upload_id)
     if status in LIVE_RUN_STATUSES:
         raise PIPELINE_RUNNING.error()
-    if status == "completed":
-        raise PIPELINE_NOT_FAILED.error()
     await start_run(db, upload_id=upload_id, clock=clock)
     return await progress_wire(db, upload_id)

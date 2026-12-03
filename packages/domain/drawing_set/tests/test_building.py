@@ -177,6 +177,24 @@ def test_two_views_of_one_storey_raise_no_false_stacking() -> None:
     assert not {"T-01", "T-03"} & set(codes(propose_building(views)))
 
 
+def test_two_targeted_plans_on_one_level_overlap() -> None:
+    """BUG-67: hai mặt bằng đã gán vào hai tầng (đích khác nhau, T-04) mà cùng cốt ±0 → T-01 lỗi chồng lấn cả chiều cao
+    tầng dưới (N60 chặn tới khi người duyệt nhập cốt); cặp đã đúng chồng tầng thì không báo."""
+    views = [
+        _view("a", "MẶT BẰNG TẦNG 1", "±0.000", position=0),
+        _view("b", "MẶT BẰNG TẦNG 1", "±0.000", position=1),
+    ]
+    proposal = propose_building(views, targeted={"a", "b"})
+    ((refs, values),) = hits(proposal, "T-01")
+    height = next(level.height_mm for level in proposal.levels if level.level_ref == refs[0])
+    assert height is not None
+    assert (set(refs), values) == ({"a", "b"}, (-int(height.value),))
+    assert [hit.level for hit in proposal.violations if hit.code == "T-01"] == ["error"]
+    assert "T-01" not in codes(propose_building(views, targeted={"a"}))  # một hình chưa có đích: chưa biết hai tầng
+    stacked = _stack("±0.000", "+3.300")
+    assert "T-01" not in codes(propose_building(stacked, _SECTIONS, order_known=True, targeted={"f0", "f1"}))
+
+
 def test_duplicate_view_ids_are_rejected() -> None:
     """Hai hình trùng mã: lỗi của nơi gọi, ném như `solve_house`."""
     with pytest.raises(ValueError, match="floor_id"):

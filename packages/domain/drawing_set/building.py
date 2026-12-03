@@ -492,6 +492,7 @@ def propose_building(
     skip_roofs: Collection[str] = (),
     existing: Mapping[str, int] | None = None,
     units: UnitCounts | None = None,
+    targeted: Collection[str] = (),
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
@@ -509,6 +510,8 @@ def propose_building(
     thì T-05 kèm dấu `existingFloor`; máy không đổi cốt tầng đó.
     `units` = bằng chứng hệ đơn vị đã đếm một lần cho cả bộ lúc phân tích (NO-702): hệ đơn vị, T-06 và việc lọc
     `1,500` theo đúng quyết định của màn loại hình; vắng (bộ phân tích trước NHA-50) thì đếm trên mặt bằng + mặt cắt.
+    `targeted` = mặt bằng người duyệt đã gán đích tầng: đích khác nhau (T-04) nên hai hình trong đó cùng cốt là hai tầng
+    chồng lên nhau → T-01 (BUG-67); hình chưa có đích có thể là hai bản của một tầng nên không xét.
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn; cốt lệch tầng có sẵn), T-06, T-07 và M-02, M-03,
     M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
@@ -530,6 +533,7 @@ def propose_building(
     hits: list[RuleHit] = []
     current: dict[str, LevelSpec] = {}
     storeys: dict[int, tuple[str, int, int]] = {}  # số tầng → hình đại diện, cốt, chiều cao đang hiệu lực
+    placed: list[tuple[str, int, int]] = []  # mọi mặt bằng có cốt và chiều cao, kể cả tầng trùng số/không số
     for floor in floors:
         ref = floor.floor_id
         typed_level, typed_height = typed.get(ref, (None, None))
@@ -552,8 +556,10 @@ def propose_building(
                 if conflict.chosen_source is None and (clash := t05_sources(ref, values)) is not None:
                     hits.append(clash)
         current[ref] = LevelSpec(level_ref=ref, elevation_mm=level, height_mm=height)
-        if floor.storey_no is not None and level is not None and height is not None:
-            storeys.setdefault(floor.storey_no, (ref, int(level.value), int(height.value)))
+        if level is not None and height is not None:
+            placed.append((ref, int(level.value), int(height.value)))
+            if floor.storey_no is not None:
+                storeys.setdefault(floor.storey_no, placed[-1])
         stored = (existing or {}).get(ref)
         if stored is not None and level is not None and (moved := t05_existing_floor(ref, int(level.value), stored)):
             hits.append(moved)
@@ -564,6 +570,12 @@ def propose_building(
             hits.append(tall)
         if number + 1 in storeys:
             hits.extend(t01_stack([storeys[number], storeys[number + 1]]))
+    # BUG-67: hai tầng đích cùng cốt (máy đoán trùng số tầng, hay cùng "theo quy ước" ±0) mà cặp liền số ở trên không
+    # thấy (mỗi số tầng chỉ một hình đại diện) → vẫn là T-01 chồng lấn.
+    paired = {frozenset((storeys[n][0], storeys[n + 1][0])) for n in storeys if n + 1 in storeys}
+    for lower, upper in itertools.combinations([spot for spot in placed if spot[0] in targeted], 2):
+        if lower[1] == upper[1] and frozenset((lower[0], upper[0])) not in paired:
+            hits.extend(t01_stack([lower, upper]))
     plans = len(
         {
             floor.storey_no

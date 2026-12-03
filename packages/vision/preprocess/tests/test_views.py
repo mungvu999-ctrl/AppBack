@@ -58,6 +58,7 @@ def test_frame_cells_replace_one_panel() -> None:
     cv2.rectangle(sheet, (820, 40), (1560, 860), 0, 3)
     for x in (120, 900):
         cv2.line(sheet, (x, 300), (x + 400, 500), 20, 2)
+        cv2.line(sheet, (x, 600), (x + 500, 600), 20, 2)
     got = split_views(sheet)
     assert len(got) == 2
     assert got[0].x0 <= 40
@@ -106,6 +107,64 @@ def test_long_line_without_side_frames_is_not_a_cut() -> None:
         cv2.line(sheet, (x, 200), (x + 60, 420), 0, 2)
     (box,) = split_views(sheet)
     assert _near(box, (50, 50, 1350, 850))
+
+
+def _plan(sheet: np.ndarray, x0: int, y0: int, width: int, height: int) -> None:
+    """Vẽ một mặt bằng lên `sheet`: tường bao dày, hai tường trong chạy suốt chiều cao (không cửa), tường ngang giữa
+    mỗi gian có lỗ cửa, nhãn phòng — như `plan1.png` của bộ QA (NO-877)."""
+    cv2.rectangle(sheet, (x0, y0), (x0 + width, y0 + height), 0, 12)
+    bay = width // 3
+    for i in range(3):
+        left = x0 + i * bay
+        if i:
+            cv2.line(sheet, (left, y0), (left, y0 + height), 0, 8)
+        middle = y0 + height // 2
+        cv2.line(sheet, (left, middle), (left + bay // 3, middle), 0, 8)
+        cv2.line(sheet, (left + bay // 2, middle), (left + bay, middle), 0, 8)
+        cv2.putText(sheet, "P.NGU", (left + bay // 4, y0 + height // 4), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 2)
+
+
+def test_plan_with_full_height_inner_walls_is_one_view() -> None:
+    """Mặt bằng nền trắng có tường trong chạy suốt chiều cao: tường dính tường bao, các gian không có hình vẽ riêng
+    → một khung, không băm thành dải ở tường trong (NO-877)."""
+    sheet = np.full((1800, 2400), 255, np.uint8)
+    _plan(sheet, 200, 180, 2000, 1420)
+    (box,) = split_views(sheet)
+    assert _near(box, (194, 174, 2207, 1607), tol=12)
+
+
+def test_two_plans_apart_are_two_views() -> None:
+    """Hai mặt bằng như trên cách nhau một khe trắng 8 % bề ngang (D17) → đúng hai khung, mỗi khung một mặt bằng."""
+    sheet = np.full((1800, 4800), 255, np.uint8)
+    for x0 in (200, 2600):
+        _plan(sheet, x0, 200, 2000, 1400)
+    got = split_views(sheet)
+    assert len(got) == 2
+    assert _near(got[0], (194, 194, 2207, 1607), tol=12)
+    assert _near(got[1], (2594, 194, 4607, 1607), tol=12)
+
+
+def test_double_border_frame_is_one_view() -> None:
+    """Khung viền đôi (ô trong nằm trọn trong ô viền ngoài) → ô trong bị bỏ (`_maximal`), vẫn một khung."""
+    sheet = np.full((900, 1600), 255, np.uint8)
+    sheet[20:880, 20:1580] = 236
+    cv2.rectangle(sheet, (40, 40), (1560, 860), 0, 3)
+    cv2.rectangle(sheet, (70, 70), (1530, 830), 0, 2)
+    cv2.line(sheet, (300, 450), (1200, 450), 20, 2)
+    (box,) = split_views(sheet)
+    assert _near(box, (20, 20, 1580, 880))
+
+
+def test_white_page_narrow_gap_is_not_a_cut() -> None:
+    """Nền trắng, ba hình: khe rộng tách hình thứ ba; khe hẹp (< `GAP_MIN`) giữa hai hình đầu không cắt → hai khung."""
+    sheet = np.full((1000, 1600), 255, np.uint8)
+    for x0, x1 in ((100, 400), (406, 700), (1000, 1500)):
+        cv2.rectangle(sheet, (x0, 150), (x1, 850), 0, 1)
+        cv2.line(sheet, (x0, 150), (x1, 850), 0, 1)
+    got = split_views(sheet)
+    assert [box.score for box in got] == [INK_SPLIT_SCORE, INK_SPLIT_SCORE]
+    assert _near(got[0], (100, 150, 701, 851), tol=8)
+    assert _near(got[1], (1000, 150, 1501, 851), tol=8)
 
 
 def test_white_page_two_drawings_split_at_white_gap() -> None:

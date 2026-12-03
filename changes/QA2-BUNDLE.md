@@ -32,4 +32,4 @@
 
 ## Nợ và việc chưa làm
 
-- NO-877: `split_views` băm mặt bằng có tường trong chạy suốt thành dải (BUN-04); cần guard + đo trên bench muc3.
+- Không còn: NO-877 (`split_views` băm mặt bằng thành dải) đã sửa và đo trên bench ở `changes/QA2-SPLIT.md`.

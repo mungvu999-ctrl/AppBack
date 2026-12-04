@@ -16,6 +16,7 @@ from shapely.errors import GEOSException
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import split
 
+from apps.worker.pipeline_build.clusters import region_labels, wall_clusters
 from apps.worker.pipeline_build.constants import (
     MIN_ROOM_AREA_M2,
     ROOM_GAP_ALIGNED_COS,
@@ -23,6 +24,7 @@ from apps.worker.pipeline_build.constants import (
     ROOM_GAP_CLOSE_MM,
     ROOM_GAP_EVIDENCE_MM,
     ROOM_SNAP_MM,
+    TOUCH_SLACK_MM,
 )
 from apps.worker.pipeline_build.geometry import Geoms, RoomCloser, Scaling, ink_rail
 from apps.worker.pipeline_build.ids import new_spatial_id
@@ -211,7 +213,8 @@ def _gap_closers(
     cửa không tính, OPEN-ATTACH), và hoặc tường đích song song, chân đoạn ở đầu tường đích (thẳng hàng, QT-ROOMS2
     B9), hoặc tường đích vuông góc `_T_JUNCTION_COS` và chân đoạn không ở đầu tự do của nó (chữ T thiếu đoạn,
     QT-ROOMS3; góc chữ L hở hai đầu tự do không khép); không quá nửa đoạn sát tim tường khác. Khe có hộp ô mở đã do
-    `_door_closers` khép. Ngưỡng mm cố định làm số phòng lệ thuộc tỉ lệ: ch-09 ở 14,32 mm/px khép 4 khe 1,1-1,2 m, ở
+    `_door_closers` khép. Đầu tường thuộc cụm phụ (`_side_walls`) không sinh đoạn nối (NHA-61). Ngưỡng mm cố định làm
+    số phòng lệ thuộc tỉ lệ: ch-09 ở 14,32 mm/px khép 4 khe 1,1-1,2 m, ở
     tỉ lệ đúng 24,66 các khe đó thành 1,9-2,1 m (chữ T, NO-435). Tra theo lô bằng `STRtree` (không O(n²), trần
     B5-01 20 000 tường); đoạn chọn lố 1 mm qua tim đích để `unary_union` cắt nút.
     """
@@ -228,7 +231,7 @@ def _gap_closers(
     tip_idx, near = obstacle_tree.query(tips, predicate="dwithin", distance=ROOM_SNAP_MM)
     touching = np.zeros(len(tips), dtype=np.bool_)
     touching[tip_idx[near != owner[tip_idx]]] = True
-    free = np.flatnonzero(~touching)
+    free = np.flatnonzero(~touching & ~_side_walls(walls, centrelines)[owner])
     free_idx, target = shapely.STRtree(centrelines).query(
         tips[free], predicate="dwithin", distance=ROOM_GAP_EVIDENCE_MM
     )
@@ -277,6 +280,33 @@ def _gap_closers(
     found = [shapely.LineString(line) for line in closers.tolist()]
     unclosed = np.setdiff1d(free, tip[chosen])
     return found + _corner_closers(walls, tips[unclosed], owner[unclosed], obstacles, obstacle_tree)
+
+
+def _side_walls(walls: Sequence[Wall], centrelines: Geoms) -> np.ndarray:
+    """Cờ từng tường thuộc cụm phụ: cụm chạm nhau (`wall_clusters` với `TOUCH_SLACK_MM`, phép thử chạm của 3b) không
+    phải cụm dài nhất trong vùng của nó (`region_labels`, mỗi mặt bằng trên tờ là một vùng).
+
+    Cụm phụ là khối đứng riêng trong nhà mà model tường tô nhầm: khung gạch chéo quanh sofa, bồn hoa, khối tô đặc
+    (NHA-59: 7/32 trang CAD dwg_new). Nối đầu của nó ra tường ngoài là dựng phòng giả: DW-354 trệt phòng khách
+    6,85 m² thay vì ~19 m², vì khung chữ U được khép tới tường ngoài rồi C5 dựng thành tường thật. Dung sai chạm nhỏ
+    (không phải `WALL_JOIN_MM` 150 của U57) và không tính `bridges`: ở DW-354 vệt tường mảnh 42 mm cạnh sofa và đoạn
+    nối khe đỉnh khung đều đủ để nối khung vào cụm chính với dung sai rộng. Cụm chính tính theo vùng nên tờ nhiều mặt
+    bằng vẫn khép đủ ở từng mặt bằng. Rủi ro đã đo: vách thật bị mặt nạ cắt rời hai đầu cũng thành cụm phụ (mô tả PR).
+    """
+    groups = wall_clusters(centrelines, [float(wall.thickness_mm) for wall in walls], TOUCH_SLACK_MM)
+    bounds = shapely.bounds(centrelines)
+    lengths = [float(shapely.length(centrelines[group]).sum()) for group in groups]
+    boxes = [(*bounds[group, :2].min(axis=0).tolist(), *bounds[group, 2:].max(axis=0).tolist()) for group in groups]
+    regions = region_labels(boxes, lengths)
+    main: dict[int, int] = {}
+    for index, region in enumerate(regions):
+        if region not in main or lengths[index] > lengths[main[region]]:
+            main[region] = index
+    side = np.zeros(len(walls), dtype=np.bool_)
+    for index, group in enumerate(groups):
+        if main[regions[index]] != index:
+            side[group] = True
+    return side
 
 
 def _corner_closers(

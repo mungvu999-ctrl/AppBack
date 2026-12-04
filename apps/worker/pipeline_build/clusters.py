@@ -26,10 +26,12 @@ def neighbours(tree: STRtree, geoms: NDArray[np.object_], distance: float) -> li
     return result
 
 
-def wall_clusters(geoms: NDArray[np.object_], widths: Sequence[float]) -> list[list[int]]:
-    """Cụm tường liên thông: hai tường chạm nhau khi tim cách ≤ nửa tổng bề dày + `WALL_JOIN_MM`."""
+def wall_clusters(
+    geoms: NDArray[np.object_], widths: Sequence[float], join_mm: float = WALL_JOIN_MM
+) -> list[list[int]]:
+    """Cụm tường liên thông: hai tường chạm nhau khi tim cách ≤ nửa tổng bề dày + `join_mm`."""
     thickest = max(widths)
-    near = neighbours(STRtree(geoms), geoms, thickest + float(WALL_JOIN_MM))
+    near = neighbours(STRtree(geoms), geoms, thickest + float(join_mm))
     seen = [False] * len(geoms)
     groups: list[list[int]] = []
     for root in range(len(geoms)):
@@ -42,7 +44,7 @@ def wall_clusters(geoms: NDArray[np.object_], widths: Sequence[float]) -> list[l
             index = queue.popleft()
             group.append(index)
             for other in near[index]:
-                gap = (widths[index] + widths[other]) / 2 + WALL_JOIN_MM
+                gap = (widths[index] + widths[other]) / 2 + join_mm
                 if not seen[other] and shapely.distance(geoms[index], geoms[other]) <= gap:
                     seen[other] = True
                     queue.append(other)

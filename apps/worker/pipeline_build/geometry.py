@@ -40,6 +40,7 @@ from apps.worker.pipeline_build.constants import (
     OPENING_GAP_MAX_MM,
     OPENING_MIN_WIDTH_MM,
     OPENING_WALL_REACH_MM,
+    TOUCH_SLACK_MM,
     WALL_JOIN_MM,
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
@@ -101,7 +102,6 @@ _HAIRLINE_MM: Final = 40
 _NIB_MAX_MM: Final = 200
 """Mẩu ngắn hơn ngần này có đầu lơ lửng, không mang ô mở là vụn nét, không phải tường (C2)."""
 # Đầu mút "chạm" tường khác khi cách tim ≤ ½ tổng bề dày + 10 mm (cùng thước của bộ đo F:/runs/r4-bd/tidy.py).
-_TOUCH_SLACK_MM: Final = 10
 # Luật WALL-OVERLAP của FE (AppFront rules/geometry): song song <= 5 độ chạm thân và chồng > 10 mm, hoặc tim cắt
 # nhau cách mọi đầu > 50 mm. Lần kéo nào làm tăng số cặp như vậy bị hoàn lại.
 _PARALLEL_SIN: Final = math.sin(math.radians(5.0))
@@ -683,12 +683,12 @@ def _line(seg: _Seg) -> LineString:
 
 
 def _dangling(seg: _Seg, tip: Point, segs: Sequence[_Seg]) -> bool:
-    """Đầu mút `tip` không chạm tim tường sống nào khác (cách > ½ tổng bề dày + `_TOUCH_SLACK_MM`)."""
+    """Đầu mút `tip` không chạm tim tường sống nào khác (cách > ½ tổng bề dày + `TOUCH_SLACK_MM`)."""
     point = shapely.points(tip.x, tip.y)
     return not any(
         other is not seg
         and other.alive
-        and shapely.distance(point, _line(other)) <= (seg.thickness_mm + other.thickness_mm) / 2 + _TOUCH_SLACK_MM
+        and shapely.distance(point, _line(other)) <= (seg.thickness_mm + other.thickness_mm) / 2 + TOUCH_SLACK_MM
         for other in segs
     )
 
@@ -790,7 +790,7 @@ def _drop_hugging_stubs(segs: list[_Seg], neighbours: Sequence[set[int]], boxes:
 
 
 def _buried(nib: _Seg, segs: Sequence[_Seg]) -> bool:
-    """Cả hai đầu `nib` nằm trong thân **cùng** một tường sống khác (cách tim ≤ ½ dày nó + `_TOUCH_SLACK_MM`).
+    """Cả hai đầu `nib` nằm trong thân **cùng** một tường sống khác (cách tim ≤ ½ dày nó + `TOUCH_SLACK_MM`).
 
     Mẩu như vậy không nối hai tường nào, chỉ là phần thò của một nét đã có (W4); má cửa nối hai tường không bị bắt.
     """
@@ -798,7 +798,7 @@ def _buried(nib: _Seg, segs: Sequence[_Seg]) -> bool:
     return any(
         other is not nib
         and other.alive
-        and bool((shapely.distance(tips, _line(other)) <= other.thickness_mm / 2 + _TOUCH_SLACK_MM).all())
+        and bool((shapely.distance(tips, _line(other)) <= other.thickness_mm / 2 + TOUCH_SLACK_MM).all())
         for other in segs
     )
 

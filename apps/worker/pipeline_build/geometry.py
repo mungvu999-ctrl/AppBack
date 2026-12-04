@@ -29,6 +29,7 @@ from apps.worker.pipeline_build.clusters import (
     grow_region,
     neighbours,
     region_labels,
+    side_walls,
     wall_clusters,
 )
 from apps.worker.pipeline_build.constants import (
@@ -1546,6 +1547,11 @@ def close_envelope_gaps(
       cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2').
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
       tường: đoạn khép phòng của `build_rooms` qua giấy trắng giữa hai căn không được nối chúng (BENCH3D-20 B4).
+    - `closers` có đầu chạm tường cụm phụ (`clusters.side_walls`, cách tim ≤ nửa bề dày + `TOUCH_SLACK_MM`) không
+      thành tường: khối đứng riêng (khung gạch chéo quanh sofa, bồn hoa) không được nối ra vỏ (NHA-61; đoạn C5 ma
+      65 → 43 trên 78 trang CAD, mất 3/35 đoạn trên tường thật). `bridges` (khe 3b) giữ: vách mang cửa cách cụm chính
+      bằng khe cửa cũng là cụm phụ. Tường mang ô mở không tính là cụm phụ: tường qua khe 3c mang cửa sổ đứng giữa khe
+      là mặt tiền thật, không phải khối gạch chéo.
     - `closers` còn lại: tường mới. Khe ≥ `_ENVELOPE_DOOR_MIN_MM` do hộp ô mở khép → mang ô mở đó (bỏ đoạn nếu
       hộp đã thành ô mở trên tường khác, `_opening_near`); không hộp mà có nét kính (`_glazed`) → cửa sổ tin thấp;
       còn lại tường đặc — không đoán cửa đi.
@@ -1559,8 +1565,16 @@ def close_envelope_gaps(
     for closer in closers:
         gaps += _uncovered(closer.start, closer.end, closer.label, walls)
     region_of = _point_regions(walls)
+    side = side_walls(np.asarray(lines, dtype=object), [float(wall.thickness_mm) for wall in walls])
+    side_reach = [
+        (lines[index], walls[index].thickness_mm / 2 + TOUCH_SLACK_MM)
+        for index in np.flatnonzero(side)
+        if not walls[index].opening_ids
+    ]
     for start, end, label, near in gaps:
         if region_of(start) != region_of(end):
+            continue
+        if label != _BRIDGE and _touches_any((start, end), side_reach):
             continue
         span = math.dist((start.x, start.y), (end.x, end.y))
         hosts = _bridge_hosts(walls, (start, end))
@@ -1597,6 +1611,11 @@ def close_envelope_gaps(
         walls.append(wall)
         lines.append(_centreline(wall))
     return replace(wall_set, walls=tuple(walls), openings=tuple(openings), leaves=MappingProxyType(leaves))
+
+
+def _touches_any(points: Sequence[Point], reach: Sequence[tuple[LineString, float]]) -> bool:
+    """Một điểm trong `points` cách một tim trong `reach` không quá khoảng đi kèm (mm)."""
+    return any(line.distance(shapely.Point(p.x, p.y)) <= limit for p in points for line, limit in reach)
 
 
 _SYMBOL_SLACK_MM: Final = 50

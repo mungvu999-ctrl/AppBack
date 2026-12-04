@@ -11,7 +11,7 @@ import shapely
 from numpy.typing import NDArray
 from shapely import STRtree
 
-from apps.worker.pipeline_build.constants import FAR_CLUSTER_GAP_MM, WALL_JOIN_MM
+from apps.worker.pipeline_build.constants import FAR_CLUSTER_GAP_MM, TOUCH_SLACK_MM, WALL_JOIN_MM
 
 Box = tuple[float, float, float, float]
 
@@ -115,6 +115,37 @@ def region_labels(boxes: Sequence[Box], lengths: Sequence[float]) -> list[int]:
                 region = box_union(region, boxes[index])
         label += 1
     return labels
+
+
+def side_walls(geoms: NDArray[np.object_], widths: Sequence[float]) -> NDArray[np.bool_]:
+    """Cờ từng tường thuộc cụm phụ: cụm chạm nhau (`wall_clusters` với `TOUCH_SLACK_MM`, phép thử chạm của 3b) không
+    phải cụm dài nhất trong vùng của nó (`region_labels`, mỗi mặt bằng trên tờ là một vùng).
+
+    Cụm phụ là khối đứng riêng trong nhà mà model tường tô nhầm: khung gạch chéo quanh sofa, bồn hoa, khối tô đặc
+    (NHA-59: 7/32 trang CAD dwg_new). Nối đầu của nó ra tường ngoài là dựng phòng giả, rồi C5 dựng đoạn nối thành
+    tường thật: DW-354 trệt phòng khách 6,85 m² thay vì ~19 m². Dung sai chạm nhỏ (không phải `WALL_JOIN_MM` 150 của
+    U57) và không tính `bridges`: ở DW-354 vệt tường mảnh 42 mm cạnh sofa và đoạn nối khe đỉnh khung đều đủ để nối
+    khung vào cụm chính với dung sai rộng. Không có ngưỡng dài tối thiểu: chỉ tính khối ≥ 1 m thì 17/25 đoạn khép ma
+    bỏ được quay lại (mảnh vụn ngắn chiếm phần lớn), ≥ 2 m thì DW-354 hỏng lại (NHA-61). Cụm chính tính theo vùng nên
+    tờ nhiều mặt bằng vẫn khép đủ ở từng mặt bằng. Rủi ro đã đo: vách thật bị mặt nạ cắt rời hai đầu và cột đứng riêng
+    ở mặt tiền cũng thành cụm phụ (`changes/NHA-61.md`).
+    """
+    side = np.zeros(len(geoms), dtype=np.bool_)
+    if not len(geoms):
+        return side
+    groups = wall_clusters(geoms, widths, TOUCH_SLACK_MM)
+    bounds = shapely.bounds(geoms)
+    lengths = [float(shapely.length(geoms[group]).sum()) for group in groups]
+    boxes = [(*bounds[group, :2].min(axis=0).tolist(), *bounds[group, 2:].max(axis=0).tolist()) for group in groups]
+    regions = region_labels(boxes, lengths)
+    main: dict[int, int] = {}
+    for index, region in enumerate(regions):
+        if region not in main or lengths[index] > lengths[main[region]]:
+            main[region] = index
+    for index, group in enumerate(groups):
+        if main[regions[index]] != index:
+            side[group] = True
+    return side
 
 
 AXIS_TOLERANCE_DEG: Final = 4.0

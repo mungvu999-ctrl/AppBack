@@ -1551,7 +1551,8 @@ def close_envelope_gaps(
       thành tường: khối đứng riêng (khung gạch chéo quanh sofa, bồn hoa) không được nối ra vỏ (NHA-61; đoạn C5 ma
       65 → 43 trên 78 trang CAD, mất 3/35 đoạn trên tường thật). `bridges` (khe 3b) giữ: vách mang cửa cách cụm chính
       bằng khe cửa cũng là cụm phụ. Tường mang ô mở không tính là cụm phụ: tường qua khe 3c mang cửa sổ đứng giữa khe
-      là mặt tiền thật, không phải khối gạch chéo.
+      là mặt tiền thật, không phải khối gạch chéo. Khe có tường chủ thẳng hàng ở cả hai đầu (`_bridge_hosts`) vẫn
+      dựng: khe giữa một đường tường bị cột/cửa sổ cắt rời thành cụm phụ (DW-568: +2 tường thật, không thêm ma).
     - `closers` còn lại: tường mới. Khe ≥ `_ENVELOPE_DOOR_MIN_MM` do hộp ô mở khép → mang ô mở đó (bỏ đoạn nếu
       hộp đã thành ô mở trên tường khác, `_opening_near`); không hộp mà có nét kính (`_glazed`) → cửa sổ tin thấp;
       còn lại tường đặc — không đoán cửa đi.
@@ -1574,10 +1575,10 @@ def close_envelope_gaps(
     for start, end, label, near in gaps:
         if region_of(start) != region_of(end):
             continue
-        if label != _BRIDGE and _touches_any((start, end), side_reach):
+        hosts = _bridge_hosts(walls, (start, end))
+        if label != _BRIDGE and _touches_any((start, end), side_reach) and not _hosted_both_ends(hosts, (start, end)):
             continue
         span = math.dist((start.x, start.y), (end.x, end.y))
-        hosts = _bridge_hosts(walls, (start, end))
         if label == _BRIDGE:
             ux, uy = (end.x - start.x) / span, (end.y - start.y) / span
             inner = LineString(((start.x + ux, start.y + uy), (end.x - ux, end.y - uy)))
@@ -1611,6 +1612,12 @@ def close_envelope_gaps(
         walls.append(wall)
         lines.append(_centreline(wall))
     return replace(wall_set, walls=tuple(walls), openings=tuple(openings), leaves=MappingProxyType(leaves))
+
+
+def _hosted_both_ends(hosts: Sequence[Wall], ends: tuple[Point, Point]) -> bool:
+    """Cả hai đầu khe là đầu một tường chủ thẳng hàng (`_bridge_hosts`): khe nằm giữa một đường tường."""
+    tips = {point for host in hosts for point in (host.centreline.start, host.centreline.end)}
+    return set(ends) <= tips
 
 
 def _touches_any(points: Sequence[Point], reach: Sequence[tuple[LineString, float]]) -> bool:

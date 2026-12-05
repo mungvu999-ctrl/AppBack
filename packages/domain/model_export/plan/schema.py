@@ -6,6 +6,9 @@ với cha; `parent` chỉ để nhóm. `angle` quay quanh Z (radian). Lăng tr�
 mặt trên/dưới, chỉ số vào đỉnh các `rings` nối liền (Delaunay ràng buộc, không tam giác diện tích 0; worker đảo chiều
 cho mặt dưới). `boxes[].pitch` (radian, tuỳ chọn) nghiêng hộp quanh trục rộng của chính nó, dương = đầu +X nâng lên
 (cốn thang, kính lan can, tay vịn). Hộp và pivot có thể mang dict `props` (extras glTF).
+
+Tên lăng trụ duy nhất trong một tầng (id tài liệu có thể trùng giữa các tầng); hộp khoét mang `level` và `target` =
+tên lăng trụ của chính tầng đó, bộ thực thi tra theo cặp `(level, name)`.
 """
 
 from __future__ import annotations
@@ -86,11 +89,16 @@ def _check_materials(plan: Mapping[str, Any]) -> None:
 
 
 def _check_cutters(plan: Mapping[str, Any]) -> None:
-    """Mỗi cutter trỏ tới một lăng trụ có thật — sai → `ValueError`."""
-    names = {p["name"] for p in plan["prisms"]}
+    """Tên lăng trụ không trùng trong một tầng; mỗi cutter trỏ tới lăng trụ có thật cùng tầng — sai → `ValueError`."""
+    names: set[tuple[str, str]] = set()
+    for p in plan["prisms"]:
+        key = (p["level"], p["name"])
+        if key in names:
+            raise ValueError(f"prism trùng tên trong tầng {key[0]}: {key[1]}")
+        names.add(key)
     for c in plan["cutters"]:
-        if c["target"] not in names:
-            raise ValueError(f"cutter {c.get('appId')} trỏ tới prism không có: {c['target']}")
+        if (c.get("level"), c["target"]) not in names:
+            raise ValueError(f"cutter {c.get('appId')} trỏ tới prism không có ở tầng {c.get('level')}: {c['target']}")
 
 
 def validate_plan(plan: Mapping[str, Any]) -> None:

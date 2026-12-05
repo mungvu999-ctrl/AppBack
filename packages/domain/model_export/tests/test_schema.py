@@ -27,6 +27,7 @@ OK: dict[str, Any] = {
     "prisms": [
         {
             "name": "Wall_W-1",
+            "level": "L-1",
             "rings": [[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
             "caps": [[0, 1, 2]],
             "faceMaterials": {
@@ -37,7 +38,7 @@ OK: dict[str, Any] = {
             },
         }
     ],
-    "cutters": [{"target": "Wall_W-1", "appId": "D-1"}],
+    "cutters": [{"target": "Wall_W-1", "level": "L-1", "appId": "D-1"}],
     "assemblies": [
         {
             "name": "Door_D-1",
@@ -73,6 +74,9 @@ def test_validate_plan__ok() -> None:
         (lambda p: p["prisms"][0]["faceMaterials"]["sideByRoom"][0].update(material="sbr"), "sbr"),
         (lambda p: p["assemblies"][0]["boxes"][0].update(material="box"), "box"),
         (lambda p: p["cutters"][0].update(target="Wall_X"), "Wall_X"),
+        (lambda p: p["cutters"][0].update(level="L-2"), "ở tầng L-2"),
+        (lambda p: p["cutters"][0].pop("level"), "ở tầng None"),
+        (lambda p: p["prisms"].append(copy.deepcopy(p["prisms"][0])), "trùng tên trong tầng L-1"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, 3]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, True]]), "caps"),
@@ -85,3 +89,11 @@ def test_validate_plan__rejects(mutate: Callable[[dict[str, Any]], object], msg:
     """Mỗi bất biến bị phá → `ValueError` nêu đúng chỗ sai."""
     with pytest.raises(ValueError, match=msg):
         validate_plan(_bad(mutate))
+
+
+def test_validate_plan__same_name_on_two_levels_ok() -> None:
+    """Cùng tên lăng trụ ở hai tầng hợp lệ; hộp khoét tầng nào trỏ lăng trụ tầng đó."""
+    p = copy.deepcopy(OK)
+    p["prisms"].append({**copy.deepcopy(p["prisms"][0]), "level": "L-2"})
+    p["cutters"].append({"target": "Wall_W-1", "level": "L-2", "appId": "D-2"})
+    validate_plan(p)

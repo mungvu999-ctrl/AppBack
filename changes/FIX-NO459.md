@@ -36,7 +36,9 @@ qua `test_no_silent_error_in_high_band`, `test_external_corpus_meets_k30c[extern
 | Bước | Trạng thái | Bằng chứng |
 |---|---|---|
 | ruff, mypy, `test_ocr_corpus.py` (có và không `OCR_CORPUS_DIR`) trong container | đạt | chạy tại chỗ, mã thoát 0 |
-| Cổng đầy đủ | CI của PR #188 | `gh pr checks 188` trên SHA đầu nhánh (không chạy trên máy, R-33b) |
+| Cổng đầy đủ | đạt | CI của PR #188 trên `f8705602`: https://github.com/mungvu999-ctrl/AppBack/actions/runs/47549348395 (không chạy trên máy, R-33b) |
+
+Review kiểm lại 06/12/2026 tự chạy chế độ ngoài repo trên `f8705602` (thêm test mới): 24 đạt, mã thoát 0.
 
 ## Nợ và việc chưa làm
 

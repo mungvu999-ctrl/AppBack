@@ -40,8 +40,8 @@ def test_repo_thật_đọc_đủ_114_dòng() -> None:
         lock="project.create",
         logged=True,
     )
-    assert sum(row.outside for row in rows.values()) == 13
-    assert sum(row.logged for row in rows.values()) == 32
+    assert sum(row.outside for row in rows.values()) == 14
+    assert sum(row.logged for row in rows.values()) == 33
 
 
 def test_ghép_đường_openapi_với_trường_cases_toml(tmp_path: Path) -> None:

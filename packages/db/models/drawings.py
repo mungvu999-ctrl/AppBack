@@ -65,6 +65,9 @@ class UploadRow(Base, TimestampMixin):
     """Vùng cắt của tầng trên tờ nhiều mặt bằng: 4 góc TL,TR,BR,BL theo tỉ lệ trang gốc; `NULL` = cả trang."""
     page_auto: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     """#5 không nhận `pageIndex` từ client (BENCH3D-07): #7 được tự chọn trang bản vẽ; `NULL` = lượt cũ, giữ trang."""
+    removed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """Lúc người dùng gỡ bản vẽ của tầng (BUG-59/60, `drawings/remove.py`): N7 bỏ qua, N51 trả 404; `NULL` = chưa gỡ.
+    Cột riêng chứ không thêm giá trị vào `UPLOAD_STATUSES`: tập đó dùng chung với `drawing_sets`."""
     created_by: Mapped[str] = mapped_column(Text)
 
     __table_args__ = (

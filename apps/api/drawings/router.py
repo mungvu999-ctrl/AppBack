@@ -160,13 +160,15 @@ async def drawings_cancel_upload(project_id: str, upload_id: str, db: DbSession,
     response_model=None,
     dependencies=[_upload_gate],
 )
-async def drawings_remove_drawing(project_id: str, floor_id: str, db: DbSession, clock: ClockDep) -> None:
+async def drawings_remove_drawing(
+    project_id: str, floor_id: str, db: DbSession, principal: CurrentPrincipal, clock: ClockDep
+) -> None:
     """Gỡ bản vẽ đang dùng của tầng (BUG-59/60): "Xoá bản vẽ" và tầng cũ của "Gán cho tầng khác".
 
     Cùng khoá `floor.upload` với #5: ai được tải bản vẽ lên tầng thì được gỡ nó; viewer → 403. Idempotent
     (tầng đã trống vẫn 204); huỷ lượt chạy sống của tầng để worker không ghi lại bản vẽ (`remove.py`).
     """
-    await remove.remove_floor_drawing(db, project_id=project_id, level_id=floor_id, clock=clock)
+    await remove.remove_floor_drawing(db, project_id=project_id, level_id=floor_id, principal=principal, clock=clock)
 
 
 @router.post("/projects/{project_id}/drawings/page-thumbnails", dependencies=[_upload_gate, Depends(_thumbnail_limit)])

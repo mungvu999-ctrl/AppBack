@@ -19,7 +19,8 @@ from packages.domain.model_export.units import GRID, solid, to_m
 
 @dataclass(frozen=True)
 class SlabPlan:
-    """`structural` = hợp của phòng và chân tường; `finishes`/`ceilings` theo phòng, sắp theo `roomId`."""
+    """`structural` = hợp của phòng và chân tường, **chưa** trừ lỗ sàn (người gọi trừ `floor_holes`); `finishes`/
+    `ceilings` theo phòng, sắp theo `roomId`; `ceilings` chưa trừ lỗ trần (người gọi trừ `own_ceiling_holes`)."""
 
     structural: BaseGeometry
     finishes: list[dict[str, Any]]
@@ -53,10 +54,10 @@ def slab_plan(
 ) -> SlabPlan:
     """Sàn kết cấu = hợp phòng và chân tường; trần mỗi phòng = phòng - chân tường; hoàn thiện = trần - `floor_holes`.
 
-    `floor_holes` là lỗ **sàn** tầng này (cầu thang tầng dưới đi lên); không khoét trần. Lỗ trần (cầu thang tầng này
-    đi lên, `StairPlan.own_ceiling_holes`) do người gọi trừ khỏi `ceilings`. Trần ở `z = min(2,7, H - 0,25)` m.
-    Phòng bị chân tường phủ hết → `degraded major`, không sàn/trần; sàn nằm trọn trong lỗ → `degraded minor`, chỉ có
-    trần. Kết quả không phụ thuộc thứ tự `rooms`.
+    `floor_holes` là lỗ **sàn** tầng này (cầu thang tầng dưới đi lên); không khoét trần, không khoét `structural` —
+    người gọi tự trừ chúng khỏi `structural`, và trừ lỗ trần (`StairPlan.own_ceiling_holes`) khỏi `ceilings`.
+    Trần ở `z = min(2,7, H - 0,25)` m. Phòng bị chân tường phủ hết → `degraded major`, không sàn/trần; sàn nằm trọn
+    trong lỗ → `degraded minor`, chỉ có trần. Kết quả không phụ thuộc thứ tự `rooms`.
     """
     holes = shapely.union_all(floor_holes, grid_size=GRID)
     polys: list[BaseGeometry] = [wall_union]

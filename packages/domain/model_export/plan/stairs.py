@@ -92,7 +92,7 @@ def _skip_reason(f: dict[str, Any]) -> str:
         return "cầu thang do AI phát hiện chưa được duyệt"
     box = f["boundingBox"]
     if min(box["max"][a] - box["min"][a] for a in ("x", "y")) < defaults.STAIR_MIN_SIDE_MM:
-        return "hộp bao cầu thang suy biến (cạnh dưới 100 mm)"
+        return f"hộp bao cầu thang suy biến (cạnh dưới {defaults.STAIR_MIN_SIDE_MM} mm)"
     return ""
 
 

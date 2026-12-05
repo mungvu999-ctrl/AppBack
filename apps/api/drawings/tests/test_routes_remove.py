@@ -159,5 +159,5 @@ async def test_remove_cancels_the_live_run_so_the_worker_cannot_write_the_drawin
     assert response.status_code == 204, response.text
     async with db_sessionmaker() as session:
         stmt = select(PipelineRunRow.status, PipelineRunRow.error_code).where(PipelineRunRow.upload_id == upload_id)
-        assert (await session.execute(stmt)).all() == [("failed", "PIPELINE_CANCELLED")]
+        assert [tuple(row) for row in (await session.execute(stmt)).all()] == [("failed", "PIPELINE_CANCELLED")]
     assert await _summary(db_sessionmaker, stage) == (False, "none")

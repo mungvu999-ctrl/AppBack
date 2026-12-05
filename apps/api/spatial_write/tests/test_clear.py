@@ -74,6 +74,7 @@ async def test_clear_layer_deletes_entities_and_dimensions_keeps_axes_and_scale(
         actor_id=scene.owner.id,
         actor_name=scene.owner.name,
         clock=fake_clock,
+        may_approve=True,
     )
 
     result = await clear_layer(db_session, floor_pk=floor.pk, actor_id=scene.owner.id, clock=fake_clock)

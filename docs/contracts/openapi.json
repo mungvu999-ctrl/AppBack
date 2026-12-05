@@ -14014,7 +14014,7 @@
     },
     "/api/projects/{project_id}/floors/{floor_id}/drawing": {
       "delete": {
-        "description": "Gỡ bản vẽ đang dùng của tầng và xoá sạch lớp không gian của nó (BUG-59/60, NO-885) — không hoàn tác được.\n\n\"Xoá bản vẽ\" và tầng cũ của \"Gán cho tầng khác\". Cùng khoá `floor.upload` với #5; viewer → 403. Tầng có chỗ sửa tay\nmà `manualEditCount` (số người dùng đã đồng ý bỏ, vắng = 0) nhỏ hơn số đếm dưới khoá → 409 `MANUAL_EDITS_UNCONFIRMED`\nkèm `count`. Idempotent (tầng đã trống vẫn 204); huỷ lượt chạy sống để worker không ghi lại bản vẽ (`remove.py`).",
+        "description": "Gỡ bản vẽ đang dùng của tầng và xoá sạch lớp không gian của nó (BUG-59/60, NO-885) — không hoàn tác được.\n\n\"Xoá bản vẽ\" và tầng cũ của \"Gán cho tầng khác\". Cùng khoá `floor.upload` với #5; viewer → 403. Tầng có chỗ\nsửa tay mà `manualEditCount` (số người dùng đã đồng ý bỏ, vắng = 0) nhỏ hơn số đếm dưới khoá → 409\n`MANUAL_EDITS_UNCONFIRMED` kèm `count`. Idempotent (tầng đã trống vẫn 204); huỷ lượt chạy sống để worker không ghi\nlại bản vẽ (`remove.py`).",
         "operationId": "drawings_remove_drawing_api_projects__project_id__floors__floor_id__drawing_delete",
         "parameters": [
           {

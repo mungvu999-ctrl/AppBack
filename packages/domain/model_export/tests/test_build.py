@@ -179,11 +179,45 @@ def test_build_plan__stair_holes_routed(monkeypatch: pytest.MonkeyPatch) -> None
     assert lone["prisms"]
 
 
-def test_fan_cutters__split_wall_parts() -> None:
-    """Hộp khoét trên tường bị chia được chép cho mọi mảnh; đích lạ giữ nguyên."""
+def test_fan_cutters__split_wall_parts_and_lost_host() -> None:
+    """Hộp khoét trên tường bị chia được chép cho mọi mảnh; tường chủ không còn lăng trụ → bỏ hộp, ô mở `degraded`."""
     prisms = [{"name": "Wall_W-1"}, {"name": "Wall_W-1_1"}, {"name": "Wall_W-10"}]
-    out = _fan_cutters([{"target": "Wall_W-1", "appId": "D"}, {"target": "Wall_X", "appId": "E"}], prisms)
-    assert [c["target"] for c in out] == ["Wall_W-1", "Wall_W-1_1", "Wall_X"]
+    openings = [{"id": "D", "kind": "door"}, {"id": "E", "kind": "window"}]
+    book = RecordBook()
+    cutters = [{"target": "Wall_W-1", "appId": "D"}, {"target": "Wall_X", "appId": "E"}]
+    out = _fan_cutters(cutters, prisms, openings, "L", book)
+    assert [c["target"] for c in out] == ["Wall_W-1", "Wall_W-1_1"]
+    assert [(r["kind"], r["id"], r["status"], r["severity"], r["reason"]) for r in book.to_dicts()] == [
+        ("window", "E", "degraded", "major", "tường chủ không dựng được, bỏ ô mở")
+    ]
+
+
+def test_build_plan__ceiling_inside_stair_hole_and_stair_on_wall_less_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lỗ trần phủ hết phòng → không trần, `degraded minor`; cầu thang ở tầng không tường không khoét tầng trên."""
+
+    def fake_stairs(furniture: Any, level: Any, upper: Any, materials: Any, book: Any) -> StairPlan:
+        """Lỗ 5 x 5 m phủ hết phòng 4 x 4 m cho cả sàn trên lẫn trần mình."""
+        hole = box(-0.5, -4.5, 4.5, 0.5)
+        return StairPlan(assemblies=[], upper_slab_holes=[hole], own_ceiling_holes=[hole])
+
+    monkeypatch.setattr(build_mod, "stairs_plan", fake_stairs)
+    stair = {"id": "F-9", "kind": "stair", "variant": "straight"}
+    l1 = {**_box_layer("L-1"), "furniture": [stair]}
+    plan = build_plan(build_snapshot("p", [_floor("L-1", 0, 0, layer=l1), _floor("L-2", 1, 3300)], VERSIONS), PACK)
+    assert not any(p["name"] == "Ceiling_R-1" and p["level"] == "L-1" for p in plan["prisms"])
+    assert {
+        "level": "L-1",
+        "kind": "ceiling",
+        "id": "R-1",
+        "status": "degraded",
+        "severity": "minor",
+        "reason": "trần phòng nằm trọn trong lỗ cầu thang",
+    } in plan["records"]
+    bare = {"walls": [], "furniture": [stair]}
+    lone = build_plan(build_snapshot("p", [_floor("L-1", 0, 0, layer=bare), _floor("L-2", 1, 3300)], VERSIONS), PACK)
+    upper_floor = next(p for p in lone["prisms"] if p["name"] == "Floor_R-1")
+    assert len(upper_floor["rings"]) == 1
+    assert not any(r["kind"] == "stair" for r in lone["records"])
 
 
 ED = {

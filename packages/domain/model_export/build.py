@@ -25,7 +25,7 @@ from packages.domain.model_export.plan.stairs import StairPlan, stairs_plan
 from packages.domain.model_export.plan.walls import WallPlan, wall_plan
 from packages.domain.model_export.records import RecordBook
 from packages.domain.model_export.snapshot import fingerprint, snapshot_sha
-from packages.domain.model_export.units import GRID, cap_triangles, polygon_rings, polygons_of, to_m
+from packages.domain.model_export.units import GRID, cap_triangles, polygon_rings, polygons_of, room_polygons, solid
 
 CEILING_T_M: Final = FINISH_FLOOR_M
 """Trần dựng như tấm 20 mm (cùng bề dày sàn hoàn thiện)."""
@@ -71,8 +71,10 @@ def _prisms(
         try:
             rings = polygon_rings(poly)
             caps = cap_triangles(rings)
-        except ValueError as exc:
-            book.add(part.level, part.kind, part.app_id, "degraded", "major", f"bỏ mảnh {k}: {exc}")
+        except ValueError:
+            book.add(
+                part.level, part.kind, part.app_id, "degraded", "major", f"bỏ mảnh {k}: không dựng được mặt trên/dưới"
+            )
             continue
         out.append(
             {
@@ -129,28 +131,46 @@ def _wall_prisms(
     return out
 
 
-def _fan_cutters(cutters: list[dict[str, Any]], prisms: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Tường bị chia nhiều mảnh nhận hộp khoét trên mọi mảnh (`Wall_X`, `Wall_X_1`, …); đích lạ giữ nguyên."""
+def _fan_cutters(
+    cutters: list[dict[str, Any]],
+    prisms: list[dict[str, Any]],
+    openings: list[dict[str, Any]],
+    level: str,
+    book: RecordBook,
+) -> list[dict[str, Any]]:
+    """Tường bị chia nhiều mảnh nhận hộp khoét trên mọi mảnh (`Wall_X`, `Wall_X_1`, …).
+
+    Tường chủ không còn lăng trụ nào (mọi mảnh bị `_prisms` bỏ) → bỏ hộp khoét, ghi ô mở `degraded major`, để
+    `validate_plan` không gặp hộp khoét trỏ vào tường không có.
+    """
     names = [p["name"] for p in prisms]
+    kinds = {o["id"]: o["kind"] for o in openings}
     out: list[dict[str, Any]] = []
     for c in cutters:
-        targets = [n for n in names if n == c["target"] or n.startswith(c["target"] + "_")] or [c["target"]]
+        targets = [n for n in names if n == c["target"] or n.startswith(c["target"] + "_")]
+        if not targets:
+            book.add(level, kinds[c["appId"]], c["appId"], "degraded", "major", "tường chủ không dựng được, bỏ ô mở")
         out.extend({**c, "target": t} for t in targets)
     return out
 
 
 def _minus(geom: BaseGeometry, holes: Sequence[BaseGeometry]) -> BaseGeometry:
-    """`geom - holes` trên lưới `GRID`."""
-    return shapely.difference(geom, shapely.union_all(holes), grid_size=GRID) if holes else geom
+    """`geom - holes` trên lưới `GRID`, bỏ mảnh vụn (`solid`); không lỗ → `geom` nguyên."""
+    return solid(shapely.difference(geom, shapely.union_all(holes, grid_size=GRID), grid_size=GRID)) if holes else geom
 
 
-def _stairs(visible: list[Mapping[str, Any]], ctx: _Ctx) -> tuple[dict[str, StairPlan], dict[str, list[Polygon]]]:
-    """Kế hoạch cầu thang theo tầng + lỗ sàn cho tầng kế trên (`stairs_plan` quyết khớp ±10 mm)."""
+def _stairs(
+    visible: list[Mapping[str, Any]], built: set[str], ctx: _Ctx
+) -> tuple[dict[str, StairPlan], dict[str, list[Polygon]]]:
+    """Kế hoạch cầu thang theo tầng + lỗ sàn cho tầng kế trên (`stairs_plan` quyết khớp ±10 mm).
+
+    Chỉ tầng trong `built` (có tường để dựng): cầu thang của tầng không tường không ghi `built`, không khoét tầng trên.
+    """
     plans: dict[str, StairPlan] = {}
     upper_holes: dict[str, list[Polygon]] = {}
     for i, f in enumerate(visible):
         stairs = [x for x in f["layer"].get("furniture", []) if x.get("kind") == "stair" and not x.get("suggested")]
-        if not stairs:
+        if not stairs or f["levelId"] not in built:
             continue
         upper = visible[i + 1] if i + 1 < len(visible) else None
         sp = stairs_plan(stairs, dict(f), dict(upper) if upper else None, ctx.mats, ctx.book)
@@ -182,26 +202,33 @@ def _room_prisms(
         if ctx.mats.is_outdoor(room):
             ctx.book.add(level, "ceiling", rid, "skipped", "info", "sàn ngoài trời, editor không dựng trần")
             continue
+        geom = _minus(c["geom"], ceiling_holes)
+        if geom.is_empty:
+            ctx.book.add(level, "ceiling", rid, "degraded", "minor", "trần phòng nằm trọn trong lỗ cầu thang")
+            continue
         key = ctx.mats.resolve(room.get("ceilingMaterial"), "ceiling", level, rid, ctx.book)
         part = _Part(f"Ceiling_{rid}", level, "Ceilings", "ceiling", rid)
-        out += _prisms(_minus(c["geom"], ceiling_holes), part, (c["z"], c["z"] + CEILING_T_M), _same(key), ctx.book)
+        out += _prisms(geom, part, (c["z"], c["z"] + CEILING_T_M), _same(key), ctx.book)
     return out
 
 
 def _level(
-    f: Mapping[str, Any], plan: dict[str, Any], ctx: _Ctx, sp: StairPlan | None, floor_holes: list[Polygon]
+    f: Mapping[str, Any],
+    wp: WallPlan,
+    plan: dict[str, Any],
+    ctx: _Ctx,
+    sp: StairPlan | None,
+    floor_holes: list[Polygon],
 ) -> None:
     """Thêm lăng trụ/hộp khoét/assembly/instance của một tầng hiện vào `plan`; tầng không tường → `critical`."""
     lid, layer, height = f["levelId"], f["layer"], f["heightMm"] / 1000
     for roof in layer.get("roofs", []):
         ctx.book.add(lid, "roof", roof.get("id", lid), "skipped", "major", "mái chưa hỗ trợ trong M1")
-    walls, rooms = layer.get("walls", []), layer.get("rooms", [])
-    wp = wall_plan(walls, lid, height, ctx.book)
     if not wp.pieces:
         ctx.book.add(lid, "level", lid, "skipped", "critical", "tầng không có tường")
         return
-    room_polys = [Polygon([to_m(p) for p in r["outline"]]) for r in rooms if len(r.get("outline") or ()) >= 3]
-    wall_prisms = _wall_prisms(wp, walls, room_polys, lid, ctx)
+    walls, rooms, openings = layer.get("walls", []), layer.get("rooms", []), layer.get("openings", [])
+    wall_prisms = _wall_prisms(wp, walls, room_polygons(rooms), lid, ctx)
     sl = slab_plan(rooms, wp.union, lid, height, ctx.book, floor_holes)
     slab = _same(ctx.mats.resolve(None, "slab", lid, lid, ctx.book))
     slab_part = _Part(f"Slab_{lid}", lid, "Slabs", "slab", lid)
@@ -209,8 +236,8 @@ def _level(
         _minus(sl.structural, floor_holes), slab_part, (-STRUCTURAL_SLAB_M, 0.0), slab, ctx.book
     )
     plan["prisms"] += _room_prisms(sl, rooms, lid, list(sp.own_ceiling_holes) if sp else [], ctx)
-    cutters, assemblies = openings_plan(layer.get("openings", []), wp, rooms, lid, ctx.mats, ctx.book)
-    plan["cutters"] += _fan_cutters(cutters, wall_prisms)
+    cutters, assemblies = openings_plan(openings, wp, rooms, lid, ctx.mats, ctx.book)
+    plan["cutters"] += _fan_cutters(cutters, wall_prisms, openings, lid, ctx.book)
     plan["assemblies"] += assemblies + (list(sp.assemblies) if sp else [])
     for item in layer.get("furniture", []):
         inst = ctx.assets.resolve_furniture(item, lid, ctx.book) if item.get("kind") != "stair" else None
@@ -247,6 +274,8 @@ def build_plan(snapshot: Mapping[str, Any], pack: Mapping[str, Any]) -> dict[str
 
     `pack` có khoá `materials`, `sceneMaterials`, `models`, `furnitureDefaults`, `editorDefaults`. Vật liệu không
     tham chiếu theo mặc định editor của `snapshot["sceneStyle"]`. Tầng ẩn trong 3D có dòng `levels[]` nhưng không dựng.
+    Trong một tầng, thứ tự hộp khoét/instance/bản ghi theo thứ tự danh sách trong `layer` (ảnh chụp giữ nguyên thứ tự
+    tài liệu đã lưu), nên cùng ảnh chụp cho cùng kế hoạch.
     """
     style = snapshot.get("sceneStyle")
     mats = MaterialResolver(
@@ -257,14 +286,19 @@ def build_plan(snapshot: Mapping[str, Any], pack: Mapping[str, Any]) -> dict[str
     floors = sorted(snapshot["floors"], key=lambda f: (f["order"], f["levelId"]))
     plan: dict[str, Any] = {"schemaVersion": SCHEMA_VERSION, "units": "m", "levels": [], "materials": {}}
     plan.update({k: [] for k in ("prisms", "cutters", "assemblies", "instances", "records")})
-    stair_plans, upper_holes = _stairs([f for f in floors if not f["hiddenIn3d"]], ctx)
+    visible = [f for f in floors if not f["hiddenIn3d"]]
+    wps = {
+        f["levelId"]: wall_plan(f["layer"].get("walls", []), f["levelId"], f["heightMm"] / 1000, ctx.book)
+        for f in visible
+    }
+    stair_plans, upper_holes = _stairs(visible, {lid for lid, wp in wps.items() if wp.pieces}, ctx)
     for f in floors:
         lid = f["levelId"]
         plan["levels"].append(_level_row(f))
         if f["hiddenIn3d"]:
             ctx.book.add(lid, "level", lid, "skipped", "info", "tầng đang ẩn trong 3D, không dựng")
         else:
-            _level(f, plan, ctx, stair_plans.get(lid), upper_holes.get(lid, []))
+            _level(f, wps[lid], plan, ctx, stair_plans.get(lid), upper_holes.get(lid, []))
     versions = snapshot["versions"]
     plan["materials"] = mats.materials_table()
     plan["records"] = ctx.book.to_dicts()

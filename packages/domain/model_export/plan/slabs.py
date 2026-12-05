@@ -49,14 +49,16 @@ def slab_plan(
     level_id: str,
     height_m: float,
     book: RecordBook,
-    holes: list[BaseGeometry],
+    floor_holes: list[BaseGeometry],
 ) -> SlabPlan:
-    """Sàn kết cấu = hợp của phòng và chân tường; hoàn thiện mỗi phòng = phòng - chân tường - `holes`; trần cùng hình.
+    """Sàn kết cấu = hợp phòng và chân tường; trần mỗi phòng = phòng - chân tường; hoàn thiện = trần - `floor_holes`.
 
-    Trần ở `z = min(2,7, H - 0,25)` m. Phòng bị chân tường/lỗ phủ hết → `degraded major`, không có sàn/trần.
-    Kết quả không phụ thuộc thứ tự `rooms`.
+    `floor_holes` là lỗ **sàn** tầng này (cầu thang tầng dưới đi lên); không khoét trần. Lỗ trần (cầu thang tầng này
+    đi lên, `StairPlan.own_ceiling_holes`) do người gọi trừ khỏi `ceilings`. Trần ở `z = min(2,7, H - 0,25)` m.
+    Phòng bị chân tường phủ hết → `degraded major`, không sàn/trần; sàn nằm trọn trong lỗ → `degraded minor`, chỉ có
+    trần. Kết quả không phụ thuộc thứ tự `rooms`.
     """
-    cut = shapely.union_all([wall_union, *holes], grid_size=GRID)
+    holes = shapely.union_all(floor_holes, grid_size=GRID)
     polys: list[BaseGeometry] = [wall_union]
     finishes: list[dict[str, Any]] = []
     ceilings: list[dict[str, Any]] = []
@@ -66,11 +68,15 @@ def slab_plan(
         if poly is None:
             continue
         polys.append(poly)
-        finish = solid(shapely.difference(poly, cut, grid_size=GRID))
-        if finish.is_empty:
+        inner = solid(shapely.difference(poly, wall_union, grid_size=GRID))
+        if inner.is_empty:
             book.add(level_id, "room", room["id"], "degraded", "major", "phòng bị chân tường phủ hết")
             continue
+        ceilings.append({"roomId": room["id"], "geom": inner, "z": z})
+        finish = solid(shapely.difference(inner, holes, grid_size=GRID))
+        if finish.is_empty:
+            book.add(level_id, "room", room["id"], "degraded", "minor", "sàn phòng nằm trọn trong lỗ cầu thang")
+            continue
         finishes.append({"roomId": room["id"], "geom": finish})
-        ceilings.append({"roomId": room["id"], "geom": finish, "z": z})
     structural = solid(shapely.union_all(polys, grid_size=GRID))
     return SlabPlan(structural=structural, finishes=finishes, ceilings=ceilings)

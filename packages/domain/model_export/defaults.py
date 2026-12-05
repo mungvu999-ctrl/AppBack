@@ -36,6 +36,8 @@ STAIR_MAX_RISER_MM: Final = 175
 """Số bậc = ceil(rise / 175)."""
 STAIR_LEVEL_TOL_MM: Final = 10
 """Tầng trên khớp khi elevation = elev + height ± 10 mm."""
+STAIR_MIN_SIDE_MM: Final = 100
+"""Hộp bao cầu thang có cạnh < 100 mm (suy biến) → skipped major."""
 
 # Bộ cửa đi bản lề
 DOOR_LINING_M: Final = 0.045

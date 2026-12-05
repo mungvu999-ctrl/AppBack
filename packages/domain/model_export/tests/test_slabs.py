@@ -46,12 +46,12 @@ def _plan(
     rooms: list[dict[str, Any]],
     walls: list[dict[str, Any]] = BOX_WALLS,
     height_m: float = 3.3,
-    holes: list[Any] | None = None,
+    floor_holes: list[Any] | None = None,
 ) -> tuple[SlabPlan, RecordBook]:
     """Chạy `wall_plan` rồi `slab_plan` cho tầng `L-1`."""
     book = RecordBook()
     walls_out = wall_plan(walls, "L-1", height_m, book)
-    return slab_plan(rooms, walls_out.union, "L-1", height_m, book, holes or []), book
+    return slab_plan(rooms, walls_out.union, "L-1", height_m, book, floor_holes or []), book
 
 
 def test_slab_plan__box_room_structural_finish_ceiling() -> None:
@@ -70,14 +70,30 @@ def test_slab_plan__box_room_structural_finish_ceiling() -> None:
     assert book.records == []
 
 
-def test_slab_plan__low_storey_lowers_ceiling_and_holes_are_cut() -> None:
-    """Tầng 2,8 m → trần 2,55 m; ô cầu thang 1 x 1 m trừ khỏi sàn hoàn thiện và trần, không khỏi kết cấu."""
+def test_slab_plan__low_storey_lowers_ceiling_floor_hole_cuts_finish_only() -> None:
+    """Tầng 2,8 m → trần 2,55 m; lỗ sàn 1 x 1 m trừ khỏi sàn hoàn thiện, không khỏi trần hay kết cấu."""
     hole = box(1.0, -2.0, 2.0, -1.0)
-    plan, _ = _plan([ROOM], height_m=2.8, holes=[hole])
+    plan, book = _plan([ROOM], height_m=2.8, floor_holes=[hole])
     assert plan.ceilings[0]["z"] == pytest.approx(2.55)
     assert plan.finishes[0]["geom"].area == pytest.approx(3.8 * 2.8 - 1.0, abs=1e-9)
-    assert plan.ceilings[0]["geom"].area == pytest.approx(3.8 * 2.8 - 1.0, abs=1e-9)
+    assert plan.ceilings[0]["geom"].area == pytest.approx(3.8 * 2.8, abs=1e-9)
     assert plan.structural.area == pytest.approx(4.2 * 3.2, abs=1e-9)
+    assert book.records == []
+
+
+def test_slab_plan__room_inside_floor_hole_keeps_ceiling() -> None:
+    """Phòng (lọt lòng) nằm trọn trong lỗ sàn → `degraded minor`, không sàn hoàn thiện, vẫn có trần."""
+    plan, book = _plan([ROOM], floor_holes=[box(0.0, -3.0, 4.0, 0.0)])
+    assert plan.finishes == []
+    [ceiling] = plan.ceilings
+    assert ceiling["geom"].area == pytest.approx(3.8 * 2.8, abs=1e-9)
+    [record] = book.records
+    assert (record.id, record.status, record.severity, record.reason) == (
+        "R-A",
+        "degraded",
+        "minor",
+        "sàn phòng nằm trọn trong lỗ cầu thang",
+    )
 
 
 def test_slab_plan__skips_small_and_degenerate_rooms() -> None:

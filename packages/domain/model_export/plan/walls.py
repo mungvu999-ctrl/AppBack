@@ -146,6 +146,8 @@ def wall_plan(walls: list[dict[str, Any]], level_id: str, height_default_m: floa
             book.add(level_id, "wall", wall.id, "skipped", "major", "tường ngắn hơn 20 mm")
         else:
             parsed.append(wall)
+    # O(W²) theo số tường của tầng (`_touches` mọi cặp, `_faces` mọi mặt x mọi chân tường): bench 52 tường/tầng dưới
+    # 0,1 s, chạy trong worker. Vượt vài trăm tường/tầng thì đổi sang `shapely.STRtree` (query `dwithin`) cho cả hai.
     footprints = [_footprint(wall, [o for o in parsed if o is not wall]) for wall in parsed]
     faces = _faces(footprints)
     pieces: list[dict[str, Any]] = []

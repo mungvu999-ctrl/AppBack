@@ -40,6 +40,7 @@ def _run(
 
 
 def test_stairs_plan__straight_linked_to_upper() -> None:
+    """Tầng trên khớp ±10 mm: 19 cổ bậc, 18 mặt bậc, cốn/kính/tay vịn nghiêng hai bên, lỗ sàn trên = lỗ trần mình."""
     plan, records = _run([_stair(), {"id": "F-2", "kind": "table"}])
     (asm,) = plan.assemblies
     assert asm["name"] == "Stair_F-1"
@@ -68,6 +69,7 @@ def test_stairs_plan__straight_linked_to_upper() -> None:
 
 @pytest.mark.parametrize("upper", [None, {"levelId": "L-1", "elevationMm": 3400, "heightMm": 3000}])
 def test_stairs_plan__no_matching_upper_degraded_minor(upper: dict[str, Any] | None) -> None:
+    """Không tầng trên khớp → vế lên tới cao tầng mình, chỉ khoét trần mình, ghi `degraded minor`."""
     plan, records = _run([_stair()], upper=upper)
     assert plan.upper_slab_holes == []
     assert len(plan.own_ceiling_holes) == 1
@@ -82,9 +84,18 @@ def test_stairs_plan__no_matching_upper_degraded_minor(upper: dict[str, Any] | N
         (_stair(source="ai"), "cầu thang do AI phát hiện chưa được duyệt"),
         (_stair(variant="spiral"), "cầu thang chưa xác định kiểu/hướng — xác nhận trong editor"),
         (_stair(variant=None), "cầu thang chưa xác định kiểu/hướng — xác nhận trong editor"),
+        (
+            _stair(boundingBox={"min": {"x": 1500, "y": 0}, "max": {"x": 1500, "y": 3000}}),
+            "hộp bao cầu thang suy biến (cạnh dưới 100 mm)",
+        ),
+        (
+            _stair(boundingBox={"min": {"x": 1500, "y": 0}, "max": {"x": 2500, "y": 99}}),
+            "hộp bao cầu thang suy biến (cạnh dưới 100 mm)",
+        ),
     ],
 )
 def test_stairs_plan__skipped_major(stair: dict[str, Any], reason: str) -> None:
+    """Cầu thang không dựng được → `skipped major` đúng lý do, không assembly, không lỗ."""
     plan, records = _run([stair])
     assert plan.assemblies == []
     assert plan.own_ceiling_holes == []
@@ -94,6 +105,7 @@ def test_stairs_plan__skipped_major(stair: dict[str, Any], reason: str) -> None:
 
 
 def test_stairs_plan__ai_reviewed_is_built() -> None:
+    """Cầu thang AI đã duyệt được dựng như cầu thang người vẽ."""
     plan, _ = _run([_stair(source="ai", reviewed=True)])
     assert len(plan.assemblies) == 1
 
@@ -110,6 +122,7 @@ def test_stairs_plan__ai_reviewed_is_built() -> None:
     ],
 )
 def test_stair_axes__matches_fe_direction(box: dict[str, Any], rotation: int, up: tuple[float, float]) -> None:
+    """Hướng đi lên, dài/rộng và chân thang khớp quy ước `toPascal` của FE."""
     ax = stair_axes(_stair(boundingBox=box, rotationDeg=rotation))
     assert ax["up"] == pytest.approx(up, abs=1e-9)
     assert (ax["length"], ax["width"]) == pytest.approx((3.0, 1.0))
@@ -118,6 +131,7 @@ def test_stair_axes__matches_fe_direction(box: dict[str, Any], rotation: int, up
 
 
 def test_stairs_plan__first_tread_near_base_last_near_top() -> None:
+    """Mặt bậc đầu ở chân và thấp nhất, mặt bậc cuối ở đỉnh và cao nhất, góc quay theo hướng đi lên."""
     plan, _ = _run([_stair()])
     treads = [b for b in plan.assemblies[0]["boxes"] if "_Tread" in b["name"]]
     # đi lên về -Y: bậc đầu gần Y = 0 (chân), bậc cuối gần Y = -3, cao dần

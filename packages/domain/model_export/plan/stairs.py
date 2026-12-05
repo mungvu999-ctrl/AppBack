@@ -27,6 +27,7 @@ from typing import Any, Final
 from shapely.geometry import Polygon
 
 from packages.domain.model_export import defaults
+from packages.domain.model_export.materials import MaterialResolver, Role
 from packages.domain.model_export.records import RecordBook
 
 TREAD_T_M: Final = 0.04
@@ -55,7 +56,7 @@ def stairs_plan(
     furniture: list[dict[str, Any]],
     level: dict[str, Any],
     upper_level: dict[str, Any] | None,
-    materials: Any,
+    materials: MaterialResolver,
     book: RecordBook,
 ) -> StairPlan:
     """Dựng mọi cầu thang hợp lệ của tầng `level` (dòng snapshot: `levelId`, `elevationMm`, `heightMm`).
@@ -89,6 +90,9 @@ def _skip_reason(f: dict[str, Any]) -> str:
         return "cầu thang chưa xác định kiểu/hướng — xác nhận trong editor"
     if f.get("source") == "ai" and not f.get("reviewed"):
         return "cầu thang do AI phát hiện chưa được duyệt"
+    box = f["boundingBox"]
+    if min(box["max"][a] - box["min"][a] for a in ("x", "y")) < defaults.STAIR_MIN_SIDE_MM:
+        return "hộp bao cầu thang suy biến (cạnh dưới 100 mm)"
     return ""
 
 
@@ -169,7 +173,7 @@ def _flight(f: dict[str, Any], rise: float) -> _Flight:
     )
 
 
-def _flight_boxes(fl: _Flight, mat: Callable[[str], str]) -> list[dict[str, Any]]:
+def _flight_boxes(fl: _Flight, mat: Callable[[Role], str]) -> list[dict[str, Any]]:
     """Mặt bậc (cổ bậc cuối là sàn tầng trên nên không có mặt bậc), rồi mỗi bên một cốn, kính lan can, tay vịn."""
     width, length = fl.axes["width"], fl.axes["length"]
     boxes = [
@@ -200,14 +204,14 @@ def _flight_boxes(fl: _Flight, mat: Callable[[str], str]) -> list[dict[str, Any]
 
 
 def _stair(
-    f: dict[str, Any], level_id: str, rise: float, linked: bool, materials: Any, book: RecordBook
+    f: dict[str, Any], level_id: str, rise: float, linked: bool, materials: MaterialResolver, book: RecordBook
 ) -> tuple[dict[str, Any], Polygon]:
     """Assembly một vế thẳng: mặt bậc, 2 cốn, kính lan can + tay vịn hai bên; trả kèm đa giác chân thang."""
     fl = _flight(f, rise)
 
-    def mat(role: str) -> str:
+    def mat(role: Role) -> str:
         """Khoá vật liệu theo vai trò (cầu thang không mang vật liệu trong tài liệu)."""
-        return str(materials.resolve(None, role, level_id, f["id"], book))
+        return materials.resolve(None, role, level_id, f["id"], book)
 
     hw, length = fl.axes["width"] / 2, fl.axes["length"]
     footprint = Polygon([fl.at(0, -hw), fl.at(length, -hw), fl.at(length, hw), fl.at(0, hw)])

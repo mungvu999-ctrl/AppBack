@@ -149,6 +149,16 @@ async def test_check_constraints__reject_bad_status_quality(
     await db_session.rollback()
 
 
+async def test_check_constraints__done_requires_quality(db_session: AsyncSession) -> None:
+    """Lượt `done` bị xoá chất lượng (factory luôn điền `ready`, nên đi bằng UPDATE thô) → CHECK `quality_iff_done`."""
+    p = await _project_id(db_session)
+    row = await make_model_export(db_session, project_id=p, status="done", quality="ready")
+
+    with pytest.raises(IntegrityError, match="ck_model_exports_quality_iff_done"):
+        await db_session.execute(text("UPDATE model_exports SET quality = NULL WHERE id = :id"), {"id": row.id})
+    await db_session.rollback()
+
+
 @pytest.mark.parametrize("export_id", ["bak_01ARZ3NDEKTSV4RRFFQ69G5FJC", "mex_short", ""])
 def test_payload__rejects_non_export_id(export_id: str) -> None:
     """Payload task chỉ nhận id `mex_` + ULID (biên hàng đợi, R-17)."""

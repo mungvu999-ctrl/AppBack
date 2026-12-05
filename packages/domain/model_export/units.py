@@ -49,6 +49,11 @@ def solid(geom: BaseGeometry) -> BaseGeometry:
     return parts[0] if len(parts) == 1 else MultiPolygon(parts)
 
 
+def rounded(*xs: float) -> list[float]:
+    """Làm tròn 6 chữ số (µm) để `plan.json` tất định giữa các lần dựng."""
+    return [round(x, 6) for x in xs]
+
+
 def _cross(a: list[float], b: list[float], c: list[float]) -> float:
     """Thành phần z của (b - a) x (c - b)."""
     return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])

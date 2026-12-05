@@ -13,7 +13,7 @@ Màu xuất dạng số thực sRGB 0..1.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 from packages.domain.model_export.defaults import NEUTRAL_COLORS, NEUTRAL_LABELS, NEUTRAL_PBR
@@ -150,6 +150,21 @@ class MaterialResolver:
             self._table.setdefault(key, self._neutral(role, key, NEUTRAL_LABELS[role], None))
             return key
         return self._resolve_ref(ref, role, level, entity_id, book)
+
+    def picker(self, level: str, entity_id: str, book: RecordBook) -> Callable[[Role], str]:
+        """Hàm tra khoá theo vai trò cho một thực thể không mang vật liệu trong tài liệu (cầu thang, ô mở).
+
+        Mỗi vai trò tra một lần cho thực thể: mặc định editor thiếu trong gói ghi sổ một lần, không lặp theo từng hộp.
+        """
+        cache: dict[Role, str] = {}
+
+        def pick(role: Role) -> str:
+            """Khoá vật liệu của `role`: tra lần đầu, các lần sau lấy lại kết quả."""
+            if role not in cache:
+                cache[role] = self.resolve(None, role, level, entity_id, book)
+            return cache[role]
+
+        return pick
 
     def _resolve_ref(self, ref: str, role: str, level: str, entity_id: str, book: RecordBook) -> str:
         """Tra gói cho một tham chiếu tường minh (của tài liệu hay mặc định editor); ghi sổ khi thiếu."""

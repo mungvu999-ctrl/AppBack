@@ -24,9 +24,28 @@ quét thật rồi gửi `finished` (đỏ trên `origin/main`: job giữ `faile
   `MODEL_CHECKSUM_MISMATCH`; bốn ca giữ phán quyết (đã dọn, tới hạn dọn — biên đúng bằng hạn, `finished(failed)`,
   `failed` mã khác).
 
+## Sửa theo review 06/12/2026 (`docs/reviews/2026-12-06-fix-no-811-late-finished.md`)
+
+- P2 #1 (CON-01): `failed` không còn là trạng thái cuối, nên lịch dọn có thể chọn job lúc `failed` rồi xoá trọng số
+  sau khi `finished` muộn đã commit `succeeded` (giao dịch `finished` vắt qua hạn dọn, đồng hồ worker lệch).
+  `jobs._purge_one` nay **giữ chỗ trước**: `UPDATE … SET artifacts_purged_at` có điều kiện (`failed|cancelled`,
+  `ended_at < cutoff`, chưa dọn) dưới khoá hàng, rồi mới `delete_prefix`; kho lỗi → trả mốc về `NULL`, ném lại.
+  `finished` đọc job dưới `FOR UPDATE` và đã từ chối khi `artifacts_purged_at` có giá trị → hai phía tuần tự hoá.
+  Test: bên kia commit giữa `SELECT` và giữ chỗ (lịch khác / `succeeded`); đồng thời thật — `finished` giữ khoá
+  hàng, lịch dọn chờ rồi bỏ; kho lỗi nhả chỗ, lượt sau dọn được. Tiến trình chết giữa giữ chỗ và xoá → tiền tố
+  còn lại (rò kho của job hỏng, không bao giờ xoá nhầm) — chấp nhận.
+- P3 #2: `test_finished_backoff_fits_in_purge_window` giữ ràng buộc tổng `FINISHED_BACKOFF_S` < `training_purge_after_s`.
+- P3 #3: hướng sửa do phiên điều phối giao trong brief giải nợ 05/12/2026; không có câu duyệt riêng của chủ dự án về
+  J06. J06 theo `CASE.md` (một `finished` lặp không ghi lại kết quả đã chốt) vẫn giữ: chỉ phán đoán
+  `TRAINING_HEARTBEAT_LOST` của lịch được sửa, không kết quả nào do runner gửi bị ghi đè.
+
 ## Trạng thái cổng
 
-Phạm vi kiểm: fast + CI — CI của PR.
+| Bước | Trạng thái | Bằng chứng |
+|---|---|---|
+| ruff, `ruff format`, mypy `apps/worker/training_bridge` | đạt | chạy tại chỗ, mã thoát 0 |
+| `test_jobs.py` + `test_finish.py` (Postgres, Redis thật) | đạt (51) | `run.sh shell`, mã thoát 0 |
+| Cổng đầy đủ | CI của PR #187 | `gh pr checks 187` trên SHA đầu nhánh (không chạy trên máy, R-33b) |
 
 ## Nợ và việc chưa làm
 

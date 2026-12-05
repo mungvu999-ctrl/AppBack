@@ -345,8 +345,10 @@ def _sweep_verdict_revisable(job: TrainingJobRow, payload: TrainingFinishedPaylo
     Runner trả claim khi gửi `finished`, nhịp tim ngừng, nên một `finished` phải thử lại quá
     `training_heartbeat_timeout_s` thua lịch quét, lịch chốt `failed` theo **phán đoán** "runner
     chết". Kết quả thật của runner thắng phán đoán đó khi trọng số chắc còn: artifact chưa dọn
-    và `ended_at` còn trong `training_purge_after_s` — lịch dọn chỉ chọn job quá hạn đó, nên nó
-    không thể đang xoá tiền tố này. Mọi trạng thái cuối khác giữ luật J06 (bỏ `finished` thừa).
+    và `ended_at` còn trong `training_purge_after_s`. Không đua với lịch dọn: lịch đó giữ chỗ
+    (`artifacts_purged_at`) dưới khoá hàng **trước** khi xoá (`jobs._purge_one`), hàm này đọc job
+    dưới `FOR UPDATE` — bên nào commit trước, bên kia thấy và lùi. Mọi trạng thái cuối khác giữ
+    luật J06 (bỏ `finished` thừa).
     """
     if payload.status != "succeeded" or job.status != "failed" or job.failure_code != TRAINING_HEARTBEAT_LOST:
         return False

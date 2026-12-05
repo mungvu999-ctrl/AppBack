@@ -14,8 +14,9 @@ không `apps.ml` (K, B6-03b cùng đợt).
   2^requeue_count` **và** `claim_key` vắng → gửi lại tối đa sáu lượt, hết lượt mà vẫn quá
   hạn → `failed` `TRAINING_DISPATCH_STALLED`.
 - `purge_training_job_artifacts` (1h): job `failed|cancelled` đã `ended_at` quá
-  `training_purge_after_s`, chưa dọn, `claim_key` vắng → xoá tiền tố artifact (K36: ngoài
-  giao dịch) rồi ghi `artifacts_purged_at`. `succeeded` không bao giờ bị đụng.
+  `training_purge_after_s`, chưa dọn, `claim_key` vắng → giữ chỗ bằng `artifacts_purged_at` dưới khoá hàng rồi
+  xoá tiền tố artifact (K36: ngoài giao dịch). `succeeded` không bao giờ bị đụng, kể cả job vừa được `finished`
+  muộn sửa thành `succeeded` (NO-811).
 
 Mọi lịch đọc `claim_key` bằng `safe_redis()` **trước** khi đổi job nào; Redis lỗi thì bỏ cả
 lượt (không job nào đổi) và log `training_sweep_skipped` — tránh chốt nhầm một job mà runner
@@ -65,6 +66,7 @@ RUNNER_START_TASK: Final = "ml.training.runner.start"
 SWEEP_BATCH: Final = 100
 REQUEUE_BATCH: Final = 100
 PURGE_BATCH: Final = 500
+_PURGEABLE: Final = ("failed", "cancelled")  # trạng thái cuối mà lịch dọn được xoá artifact
 
 MAX_REQUEUE_ATTEMPTS: Final = 6
 """Sau sáu lượt gửi lại mà job vẫn `queued`, vấn đề không phải thông điệp bị trễ nữa."""
@@ -258,22 +260,46 @@ async def run_requeue_training_jobs(
 
 
 async def _purge_one(
-    sessionmaker: async_sessionmaker[AsyncSession], storage: ObjectStorage, clock: Clock, job_id: str
+    sessionmaker: async_sessionmaker[AsyncSession],
+    storage: ObjectStorage,
+    clock: Clock,
+    job_id: str,
+    cutoff: datetime,
 ) -> bool:
-    """Xoá tiền tố artifact của một job rồi ghi `artifacts_purged_at`; trả `False` nếu đã dọn trước đó.
+    """Giữ chỗ dọn một job rồi xoá tiền tố artifact; trả `False` nếu job không còn là ứng viên.
 
-    `delete_prefix` chạy **ngoài** giao dịch (K36): không có kết nối DB nào bị giữ trong lúc
-    gọi storage. `UPDATE … WHERE artifacts_purged_at IS NULL` tự idempotent dưới khoá hàng
-    của Postgres, không cần `SELECT … FOR UPDATE` riêng.
+    Giữ chỗ = `UPDATE … SET artifacts_purged_at` có điều kiện (`failed|cancelled`, `ended_at < cutoff`, chưa
+    dọn) **trước** `delete_prefix`. Khoá hàng của Postgres tuần tự hoá nó với giao dịch `finished` muộn đang giữ
+    `FOR UPDATE`, điều kiện được kiểm lại sau khi giao dịch kia commit: job vừa thành `succeeded` (NO-811) không
+    bị xoá trọng số, lịch khác đã giữ chỗ thì lượt này bỏ. `delete_prefix` chạy **ngoài** giao dịch (K36). Kho lỗi
+    → trả mốc về `NULL` (chỉ khi mốc còn của lượt này) rồi ném lại, lượt sau dọn lại; tiến trình chết giữa hai
+    bước thì tiền tố còn lại nhưng không bao giờ xoá nhầm.
     """
-    await storage.delete_prefix(model_prefix(trained_version_id(job_id)))
+    mark = clock.now()
     async with session_scope(sessionmaker) as db:
-        result = await db.execute(
+        claimed = await db.execute(
             update(TrainingJobRow)
-            .where(TrainingJobRow.id == job_id, TrainingJobRow.artifacts_purged_at.is_(None))
-            .values(artifacts_purged_at=clock.now())
+            .where(
+                TrainingJobRow.id == job_id,
+                TrainingJobRow.status.in_(_PURGEABLE),
+                TrainingJobRow.ended_at < cutoff,
+                TrainingJobRow.artifacts_purged_at.is_(None),
+            )
+            .values(artifacts_purged_at=mark)
         )
-    return cast("CursorResult[Any]", result).rowcount > 0
+    if cast("CursorResult[Any]", claimed).rowcount == 0:
+        return False
+    try:
+        await storage.delete_prefix(model_prefix(trained_version_id(job_id)))
+    except Exception:
+        async with session_scope(sessionmaker) as db:
+            await db.execute(
+                update(TrainingJobRow)
+                .where(TrainingJobRow.id == job_id, TrainingJobRow.artifacts_purged_at == mark)
+                .values(artifacts_purged_at=None)
+            )
+        raise
+    return True
 
 
 async def run_purge_training_job_artifacts(
@@ -284,7 +310,7 @@ async def run_purge_training_job_artifacts(
     cutoff = clock.now() - timedelta(seconds=settings.training_purge_after_s)
     stmt = (
         select(TrainingJobRow.id)
-        .where(TrainingJobRow.status.in_(("failed", "cancelled")))
+        .where(TrainingJobRow.status.in_(_PURGEABLE))
         .where(TrainingJobRow.ended_at < cutoff, TrainingJobRow.artifacts_purged_at.is_(None))
         .order_by(TrainingJobRow.created_at, TrainingJobRow.id)
         .limit(batch)
@@ -301,7 +327,7 @@ async def run_purge_training_job_artifacts(
     for job_id in job_ids:
         if claims[job_id]:
             continue
-        if await _purge_one(sessionmaker, storage, clock, job_id):
+        if await _purge_one(sessionmaker, storage, clock, job_id, cutoff):
             purged += 1
     return purged
 

@@ -25,7 +25,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.admin_ml_registry.registry import register_trained_version, request_evaluation, set_evaluation
-from apps.worker.training_bridge.errors import MODEL_CHECKSUM_MISMATCH, TRAINING_METRICS_MISSING
+from apps.worker.training_bridge.errors import (
+    MODEL_CHECKSUM_MISMATCH,
+    TRAINING_HEARTBEAT_LOST,
+    TRAINING_METRICS_MISSING,
+)
 from apps.worker.training_bridge.messages import trained_version_label
 from apps.worker.training_bridge.settings import get_training_settings
 from packages.core.clock import Clock, SystemClock
@@ -70,8 +74,9 @@ LOG_TASK: Final = "default.training_bridge.log"
 FINISHED_TASK: Final = "default.training_bridge.finished"
 FINISHED_BACKOFF_S: Final = (10, 60, 300, 900, 1800)
 """Bậc lùi riêng của `finished` (~51 phút, thang mặc định chỉ ~6 phút): đây là thông điệp duy nhất mang kết quả của
-cả lượt huấn luyện, hết lượt là mất bản model. Giới hạn đã biết: lịch mất nhịp tim vẫn có thể chốt job trước
-(NO-811)."""
+cả lượt huấn luyện, hết lượt là mất bản model. Lịch mất nhịp tim có thể chốt job trước lượt thử lại thành công;
+`_sweep_verdict_revisable` cho `finished(succeeded)` muộn sửa lại phán đoán đó (NO-811) — thang này (~51 phút) phải
+nằm trong `training_purge_after_s` (mặc định 1 giờ) để trọng số chưa bị dọn."""
 EVALUATION_DONE_TASK: Final = "default.training_bridge.evaluation_done"
 
 WEIGHTS_FORMAT: Final = "onnx"
@@ -334,6 +339,22 @@ async def _finish_succeeded(
     job.result_model_version_id = version_id
 
 
+def _sweep_verdict_revisable(job: TrainingJobRow, payload: TrainingFinishedPayload, clock: Clock) -> bool:
+    """`finished(succeeded)` muộn được ghi đè `failed` `TRAINING_HEARTBEAT_LOST` không (NO-811).
+
+    Runner trả claim khi gửi `finished`, nhịp tim ngừng, nên một `finished` phải thử lại quá
+    `training_heartbeat_timeout_s` thua lịch quét, lịch chốt `failed` theo **phán đoán** "runner
+    chết". Kết quả thật của runner thắng phán đoán đó khi trọng số chắc còn: artifact chưa dọn
+    và `ended_at` còn trong `training_purge_after_s` — lịch dọn chỉ chọn job quá hạn đó, nên nó
+    không thể đang xoá tiền tố này. Mọi trạng thái cuối khác giữ luật J06 (bỏ `finished` thừa).
+    """
+    if payload.status != "succeeded" or job.status != "failed" or job.failure_code != TRAINING_HEARTBEAT_LOST:
+        return False
+    purge_after = timedelta(seconds=get_training_settings().training_purge_after_s)
+    # CHECK của bảng: trạng thái cuối luôn có `ended_at`.
+    return job.artifacts_purged_at is None and clock.now() - cast("datetime", job.ended_at) < purge_after
+
+
 async def run_finish_training_job(
     sessionmaker: async_sessionmaker[AsyncSession],
     storage: ObjectStorage,
@@ -343,8 +364,10 @@ async def run_finish_training_job(
     """Chốt một job; `stat` chạy **trước** giao dịch (K36: không giữ kết nối DB khi chạm kho).
 
     Job đã kết thúc → đặt lại `cancel_key` rồi bỏ: một `finished` tới hai lần không được ghi
-    lại bản model hay đổi mã lỗi đã chốt (J06). `succeeded` khi job đang `cancelling` thành
-    `cancelled` — người dùng đã huỷ, trọng số của lượt đó bị bỏ.
+    lại bản model hay đổi mã lỗi đã chốt (J06). Ngoại lệ duy nhất: `succeeded` muộn sửa lại
+    `TRAINING_HEARTBEAT_LOST` do lịch quét đoán (`_sweep_verdict_revisable`, NO-811).
+    `succeeded` khi job đang `cancelling` thành `cancelled` — người dùng đã huỷ, trọng số của
+    lượt đó bị bỏ.
     """
     info = await storage.stat(payload.weights_key) if payload.status == "succeeded" and payload.weights_key else None
     async with session_scope(sessionmaker) as db:
@@ -352,7 +375,9 @@ async def run_finish_training_job(
         if job is None:
             _ignore(FINISHED_TASK, payload.job_id, "job_missing")
             return
-        if job.status in FINISHED_STATUSES:
+        if _sweep_verdict_revisable(job, payload, clock):
+            _log.warning("training_heartbeat_lost_revised", extra={"job_id": job.id})
+        elif job.status in FINISHED_STATUSES:
             await arm_cancel_key(job.id)
             _ignore(FINISHED_TASK, job.id, "job_finished", status=job.status)
             return

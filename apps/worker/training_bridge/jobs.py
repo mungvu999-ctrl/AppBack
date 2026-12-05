@@ -8,7 +8,8 @@ không `apps.ml` (K, B6-03b cùng đợt).
 
 - `sweep_lost_training_jobs` (1'): job `running|cancelling` có nhịp tim quá hạn **và**
   `claim_key` vắng → chốt `failed`/`cancelled`. Claim còn → chỉ log, không đổi (runner có
-  thể chỉ chậm gửi nhịp tim).
+  thể chỉ chậm gửi nhịp tim). `failed` `TRAINING_HEARTBEAT_LOST` chỉ là phán đoán: một
+  `finished(succeeded)` thử lại muộn vẫn ghi đè được nó (`tasks._sweep_verdict_revisable`, NO-811).
 - `requeue_training_jobs` (5'): job `queued` đứng im quá `training_requeue_after_s x
   2^requeue_count` **và** `claim_key` vắng → gửi lại tối đa sáu lượt, hết lượt mà vẫn quá
   hạn → `failed` `TRAINING_DISPATCH_STALLED`.

@@ -6,16 +6,23 @@ bằng kho giả. Lõi `run_finish_training_job` nhận session factory, kho và
 
 import asyncio
 import threading
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from celery import Celery
 from celery.exceptions import Retry
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from apps.api.admin_ml_jobs.settings import reset_training_settings_cache
+from apps.api.admin_ml_jobs.settings import get_training_settings, reset_training_settings_cache
 from apps.worker.training_bridge import tasks
-from apps.worker.training_bridge.errors import MODEL_CHECKSUM_MISMATCH, TRAINING_METRICS_MISSING
+from apps.worker.training_bridge.errors import (
+    MODEL_CHECKSUM_MISMATCH,
+    TRAINING_HEARTBEAT_LOST,
+    TRAINING_METRICS_MISSING,
+)
+from apps.worker.training_bridge.jobs import run_sweep_lost_training_jobs
 from apps.worker.training_bridge.tasks import FINISHED_TASK, run_finish_training_job
 from apps.worker.training_bridge.tests._helpers import (
     METRIC,
@@ -384,3 +391,91 @@ def test_finish_training_job_retries_on_its_long_ladder(
             args=(finished("job_01KB60100000000000000000ZZ").model_dump(mode="json"),), retries=retries, throw=True
         )
     assert caught.value.when == countdown
+
+
+async def _swept_job(
+    db: AsyncSession, maker: async_sessionmaker[AsyncSession], storage: ObjectStorage, clock: FakeClock
+) -> TrainingJobRow:
+    """NO-811 tái hiện: runner gửi `finished` rồi trả claim, nhịp tim ngừng, lịch quét chốt job trước.
+
+    Đi đúng đường thật: job `running` có trọng số trong kho, đồng hồ qua hạn nhịp tim, lịch
+    `run_sweep_lost_training_jobs` (claim vắng) chốt `failed` `TRAINING_HEARTBEAT_LOST`.
+    """
+    job, _ = await weighted_job(db, storage, clock)
+    clock.advance(timedelta(seconds=get_training_settings().training_heartbeat_timeout_s + 60))
+    await run_sweep_lost_training_jobs(maker, clock)
+    row = await read_job(db, job.id)
+    assert (row.status, row.failure_code) == ("failed", TRAINING_HEARTBEAT_LOST)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_late_finished_revises_a_heartbeat_lost_verdict(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+) -> None:
+    """NO-811: `succeeded` thử lại muộn (vẫn trong hạn dọn) thắng phán đoán của lịch → bản model được ghi."""
+    job = await _swept_job(db_session, db_sessionmaker, local_storage, fake_clock)
+    fake_clock.advance(timedelta(seconds=sum(tasks.FINISHED_BACKOFF_S)))
+
+    await run_finish_training_job(db_sessionmaker, local_storage, fake_clock, finished(job.id, key=weights_key(job.id)))
+
+    row = await read_job(db_session, job.id)
+    assert (row.status, row.failure_code, row.ended_at) == ("succeeded", None, fake_clock.now())
+    assert row.result_model_version_id == trained_version_id(job.id)
+    assert await db_session.get(ModelVersionRow, trained_version_id(job.id)) is not None
+
+
+@pytest.mark.asyncio
+async def test_late_finished_with_bad_weights_records_the_real_failure(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+) -> None:
+    """`succeeded` muộn mà trọng số không tin được → mã lỗi thật thay phán đoán, không bản model."""
+    job = await _swept_job(db_session, db_sessionmaker, local_storage, fake_clock)
+
+    payload = finished(job.id, key=weights_key(job.id), checksum="0" * 64)
+    await run_finish_training_job(db_sessionmaker, local_storage, fake_clock, payload)
+
+    assert (await read_job(db_session, job.id)).failure_code == MODEL_CHECKSUM_MISMATCH
+    assert await db_session.get(ModelVersionRow, trained_version_id(job.id)) is None
+
+
+@pytest.mark.parametrize("case", ["purged", "purge_due", "failed_payload", "real_failure"])
+@pytest.mark.asyncio
+async def test_late_finished_keeps_a_final_verdict(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    case: str,
+) -> None:
+    """J06 còn nguyên ngoài ngoại lệ NO-811: artifact đã dọn hay tới hạn dọn, `finished(failed)`, hay
+    `failed` không phải do lịch quét → `finished` bị bỏ, job giữ trạng thái, không bản model."""
+    job = await _swept_job(db_session, db_sessionmaker, local_storage, fake_clock)
+    payload = finished(job.id, key=weights_key(job.id))
+    expected_code = TRAINING_HEARTBEAT_LOST
+    if case == "purged":
+        await db_session.execute(
+            update(TrainingJobRow).where(TrainingJobRow.id == job.id).values(artifacts_purged_at=fake_clock.now())
+        )
+    elif case == "purge_due":
+        fake_clock.advance(timedelta(seconds=get_training_settings().training_purge_after_s))
+    elif case == "failed_payload":
+        payload = finished(job.id, status="failed", error_code="TRAINER_CRASHED")
+    else:
+        expected_code = MODEL_CHECKSUM_MISMATCH
+        await db_session.execute(
+            update(TrainingJobRow).where(TrainingJobRow.id == job.id).values(failure_code=expected_code)
+        )
+    await db_session.commit()
+
+    await run_finish_training_job(db_sessionmaker, local_storage, fake_clock, payload)
+
+    row = await read_job(db_session, job.id)
+    assert (row.status, row.failure_code) == ("failed", expected_code)
+    assert await db_session.get(ModelVersionRow, trained_version_id(job.id)) is None

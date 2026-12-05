@@ -24,7 +24,7 @@ TABLE: Final = "model_exports"
 
 
 def upgrade() -> None:
-    """Tạo bảng `model_exports` + chỉ mục theo dự án + chặn trùng dấu vân đang sống."""
+    """Tạo bảng `model_exports`, chỉ mục theo dự án, chặn trùng dấu vân đang sống; `quality` khi và chỉ khi `done`."""
     op.create_table(
         TABLE,
         sa.Column("id", sa.Text(), primary_key=True),
@@ -52,6 +52,7 @@ def upgrade() -> None:
             "quality IS NULL OR quality IN ('ready', 'degraded', 'blocked')",
             name=op.f("ck_model_exports_quality_values"),
         ),
+        sa.CheckConstraint("(status = 'done') = (quality IS NOT NULL)", name=op.f("ck_model_exports_quality_iff_done")),
     )
     op.create_index(op.f("ix_model_exports_project_id_created_at"), TABLE, ["project_id", "created_at"])
     op.create_index(

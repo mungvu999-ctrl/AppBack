@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.core.clock import Clock
+from packages.db.models.model_export import MODEL_EXPORT_QUALITIES
 
 MODEL_EXPORT_FAILED: Final = "MODEL_EXPORT_FAILED"
 MODEL_EXPORT_TIMEOUT: Final = "MODEL_EXPORT_TIMEOUT"
@@ -28,7 +29,6 @@ FAILURE_CODES: Final = frozenset(
         MODEL_EXPORT_PACK_MISSING,
     )
 )
-QUALITIES: Final = frozenset(("ready", "degraded", "blocked"))
 
 _CLAIM: Final = text(
     "UPDATE model_exports SET status = 'running', started_at = :now, updated_at = :now "
@@ -67,8 +67,11 @@ async def finish(
     report_summary: Mapping[str, object],
     glb_bytes: int | None,
 ) -> bool:
-    """`running` → `done` kèm chất lượng; `False` khi lượt đã `superseded|failed` (người gọi xoá object)."""
-    if quality not in QUALITIES:
+    """`running` → `done` kèm chất lượng; `False` khi lượt không còn `running` — đã `superseded`, `failed` **hoặc đã
+    `done`** (một worker khác nhận lại cùng id và xong trước). Vì vậy người gọi chỉ được xoá object của mình sau khi
+    đọc lại trạng thái là `superseded|failed`, không được xoá chỉ vì `False` (lượt `done` của worker kia dùng chung
+    tiền tố)."""
+    if quality not in MODEL_EXPORT_QUALITIES:
         raise ValueError(f"chất lượng lạ: {quality!r}")
     params = {
         "id": export_id,

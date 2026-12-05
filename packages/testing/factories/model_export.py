@@ -26,8 +26,13 @@ async def make_model_export(
     created_at: datetime | None = None,
     started_at: datetime | None = None,
 ) -> ModelExportRow:
-    """Một dòng `model_exports` đã `commit`; `fingerprint` mặc định là duy nhất (theo id)."""
+    """Một dòng `model_exports` đã `commit`; `fingerprint` mặc định là duy nhất (theo id).
+
+    `status="done"` không kèm `quality` → `ready` (CHECK `quality_iff_done` đòi chất lượng khi và chỉ khi `done`).
+    """
     clock = SystemClock()
+    if status == "done" and quality is None:
+        quality = "ready"
     at = created_at if created_at is not None else clock.now()
     export_id = new_id("mex", clock)
     row = ModelExportRow(

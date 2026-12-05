@@ -1,7 +1,7 @@
 """Bảng `model_exports`: các lượt xuất GLB dựng phía máy chủ của một dự án (M1-01, N62-N64).
 
 `status` là vòng đời job (`queued|running|done|failed|superseded`); `quality` là chất lượng
-kết quả (`ready|degraded|blocked`), chỉ có khi `done`. Chỉ mục duy nhất một phần
+kết quả (`ready|degraded|blocked`), có khi và chỉ khi `done` (CHECK `quality_iff_done`). Chỉ mục duy nhất một phần
 `uq_model_exports_fingerprint` giữ tối đa một dòng `queued|running|done` cho mỗi
 `(project_id, fingerprint)`: hai yêu cầu đua cùng dấu vân chỉ tạo một job.
 Tệp nằm trong kho object dưới `model_export_prefix(project_id, export_id)`.
@@ -18,8 +18,8 @@ from packages.db.base import Base, TimestampMixin
 from packages.db.models.projects import PROJECTS
 
 MODEL_EXPORTS: Final = "model_exports"
-MODEL_EXPORT_STATUSES: Final = ("queued", "running", "done", "failed", "superseded")
 MODEL_EXPORT_QUALITIES: Final = ("ready", "degraded", "blocked")
+"""Chất lượng kết quả — nguồn duy nhất cho `state.finish`; CHECK của bảng (và migration) ghi đúng tập này."""
 
 
 class ModelExportRow(Base, TimestampMixin):
@@ -46,6 +46,7 @@ class ModelExportRow(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("status IN ('queued', 'running', 'done', 'failed', 'superseded')", name="status_values"),
         CheckConstraint("quality IS NULL OR quality IN ('ready', 'degraded', 'blocked')", name="quality_values"),
+        CheckConstraint("(status = 'done') = (quality IS NOT NULL)", name="quality_iff_done"),
         Index(f"ix_{MODEL_EXPORTS}_project_id_created_at", "project_id", "created_at"),
         Index(
             f"uq_{MODEL_EXPORTS}_fingerprint",

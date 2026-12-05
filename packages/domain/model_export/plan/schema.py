@@ -68,8 +68,27 @@ def _check_caps(prism: Mapping[str, Any]) -> None:
     """`caps` (nếu có): bộ ba chỉ số nằm trong số đỉnh của các `rings` nối liền — sai → `ValueError`."""
     n = sum(len(r) for r in prism.get("rings", []))
     for tri in prism.get("caps") or []:
-        if len(tri) != 3 or any(not isinstance(i, int) or not 0 <= i < n for i in tri):
+        if len(tri) != 3 or any(isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < n for i in tri):
             raise ValueError(f"{prism['name']}: caps có chỉ số ngoài phạm vi: {tri}")
+
+
+def _check_materials(plan: Mapping[str, Any]) -> None:
+    """Mỗi vật liệu đủ `MATERIAL_KEYS`; mọi chỗ trỏ tới vật liệu đều có trong bảng — sai → `ValueError`."""
+    for key, m in plan["materials"].items():
+        lacking = [k for k in MATERIAL_KEYS if k not in m]
+        if lacking:
+            raise ValueError(f"vật liệu {key} thiếu: {', '.join(lacking)}")
+    for owner, key in _material_refs(plan):
+        if key not in plan["materials"]:
+            raise ValueError(f"{owner} dùng vật liệu không có: {key}")
+
+
+def _check_cutters(plan: Mapping[str, Any]) -> None:
+    """Mỗi cutter trỏ tới một lăng trụ có thật — sai → `ValueError`."""
+    names = {p["name"] for p in plan["prisms"]}
+    for c in plan["cutters"]:
+        if c["target"] not in names:
+            raise ValueError(f"cutter {c.get('appId')} trỏ tới prism không có: {c['target']}")
 
 
 def validate_plan(plan: Mapping[str, Any]) -> None:
@@ -80,19 +99,10 @@ def validate_plan(plan: Mapping[str, Any]) -> None:
         raise ValueError(f"plan thiếu khoá: {', '.join(missing)}")
     if plan["schemaVersion"] != 1:
         raise ValueError(f"schemaVersion {plan['schemaVersion']} không hỗ trợ")
-    for key, m in plan["materials"].items():
-        lacking = [k for k in MATERIAL_KEYS if k not in m]
-        if lacking:
-            raise ValueError(f"vật liệu {key} thiếu: {', '.join(lacking)}")
-    for owner, key in _material_refs(plan):
-        if key not in plan["materials"]:
-            raise ValueError(f"{owner} dùng vật liệu không có: {key}")
+    _check_materials(plan)
     for a in plan["assemblies"]:
         for item in [*a.get("boxes", []), *a.get("pivots", [])]:
             _check_item(item)
     for p in plan["prisms"]:
         _check_caps(p)
-    names = {p["name"] for p in plan["prisms"]}
-    for c in plan["cutters"]:
-        if c["target"] not in names:
-            raise ValueError(f"cutter {c.get('appId')} trỏ tới prism không có: {c['target']}")
+    _check_cutters(plan)

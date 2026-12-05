@@ -92,12 +92,11 @@ def _area(a: list[float], b: list[float], c: list[float]) -> float:
     return ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2
 
 
-def _triangles(rings: list[list[list[float]]], poly: Polygon) -> list[list[int]]:
+def _triangles(verts: list[list[float]], poly: Polygon) -> list[list[int]]:
     """Tam giác CCW của Delaunay ràng buộc, theo chỉ số đỉnh của các vòng nối liền; bỏ tam giác dưới `AREA_EPS`.
 
     Đỉnh tam giác không trùng đỉnh vòng nào (shapely chèn điểm) → `ValueError`.
     """
-    verts = [v for ring in rings for v in ring]
     index: dict[tuple[float, float], int] = {}
     for i, v in enumerate(verts):
         index.setdefault((v[0], v[1]), i)
@@ -135,10 +134,14 @@ def cap_triangles(rings: list[list[list[float]]]) -> list[list[int]]:
 
     Kiểm kết quả trước khi trả: đỉnh phải là đỉnh vòng, tổng diện tích khớp đa giác ±1e-8 m², mỗi cạnh vòng thuộc đúng
     một tam giác. Sai một điều → `ValueError` (người gọi ghi sổ, không để Blender dựng nắp hở).
+
+    Giới hạn đã biết: đa giác hợp lệ có lỗ chạm vòng ngoài (hay hai lỗ chạm nhau) tại một đỉnh cũng ra `ValueError`,
+    vì đỉnh trùng toạ độ chỉ giữ chỉ số của vòng đầu nên cạnh của vòng sau "thuộc 0 tam giác". Người gọi (`build`)
+    bắt lỗi và ghi sổ; nhận đỉnh theo cặp (vòng, toạ độ) là đường nâng cấp.
     """
     poly = Polygon(rings[0], rings[1:])
-    tris = _triangles(rings, poly)
     verts = [v for ring in rings for v in ring]
+    tris = _triangles(verts, poly)
     total = sum(_area(*(verts[i] for i in t)) for t in tris)
     if abs(total - poly.area) > 1e-8:
         raise ValueError(f"diện tích nắp {total:.8f} khác đa giác {poly.area:.8f}")

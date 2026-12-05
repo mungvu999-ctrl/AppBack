@@ -62,6 +62,9 @@ def build_snapshot(
 ) -> dict[str, Any]:
     """Ảnh chụp `schemaVersion` 1; tầng đã mang `layer`, xếp theo `order` rồi `levelId`.
 
+    Chép nông (`dict(f)`): `layer` lồng vẫn chung tham chiếu với người gọi. "Bất biến" là sau khi ghi `snapshot.json`
+    — người gọi không sửa đầu vào giữa lúc dựng và lúc ghi.
+
     `sceneStyle` = phong cách dự án trong cài đặt (`None` = phong cách mặc định của editor).
     """
     return {

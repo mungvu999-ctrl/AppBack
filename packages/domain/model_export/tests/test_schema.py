@@ -75,6 +75,7 @@ def test_validate_plan__ok() -> None:
         (lambda p: p["cutters"][0].update(target="Wall_X"), "Wall_X"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, 3]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1]]), "caps"),
+        (lambda p: p["prisms"][0].update(caps=[[0, 1, True]]), "caps"),
         (lambda p: p["assemblies"][0]["boxes"][0].update(pitch="1"), "pitch"),
         (lambda p: p["assemblies"][0]["boxes"][0].update(pitch=True), "pitch"),
         (lambda p: p["assemblies"][0]["pivots"][0].update(props=[]), "props"),

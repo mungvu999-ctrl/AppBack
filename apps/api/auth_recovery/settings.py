@@ -21,8 +21,11 @@ class RecoverySettings(BaseSettings):
     invite_ttl_h: Annotated[int, Field(gt=0)] = 168
     password_reset_ttl_min: Annotated[int, Field(gt=0)] = 60
     # AUTH-11: khớp nút "Gửi lại thư sau 60 giây" của FE (`RECOVERY_LOCKOUT_SECONDS`); 15 phút cũ làm lần gửi lại sau
-    # 60 s im lặng không có thư (luôn 204, C27). Chống dò/spam vẫn có `recovery_ip_limit` theo IP.
+    # 60 s im lặng không có thư (luôn 204, C27). Chống spam: `recovery_ip_limit` theo IP và trần theo tài khoản dưới.
     password_reset_cooldown_min: Annotated[int, Field(gt=0)] = 1
+    # SEC-14: cooldown 1 phút + hạn mức chỉ theo IP để nhiều IP gửi tới 60 thư/giờ vào một hộp thư; trần này đếm
+    # mọi lượt N8 theo email trong một giờ (vượt → vẫn 204, không thư).
+    password_reset_account_max_per_hour: Annotated[int, Field(gt=0)] = 5
     recovery_ip_limit: Annotated[int, Field(gt=0)] = 10
     recovery_ip_window_s: Annotated[int, Field(gt=0)] = 900
     token_purge_after_d: Annotated[int, Field(gt=0)] = 7

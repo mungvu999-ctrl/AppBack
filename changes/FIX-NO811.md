@@ -14,7 +14,8 @@ quét thật rồi gửi `finished` (đỏ trên `origin/main`: job giữ `faile
 
 - `apps/worker/training_bridge/tasks.py` `_sweep_verdict_revisable`: `finished(succeeded)` được ghi đè job `failed`
   **chỉ khi** `failure_code = TRAINING_HEARTBEAT_LOST` (phán đoán của lịch), `artifacts_purged_at IS NULL` và
-  `ended_at` còn trong `training_purge_after_s` — lịch dọn chỉ chọn job quá hạn đó nên không thể đang xoá trọng số.
+  `ended_at` còn trong `training_purge_after_s`; không đua với lịch dọn vì lịch giữ chỗ dưới khoá hàng trước khi xoá
+  (mục "Sửa theo review" dưới).
   Sau đó đi đúng đường `succeeded` cũ (kiểm trọng số, ghi bản, xin đánh giá); trọng số không tin được → mã lỗi thật.
   Log `training_heartbeat_lost_revised`.
 - J06 giữ nguyên cho mọi trường hợp khác: `finished` lặp sau `succeeded`, `finished(failed|cancelled)` muộn (lý do
@@ -33,7 +34,7 @@ quét thật rồi gửi `finished` (đỏ trên `origin/main`: job giữ `faile
   `finished` đọc job dưới `FOR UPDATE` và đã từ chối khi `artifacts_purged_at` có giá trị → hai phía tuần tự hoá.
   Test: bên kia commit giữa `SELECT` và giữ chỗ (lịch khác / `succeeded`); đồng thời thật — `finished` giữ khoá
   hàng, lịch dọn chờ rồi bỏ; kho lỗi nhả chỗ, lượt sau dọn được. Tiến trình chết giữa giữ chỗ và xoá → tiền tố
-  còn lại (rò kho của job hỏng, không bao giờ xoá nhầm) — chấp nhận.
+  còn lại (rò kho của job hỏng) → NO-930.
 - P3 #2: `test_finished_backoff_fits_in_purge_window` giữ ràng buộc tổng `FINISHED_BACKOFF_S` < `training_purge_after_s`.
 - P3 #3: hướng sửa do phiên điều phối giao trong brief giải nợ 05/12/2026; không có câu duyệt riêng của chủ dự án về
   J06. J06 theo `CASE.md` (một `finished` lặp không ghi lại kết quả đã chốt) vẫn giữ: chỉ phán đoán
@@ -50,3 +51,8 @@ quét thật rồi gửi `finished` (đỏ trên `origin/main`: job giữ `faile
 ## Nợ và việc chưa làm
 
 - NO-811 — đã sửa trong lát này.
+- NO-930 — `apps/worker/training_bridge/jobs.py` `_purge_one`: tiến trình chết giữa giữ chỗ (`artifacts_purged_at`) và
+  `delete_prefix`, hay lượt nhả chỗ sau lỗi kho cũng lỗi, thì tiền tố artifact của job `failed|cancelled` còn trong kho
+  mãi, lịch dọn không chọn lại. Nguyên nhân gốc: mốc dọn vừa là khoá giữ chỗ vừa là dấu "đã xoá" (đổi thứ tự để không
+  xoá trọng số của `succeeded`, review 06/12/2026). Hướng: cột/trạng thái giữ chỗ riêng có hạn, hay lịch đối soát tiền
+  tố mồ côi trong kho. Chủ: `apps/worker/training_bridge`. Mức P3. Mở.

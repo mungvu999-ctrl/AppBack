@@ -272,8 +272,8 @@ async def _purge_one(
     dọn) **trước** `delete_prefix`. Khoá hàng của Postgres tuần tự hoá nó với giao dịch `finished` muộn đang giữ
     `FOR UPDATE`, điều kiện được kiểm lại sau khi giao dịch kia commit: job vừa thành `succeeded` (NO-811) không
     bị xoá trọng số, lịch khác đã giữ chỗ thì lượt này bỏ. `delete_prefix` chạy **ngoài** giao dịch (K36). Kho lỗi
-    → trả mốc về `NULL` (chỉ khi mốc còn của lượt này) rồi ném lại, lượt sau dọn lại; tiến trình chết giữa hai
-    bước thì tiền tố còn lại nhưng không bao giờ xoá nhầm.
+    → trả mốc về `NULL` (chỉ khi mốc còn của lượt này) rồi ném lại, lượt sau dọn lại. Tiến trình chết giữa hai
+    bước (hay chính lượt nhả chỗ lỗi) thì tiền tố còn lại, không lượt nào dọn lại (NO-930).
     """
     mark = clock.now()
     async with session_scope(sessionmaker) as db:

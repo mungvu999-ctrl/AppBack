@@ -53,6 +53,20 @@ async def test_settings_replace_settings__C01(api_client: httpx.AsyncClient, db_
     assert isinstance(second.json()["confidenceThreshold"], float)
 
 
+async def test_settings_replace_settings__office_building_type(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """BUG-58: `buildingType: "office"` đi hết đường API tới CHECK của DB (`r20261203_qa_office`) → 200, đọc lại."""
+    owner, project = await seed_engineer_project(db_session)
+
+    response = await put_settings(api_client, project.id, owner, replace_body(0, buildingType="office"))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["buildingType"] == "office"
+    stored = await read_settings(db_session, project.id)
+    assert stored.building_type == "office"
+
+
 async def test_settings_replace_settings__rounding_and_writer(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:

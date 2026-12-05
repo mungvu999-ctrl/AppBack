@@ -56,8 +56,8 @@ async def _latest_run_status(db: AsyncSession, upload_id: str) -> str | None:
 
 
 async def _lock_complete_upload(db: AsyncSession, upload_id: str) -> bool:
-    """Khoá dòng `uploads` (sau `floors`, BE-00 §7); đúng khi dòng còn và vẫn `complete`."""
-    stmt = select(UploadRow.status).where(UploadRow.id == upload_id).with_for_update()
+    """Khoá dòng `uploads` (sau `floors`, BE-00 §7); đúng khi dòng còn, vẫn `complete` và chưa bị gỡ (`removed_at`)."""
+    stmt = select(UploadRow.status).where(UploadRow.id == upload_id, UploadRow.removed_at.is_(None)).with_for_update()
     return (await db.execute(stmt)).scalar_one_or_none() == "complete"
 
 
@@ -66,7 +66,7 @@ async def rerun_upload(
 ) -> dict[str, object]:
     """N51 — mở lượt chạy mới cho lượt tải đã kết thúc; trả `Progress` `pending` của nó.
 
-    404 `upload` (không thuộc dự án, tầng đã xoá) · 409 `UPLOAD_NOT_COMPLETE` · 409
+    404 `upload` (không thuộc dự án, tầng đã xoá, bản vẽ của tầng đã gỡ) · 409 `UPLOAD_NOT_COMPLETE` · 409
     `UPLOAD_SOURCE_GONE` (kho mất `original.*`) · 409 `UPLOAD_SUPERSEDED` (tầng có bản mới hơn) ·
     409 `PIPELINE_RUNNING` (lượt mới nhất còn chạy).
     """

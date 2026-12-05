@@ -16,6 +16,7 @@ from shapely.errors import GEOSException
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import split
 
+from apps.worker.pipeline_build.clusters import side_walls
 from apps.worker.pipeline_build.constants import (
     MIN_ROOM_AREA_M2,
     ROOM_GAP_ALIGNED_COS,
@@ -211,9 +212,10 @@ def _gap_closers(
     cửa không tính, OPEN-ATTACH), và hoặc tường đích song song, chân đoạn ở đầu tường đích (thẳng hàng, QT-ROOMS2
     B9), hoặc tường đích vuông góc `_T_JUNCTION_COS` và chân đoạn không ở đầu tự do của nó (chữ T thiếu đoạn,
     QT-ROOMS3; góc chữ L hở hai đầu tự do không khép); không quá nửa đoạn sát tim tường khác. Khe có hộp ô mở đã do
-    `_door_closers` khép. Ngưỡng mm cố định làm số phòng lệ thuộc tỉ lệ: ch-09 ở 14,32 mm/px khép 4 khe 1,1-1,2 m, ở
-    tỉ lệ đúng 24,66 các khe đó thành 1,9-2,1 m (chữ T, NO-435). Tra theo lô bằng `STRtree` (không O(n²), trần
-    B5-01 20 000 tường); đoạn chọn lố 1 mm qua tim đích để `unary_union` cắt nút.
+    `_door_closers` khép. Đầu tường thuộc cụm phụ (`clusters.side_walls`) không sinh đoạn nối (NHA-61).
+    Ngưỡng mm cố định làm số phòng lệ thuộc tỉ lệ: ch-09 ở 14,32 mm/px khép 4 khe 1,1-1,2 m, ở tỉ lệ đúng
+    24,66 các khe đó thành 1,9-2,1 m (chữ T, NO-435). Tra theo lô bằng `STRtree` (không O(n²), trần B5-01 20 000 tường);
+    đoạn chọn lố 1 mm qua tim đích để `unary_union` cắt nút.
     """
     if len(walls) < 2:
         return []
@@ -228,7 +230,8 @@ def _gap_closers(
     tip_idx, near = obstacle_tree.query(tips, predicate="dwithin", distance=ROOM_SNAP_MM)
     touching = np.zeros(len(tips), dtype=np.bool_)
     touching[tip_idx[near != owner[tip_idx]]] = True
-    free = np.flatnonzero(~touching)
+    side = side_walls(centrelines, [float(wall.thickness_mm) for wall in walls])
+    free = np.flatnonzero(~touching & ~side[owner])
     free_idx, target = shapely.STRtree(centrelines).query(
         tips[free], predicate="dwithin", distance=ROOM_GAP_EVIDENCE_MM
     )

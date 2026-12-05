@@ -1,4 +1,5 @@
-"""Route của lượt tải bản vẽ: #5 init, #6 khúc, #7 complete, #8 progress (B2-04), N51 chạy lại, N53 huỷ (K-06, K-24).
+"""Route của lượt tải bản vẽ: #5 init, #6 khúc, #7 complete, #8 progress (B2-04), N51 chạy lại, N53 huỷ (K-06, K-24),
+gỡ bản vẽ của tầng (BUG-59/60).
 
 Router **mỏng** như `apps/api/floors/router.py`: quyền và hạn mức nằm ở `dependencies=`
 (quyền **trước** hạn mức, mẫu `apps/api/project_members/router.py`), nghiệp vụ ở
@@ -20,7 +21,7 @@ from starlette.responses import Response
 from apps.api.core.deps import ClockDep, CurrentPrincipal, DbSession, Storage
 from apps.api.core.ratelimit import key_user, rate_limit
 from apps.api.core.routing import protected_router, route_options
-from apps.api.drawings import cancel, complete, rerun, thumbnails, uploads
+from apps.api.drawings import cancel, complete, remove, rerun, thumbnails, uploads
 from apps.api.drawings.latest import router as latest_router
 from apps.api.drawings.progress import progress_wire
 from apps.api.drawings.run_history import router as run_history_router
@@ -150,6 +151,24 @@ async def drawings_cancel_upload(project_id: str, upload_id: str, db: DbSession,
     """
     wire = await cancel.cancel_upload(db, project_id=project_id, upload_id=upload_id, clock=clock)
     return ProgressOut.model_validate(wire)
+
+
+@router.delete(
+    "/projects/{project_id}/floors/{floor_id}/drawing",
+    status_code=204,
+    response_class=Response,
+    response_model=None,
+    dependencies=[_upload_gate],
+)
+async def drawings_remove_drawing(
+    project_id: str, floor_id: str, db: DbSession, principal: CurrentPrincipal, clock: ClockDep
+) -> None:
+    """Gỡ bản vẽ đang dùng của tầng (BUG-59/60): "Xoá bản vẽ" và tầng cũ của "Gán cho tầng khác".
+
+    Cùng khoá `floor.upload` với #5: ai được tải bản vẽ lên tầng thì được gỡ nó; viewer → 403. Idempotent
+    (tầng đã trống vẫn 204); huỷ lượt chạy sống của tầng để worker không ghi lại bản vẽ (`remove.py`).
+    """
+    await remove.remove_floor_drawing(db, project_id=project_id, level_id=floor_id, principal=principal, clock=clock)
 
 
 @router.post("/projects/{project_id}/drawings/page-thumbnails", dependencies=[_upload_gate, Depends(_thumbnail_limit)])

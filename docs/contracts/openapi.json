@@ -6780,6 +6780,7 @@
               "residential",
               "commercial",
               "industrial",
+              "office",
               "mixed",
               "other"
             ],
@@ -13992,6 +13993,51 @@
         "summary": "Spatial Read Dimension Strings",
         "tags": [
           "spatial"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/floors/{floor_id}/drawing": {
+      "delete": {
+        "description": "Gỡ bản vẽ đang dùng của tầng (BUG-59/60): \"Xoá bản vẽ\" và tầng cũ của \"Gán cho tầng khác\".\n\nCùng khoá `floor.upload` với #5: ai được tải bản vẽ lên tầng thì được gỡ nó; viewer → 403. Idempotent\n(tầng đã trống vẫn 204); huỷ lượt chạy sống của tầng để worker không ghi lại bản vẽ (`remove.py`).",
+        "operationId": "drawings_remove_drawing_api_projects__project_id__floors__floor_id__drawing_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "floor_id",
+            "required": true,
+            "schema": {
+              "title": "Floor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Drawings Remove Drawing",
+        "tags": [
+          "drawings"
         ]
       }
     },

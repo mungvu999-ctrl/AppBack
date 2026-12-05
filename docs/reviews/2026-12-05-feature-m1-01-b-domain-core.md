@@ -78,3 +78,30 @@ Không có P0/P1/P2. CI đầy đủ xanh trên đúng SHA đầu nhánh (20/20 
 lát này hay lát kế tiếp chạm `schema.py`/`version.py`. Điều kiện merge vào `main` (do phiên gọi thực hiện): PR #193 (M1-a)
 vào `main` trước; nhánh này rebase lên `main` mới và đổi base về `main` mà diff của lát không đổi (đổi nội dung → review lại);
 CI của PR vào `main` (lúc đó có cả job `commits`) xanh trên SHA sau rebase.
+
+## Rà lại delta 479d004c (2026-12-05)
+
+Phạm vi: chỉ `git show 479d004c` (7 tệp, +73/−25) trên `origin/feature/m1-01-b-domain-core`, đối chiếu finding ở trên.
+Không chạy cổng trên máy (R-33b). CI cùng SHA: https://github.com/mungvu999-ctrl/AppBack/actions/runs/47543661131 — lúc rà
+còn `in_progress` (5/15 job xong, đều đạt), **chưa có kết quả**; phán quyết dưới đây phụ thuộc lượt này xanh.
+
+| # | Trạng thái | Ghi chú |
+|---|---|---|
+| 1 (P3, `cap_triangles` với lỗ chạm vòng ngoài) | Ghi nợ, dời M1-e (đúng hướng đề xuất) | Docstring `units.cap_triangles` ghi giới hạn; `NO-900` trong `changes/M1-01.md` nêu gốc (đỉnh trùng toạ độ giữ chỉ số vòng đầu), cách chặn (M1-e bắt lỗi, ghi sổ) và đường sửa gốc. Thiếu trường Chủ/Mức/trạng thái của R-34 (xem mới #1). Mã trong dải NO-900…929 của `changes/M1M2-PLAN.md`, không trùng trên `origin/main`. |
+| 2 (P3, `validate_plan` > trần R-08) | Đã sửa đúng | Tách `_check_materials`, `_check_cutters`; `validate_plan` còn 2 `if` + 3 `for` (≈ 6), mỗi hàm tách ≤ 4. Thứ tự kiểm giữ nguyên (vật liệu → item → caps → cutter), nên thông điệp lỗi của test cũ không đổi. |
+| 3 (P3, `compiler_version` không kiểm bất biến) | Đã sửa đúng | `_digest(root, executor_sha)` tách riêng, `compiler_version` chỉ bọc `@cache`. Test trên `tmp_path`: đổi `tests/t.py` + thêm `.txt` → giữ băm; đổi `executor_sha` → đổi; đổi `plan/b.py` (thư mục con) → đổi. CRLF/LF đã có ở `test_normalized_bytes__crlf_becomes_lf` (đi chung `normalized_bytes`). |
+| 4 (Nit, `verts` tính hai lần) | Đã sửa đúng | `_triangles(verts, poly)`; `cap_triangles` tính một lần. |
+| 5 (Nit, `bool` làm chỉ số `caps`) | Đã sửa đúng | `isinstance(i, bool) or …` như `_check_item`; ca `[[0, 1, True]]` thêm vào test tham số. |
+| 6 (Nit, chép nông `build_snapshot`) | Đã sửa đúng (bằng docstring) | Docstring nói rõ chép nông và ràng buộc người gọi — hướng đề xuất thứ nhất. |
+
+Finding mới:
+
+| # | Mức | ID | Mô tả | Vị trí | Đề xuất |
+|---|---|---|---|---|---|
+| 1 | P3 | R-34 | Dòng `NO-900` thiếu ba trường bắt buộc của R-34: chủ sở hữu file, mức theo `docs/RULE.md` (P0–P3), trạng thái (khuôn trên `main`: "Chủ: … Mức P3. Mở.", vd `changes/qa2-upload.md` NO-886). | `changes/M1-01.md` mục "Nợ và việc chưa làm" (NO-900) | Bổ sung "Chủ: `packages/domain/model_export` (M1-01). Mức P3. Mở." — sửa được cùng lần sửa NO-901/902 của lát c. |
+
+Delta không gây lỗi mới: hành vi `validate_plan`/`compiler_version` tương đương (cùng chuỗi băm: `rel\0bytes\0` theo thứ tự đã sắp,
+cộng `EXECUTOR_SHA`, cắt 12 ký tự), docstring tiếng Việt đủ cho mọi hàm mới (R-01), hàm mới ≤ 15 dòng (R-08).
+
+**Kết luận: giữ APPROVE** (điều kiện: lượt CI 47543661131 trên 479d004c xanh; P3 mới chỉ là trường thiếu của dòng nợ, không chặn —
+nên bổ sung trước khi merge theo R-38).

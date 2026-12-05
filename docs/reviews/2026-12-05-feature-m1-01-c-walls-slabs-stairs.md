@@ -91,3 +91,36 @@ ra phải có dòng trước khi merge):
 3. P3/Nit (#4–#9) không chặn; #4 nên đi cùng lần sửa #1.
 
 Phiên này không sửa mã, không merge.
+
+## Rà lại delta b7922c4c (2026-12-05)
+
+Phạm vi: chỉ `git show b7922c4c` (7 tệp, +75/−19) trên `origin/feature/m1-01-c-walls-slabs-stairs`, đối chiếu finding ở trên
+và với caller tham khảo `07a957d9:packages/domain/model_export/build.py:117-200` (bản M1-e sẽ dựa vào). Không chạy cổng trên
+máy (R-33b). CI cùng SHA: https://github.com/mungvu999-ctrl/AppBack/actions/runs/47543664914 — lúc rà còn `queued` (1/15 job
+xong, đạt), **chưa có kết quả**; phán quyết dưới đây phụ thuộc lượt này xanh.
+
+| # | Trạng thái | Ghi chú |
+|---|---|---|
+| 1 (P2, trần bị khoét bằng lỗ sàn) | Đã sửa đúng | `slab_plan(..., floor_holes)`: trần = phòng − chân tường (`slabs.py:72-75`), hoàn thiện = trần − `floor_holes` (`:76`), kết cấu không đổi (= hợp phòng + chân tường). Đối chiếu caller tham khảo: `build._level` truyền `upper_holes` của tầng dưới làm `holes`, tự `_minus(sl.structural, holes)` và `_minus(c["geom"], own_ceiling_holes)` cho trần — tức đúng hợp đồng mới; mỗi lỗ nay bị trừ đúng một lần ở đúng mặt: lỗ cầu thang tầng N−1 khoét sàn hoàn thiện + kết cấu tầng N, lỗ cầu thang tầng N khoét trần tầng N (cả khi vế không nối tầng trên — vế vẫn lên tới cao tầng nên xuyên trần, đúng). Phòng nằm trọn trong lỗ sàn → `degraded minor`, giữ trần (hợp lý: giếng thang tầng trên vẫn có trần trừ khi cầu thang đi tiếp — khi đó `own_ceiling_holes` khoét). Test cũ khẳng định hành vi sai đã đổi (trần nguyên 3,8 × 2,8, sổ rỗng); test mới cho phòng trong lỗ. `floor_holes = []` → `union_all([])` rỗng, `difference` giữ nguyên (đi qua ở test hộp phòng). |
+| 2 (P2, R-34 cho NO-M1-7 / NO-M1-4) | Sửa một phần | `NO-901` (tường chồng, gốc + hướng sửa + Chủ), `NO-902` (cầu thang không thẳng, Chủ) đã có, trong dải NO-900…929, không trùng. Thiếu trường R-34: Mức ghi "sau phát hành"/"mặc định" thay vì P0–P3 của `docs/RULE.md`, không có trạng thái ("Mở"), NO-902 không nêu nguyên nhân gốc (xem mới #1). Điều kiện chặn của R-38 ("nợ có dòng trước merge") đạt; phần trường thiếu là P3. |
+| 3 (P2, MNT-05 waiver) | Không cần làm | Delta +75/−19, vẫn trong trần kế hoạch. |
+| 4 (P3, hộp bao suy biến) | Đã sửa đúng | `_skip_reason`: cạnh nhỏ nhất của hộp < `defaults.STAIR_MIN_SIDE_MM` (100) → `skipped major`, trước `stair_axes` nên không còn `going = 0`/`pitch = π/2`. `boundingBox` là trường bắt buộc của `Furniture` (`spatial/model.py:316`) nên `f["boundingBox"]` không thêm lỗi mới. Test hai ca: cạnh x = 0, cạnh y = 99. |
+| 5 (P3, O(W²) `walls`) | Đã sửa đúng (comment R-05) | Comment `walls.py:149-150` ghi độ phức tạp, số đo bench (52 tường/tầng < 0,1 s — reviewer không đo lại) và đường nâng `STRtree`. |
+| 6 (P3, docstring test) | Đã sửa đúng | Đủ 6 hàm; nội dung khớp phép kiểm (vd 19 cổ bậc/18 mặt bậc, `upper_slab_holes == own_ceiling_holes`). |
+| 7 (Nit, `materials: Any`) | Đã sửa đúng | Gõ `MaterialResolver`, `mat(role: Role)`, bỏ `str(...)`; `materials.py` không nhập `plan` nên không vòng import. |
+| 8 (Nit, lệch kế hoạch `materials`) | Đã sửa đúng | Dòng "Lệch kế hoạch" trong `changes/M1-01.md`. |
+| 9 (Nit, `units._cross`) | Không sửa (chấp nhận được như đã ghi) | — |
+
+Finding mới:
+
+| # | Mức | ID | Mô tả | Vị trí | Đề xuất |
+|---|---|---|---|---|---|
+| 1 | P3 | R-34 | `NO-901`, `NO-902` (và `NO-900` của lát b) chưa đủ trường R-34: Mức không theo thang P0–P3, thiếu trạng thái, NO-902 thiếu nguyên nhân gốc. Khuôn trên `main`: "Nguyên nhân gốc: … Chủ: … Mức P3. Mở." (`changes/qa2-upload.md`, NO-886). | `changes/M1-01.md:60-69` | Viết lại ba dòng theo khuôn; NO-902 gốc: "`FurnitureVariant` chưa có kiểu cầu thang, dựng cong/xoắn chưa làm". |
+| 2 | Nit | MNT-04 | Hợp đồng lỗ nay chia ba nơi: `slab_plan` tự trừ `floor_holes` khỏi sàn hoàn thiện, nhưng **người gọi** phải trừ `floor_holes` khỏi `structural` và `own_ceiling_holes` khỏi `ceilings`. Docstring nói vế trần, không nói vế kết cấu (chỉ tên test `..._cuts_finish_only` và câu "không khỏi kết cấu" trong test). Caller tham khảo làm đúng, nhưng M1-e viết ở phiên khác dễ bỏ sót. | `plan/slabs.py:54-60` (docstring), `SlabPlan` docstring `:22` | Thêm một câu: "`structural` chưa trừ `floor_holes` — người gọi trừ" (hoặc trừ luôn trong `slab_plan` cho cả kết cấu để chỉ còn trần là việc của người gọi). |
+| 3 | Nit | R-07 | Ngưỡng 100 mm viết cứng trong chuỗi lý do, lặp hằng `STAIR_MIN_SIDE_MM`; đổi hằng thì sổ nói sai. | `plan/stairs.py:95`; `defaults.py` docstring hằng | `f"hộp bao cầu thang suy biến (cạnh dưới {defaults.STAIR_MIN_SIDE_MM} mm)"`. |
+
+Delta không gây lỗi mới về hành vi: `slab_plan` ≈ 30 dòng thân, độ phức tạp ≈ 5; `_skip_reason` ≈ 4 (R-08); docstring tiếng
+Việt cho mọi hàm đổi (R-01); thứ tự đầu ra vẫn theo `roomId` (trần được thêm trước kiểm hoàn thiện, cùng thứ tự sắp).
+
+**Kết luận: giữ APPROVE** — P2 #1 đã sửa đúng và khớp caller dự kiến; P2 #2 đạt phần chặn của R-38 (nợ đã có dòng), phần
+trường còn thiếu hạ thành P3 mới #1, nên sửa trước khi merge. Điều kiện: lượt CI 47543664914 trên b7922c4c xanh.

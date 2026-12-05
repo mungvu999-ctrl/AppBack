@@ -78,3 +78,28 @@ migration expand thuần một head, chuyển trạng thái nguyên tử có l�
 test trên Postgres thật. Finding 1–4 (P3) và 5 (Nit) không chặn merge; nên sửa #1 (hợp đồng `finish` khi lượt đã `done`)
 trước hoặc cùng lát M1-g, #2 tiện làm ngay trong migration này nếu tác giả còn sửa nhánh. Merge: squash (một prompt),
 thân commit lấy từ mô tả PR; sau đó rebase M1-b lên `main` và đổi base PR như `changes/M1M2-PLAN.md` §4.
+
+## Rà lại delta d792c0ba (2026-12-05)
+
+Phạm vi: chỉ `git show d792c0ba` (6 tệp, +82/−39) trên `origin/feature/m1-01-a-model-exports-table`, đối chiếu finding ở trên.
+Không chạy cổng trên máy (R-33b). CI cùng SHA: https://github.com/mungvu999-ctrl/AppBack/actions/runs/47543660913 — lúc rà
+còn `queued` (2/15 job xong, đều đạt), **chưa có kết quả**; phán quyết dưới đây phụ thuộc lượt này xanh.
+
+| # | Trạng thái | Ghi chú |
+|---|---|---|
+| 1 (P3, `finish` khi lượt đã `done`) | Sửa phần docstring; phần hành vi dời M1-g | Docstring `state.py:70-73` nay nói đúng `False` cả khi đã `done` và quy định người gọi chỉ xoá object sau khi đọc lại `superseded\|failed` — đúng một trong hai hướng đề xuất. Việc của worker ghi văn xuôi trong `changes/M1-01.md` ("việc của lát M1-g"), chưa có mã `NO-9xx` (xem mới #1). |
+| 2 (P3, `quality` ↔ `done`) | Đã sửa đúng | CHECK `(status = 'done') = (quality IS NOT NULL)` thêm vào cả migration expand (`op.f`, tên khớp naming convention) và `__table_args__` của model; `status` NOT NULL nên biểu thức không bao giờ NULL. Sửa migration tại chỗ hợp lệ vì revision chưa lên `main`. Factory tự gán `ready` cho `done` không kèm `quality`; test CHECK thêm `queued+ready`, `failed+degraded`. |
+| 3 (P3, tập chất lượng ba nơi) | Đã sửa đúng | `state.py` nhập `MODEL_EXPORT_QUALITIES`, bỏ `QUALITIES` và `MODEL_EXPORT_STATUSES` (git grep đầu nhánh c: không còn ai dùng). Chuỗi CHECK vẫn là bản thứ hai — có docstring hằng nói rõ, chấp nhận. |
+| 4 (P3, `fake_clock` + mốc thời gian) | Đã sửa đúng | Mọi test dùng `fake_clock`; khẳng định `started_at`/`ended_at`/`updated_at` sau claim→finish, finish lặp không đổi mốc, claim lại đặt lại `started_at` (factory đặt `started_at` theo giờ thật 12/2026, claim đặt 2026-01-01 → phép so sánh thật sự phân biệt), `ended_at` khi `fail`. |
+| 5 (Nit, partial index với `failed`) | Đã sửa đúng | Thêm dòng `failed` cùng dấu vân trước dòng sống. |
+
+Finding mới:
+
+| # | Mức | ID | Mô tả | Vị trí | Đề xuất |
+|---|---|---|---|---|---|
+| 1 | Nit | R-38 | Hành vi "worker không xoá tiền tố chỉ vì `finish` trả `False`" là nợ do review chỉ ra nhưng chỉ ghi văn xuôi ở mục thay đổi, không có dòng `NO-9xx` ở "Nợ và việc chưa làm" — dễ lạc khi M1-g làm ở phiên khác. | `changes/M1-01.md` (mục M1-a) | Cấp một `NO-9xx` (Chủ `apps/worker/model_export`, Mức P3, Mở) hoặc đóng ngay trong lát M1-g kèm test "finish lặp trên lượt `done` không dẫn tới xoá". |
+| 2 | Nit | TEST-02 | Ca `done` **không** `quality` (vế còn lại của CHECK `quality_iff_done`) không được test: factory nay tự điền `ready` nên không tạo được dòng đó. | `apps/api/model_export/tests/test_state.py:132-149`; `packages/testing/factories/model_export.py:34-35` | Thêm một ca chèn `ModelExportRow(status="done", quality=None)` trực tiếp (hoặc `UPDATE ... SET quality = NULL` trên dòng `done`) → `IntegrityError` `ck_model_exports_quality_iff_done`. |
+
+Delta không gây lỗi mới: SQL không đổi, docstring tiếng Việt đủ (R-01/R-04), hàm/tệp test dưới trần R-08, không `pragma`/`noqa`/`skip`.
+
+**Kết luận: giữ APPROVE** (điều kiện: lượt CI 47543660913 trên d792c0ba xanh; hai Nit không chặn).

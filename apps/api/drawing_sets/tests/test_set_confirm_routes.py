@@ -5,6 +5,7 @@ trong test: chỉ đếm thông điệp `pipeline.orchestrate.start` trên hàng
 """
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import httpx
@@ -376,6 +377,34 @@ async def test_confirm_rejects_existing_drawing_unless_replace(
         .where(UploadRow.floor_pk == stage.scene.floor.pk, UploadRow.status == "complete")
     )
     assert await _count(db_sessionmaker, stmt) == 2
+
+
+async def test_confirm_into_floor_whose_drawing_was_removed_needs_no_replace(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    broker: SyncRedis,
+) -> None:
+    """NO-886: tầng vừa gỡ bản vẽ (lượt tải `complete` có `removed_at`) nhận bộ mà không cần tick "thay" → 200."""
+    stage, seeded = await _seeded(db_session, local_storage, views=1)
+    removed = await make_complete_upload(
+        db_session, local_storage, project=stage.scene.project, floor=stage.scene.floor, data=upload_png(300)
+    )
+    removed.removed_at = datetime.now(UTC)
+    await db_session.commit()
+    target = {"mode": "floor", "floorId": stage.level_id}
+    await _review(api_client, stage, seeded, edit_of(seeded.views[0], kind="plan", target=target))
+
+    response = await _confirm(api_client, stage, seeded.drawing_set.id)
+
+    assert response.status_code == 200, response.text
+    stmt = (
+        select(func.count())
+        .select_from(UploadRow)
+        .where(UploadRow.floor_pk == stage.scene.floor.pk, UploadRow.removed_at.is_(None))
+    )
+    assert await _count(db_sessionmaker, stmt) == 1
 
 
 @pytest.mark.parametrize("case", ["plan_without_target", "same_floor_twice", "section_floor", "deleted_floor"])

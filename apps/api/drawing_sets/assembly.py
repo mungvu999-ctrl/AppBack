@@ -177,6 +177,7 @@ def _newer_set_on_floor(floor_pk: Any, set_id: Any, *, roofed: bool) -> ColumnEl
             other_set.deleted_at.is_(None),
             other_view.excluded.is_(False),
             other_view.target_mode.in_(FLOOR_MODES),
+            other_upload.removed_at.is_(None),
             has_roof if roofed else other_set.building.contains(frozen) & ~has_roof,
         )
         .exists()
@@ -230,6 +231,8 @@ async def _due(db: AsyncSession, batch: int) -> list[_Planned]:
             DrawingSetRow.building.contains(_frozen_roof(DrawingSetViewRow.id)),
             DrawingSetViewRow.excluded.is_(False),
             DrawingSetViewRow.target_mode.in_(FLOOR_MODES),
+            # NO-885: tầng đã gỡ bản vẽ của hình này không còn nhận mái từ bộ (lớp của nó vừa bị xoá sạch).
+            UploadRow.removed_at.is_(None),
             FloorRow.deleted_at.is_(None),
             run.c.status.in_(FINAL_RUN_STATUSES),
             ~_newer_set_on_floor(FloorRow.pk, DrawingSetRow.id, roofed=True),
@@ -373,9 +376,23 @@ async def floor_run(db: AsyncSession, floor_pk: int) -> tuple[str, str, Mapping[
     return None if row is None else (row[0], row[1], row[2])
 
 
+async def _view_drawing_removed(db: AsyncSession, view_id: str) -> bool:
+    """Tầng đã gỡ bản vẽ của hình `view_id` (`uploads.removed_at`, NO-885) — đọc **sau** khoá tầng.
+
+    Câu riêng chứ không gộp vào câu khoá: lượt gỡ giữ `floors FOR UPDATE` tới lúc commit, và câu con của câu khoá vẫn
+    đọc ảnh chụp cũ sau khi chờ khoá; câu mới (READ COMMITTED) mới thấy `removed_at` vừa ghi.
+    """
+    stmt = (
+        select(UploadRow.removed_at.is_not(None))
+        .join(DrawingSetViewRow, DrawingSetViewRow.upload_id == UploadRow.id)
+        .where(DrawingSetViewRow.id == view_id)
+    )
+    return bool((await db.execute(stmt)).scalar_one_or_none())
+
+
 async def lock_floor(db: AsyncSession, due: Due) -> tuple[DrawingSetRow, FloorRow] | None:
     """Dòng bộ (`FOR UPDATE`, cũng là khoá của `building`) rồi dòng tầng (`FOR SHARE`); `None` khi bộ không còn
-    `confirmed`, đã xoá, hoặc tầng đã xoá."""
+    `confirmed`, đã xoá, tầng đã xoá, hoặc tầng đã gỡ bản vẽ của hình (NO-885: lớp vừa bị xoá sạch, không nhận mái)."""
     drawing_set = (
         await db.execute(
             select(DrawingSetRow)
@@ -394,7 +411,9 @@ async def lock_floor(db: AsyncSession, due: Due) -> tuple[DrawingSetRow, FloorRo
             .with_for_update(read=True)
         )
     ).scalar_one_or_none()
-    return None if drawing_set is None or floor is None else (drawing_set, floor)
+    if drawing_set is None or floor is None or await _view_drawing_removed(db, due.view_id):
+        return None
+    return drawing_set, floor
 
 
 async def write_roofs(

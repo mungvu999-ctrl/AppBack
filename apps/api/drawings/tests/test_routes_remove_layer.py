@@ -5,6 +5,7 @@
 Dịch vụ thật cho SQL, khoá, nhật ký thay đổi (K23): lớp dựng bằng `write_layer` thật (người) hay factory (pipeline).
 """
 
+from datetime import timedelta
 from typing import Any, Final
 
 import httpx
@@ -17,7 +18,6 @@ from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stag
 from apps.api.spatial_read.documents import load_document
 from apps.api.spatial_write.tests._helpers import make_wall, simple_layer
 from apps.api.spatial_write.writer import LayerWrite, write_layer
-from packages.core.clock import SystemClock
 from packages.core.errors import SYSTEM_PIPELINE
 from packages.db.models.drawings import DrawingRow
 from packages.db.models.spatial import FloorChangeLogRow
@@ -28,6 +28,7 @@ from packages.testing.factories.drawings import make_complete_upload, make_drawi
 from packages.testing.factories.floors import make_floor
 from packages.testing.factories.projects import make_project
 from packages.testing.factories.spatial import make_change_rows, make_floor_document
+from packages.testing.fixtures.clock import FakeClock
 
 MISSING_FLOOR: Final = "L-00000000000000000000000000"
 AI_WALL: Final = "W-AIWALL00001"
@@ -53,8 +54,11 @@ async def _with_drawing(db: AsyncSession, storage: LocalDiskStorage, stage: Stag
     await db.commit()
 
 
-async def _human_wall(db: AsyncSession, stage: Stage) -> None:
-    """Một tường người vẽ qua `write_layer` thật: một chỗ sửa tay (tường + bốn đầu tường)."""
+async def _human_wall(db: AsyncSession, stage: Stage, clock: FakeClock) -> None:
+    """Một tường người vẽ qua `write_layer` thật: một chỗ sửa tay (tường + bốn đầu tường).
+
+    Ghi bằng đồng hồ của app (`fake_clock`) rồi tiến một giây: lượt gỡ sau đó nằm sau lượt sửa, như ngoài đời.
+    """
     user = stage.scene.user
     await write_layer(
         db,
@@ -63,14 +67,14 @@ async def _human_wall(db: AsyncSession, stage: Stage) -> None:
         body=LayerWrite(layer=simple_layer(stage.level_id), scale_mm_per_px=None),
         actor_id=user.id,
         actor_name=user.name,
-        clock=SystemClock(),
+        clock=clock,
     )
     await db.commit()
+    clock.advance(timedelta(seconds=1))
 
 
-async def _ai_wall(db: AsyncSession, stage: Stage) -> None:
-    """Một tường AI của pipeline: tài liệu + dòng nhật ký `system:pipeline`, không chỗ sửa tay nào."""
-    clock = SystemClock()
+async def _ai_wall(db: AsyncSession, stage: Stage, clock: FakeClock) -> None:
+    """Một tường AI của pipeline: tài liệu + dòng nhật ký `system:pipeline`, không chỗ sửa tay (đồng hồ như trên)."""
     floor = stage.scene.floor
     layer = simple_layer(stage.level_id, walls=[make_wall(stage.level_id, entity_id=AI_WALL)])
     await make_floor_document(db, floor_pk=floor.pk, layer=layer, revision=1, clock=clock)
@@ -85,6 +89,7 @@ async def _ai_wall(db: AsyncSession, stage: Stage) -> None:
         clock=clock,
     )
     await db.commit()
+    clock.advance(timedelta(seconds=1))
 
 
 async def _layer_state(sessionmaker: async_sessionmaker[AsyncSession], stage: Stage) -> tuple[int, int]:
@@ -112,12 +117,12 @@ async def _preview(client: httpx.AsyncClient, stage: Stage) -> int:
 
 
 async def test_drawings_read_removal__C01(
-    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
     """Tầng có bản vẽ và một tường người vẽ → `{"manualEditCount": 1}`; chỉ đọc, không đổi gì."""
     stage = await make_stage(db_session)
     await _with_drawing(db_session, local_storage, stage)
-    await _human_wall(db_session, stage)
+    await _human_wall(db_session, stage, fake_clock)
 
     assert await _preview(api_client, stage) == 1
     assert await _preview(api_client, stage) == 1
@@ -186,11 +191,12 @@ async def test_remove_with_manual_edits_needs_confirmation(
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
 ) -> None:
     """Thiếu xác nhận hay xác nhận ít hơn → 409 `MANUAL_EDITS_UNCONFIRMED` `count: 1`; bản vẽ và lớp còn nguyên."""
     stage = await make_stage(db_session)
     await _with_drawing(db_session, local_storage, stage)
-    await _human_wall(db_session, stage)
+    await _human_wall(db_session, stage, fake_clock)
 
     missing = await api_client.delete(remove_path(stage.project_id, stage.level_id), headers=stage.headers)
     too_few = await api_client.delete(
@@ -210,11 +216,12 @@ async def test_remove_with_confirmation_clears_the_layer(
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
 ) -> None:
     """Xác nhận đủ → 204: lớp rỗng ở bản ghi mới, nhật ký `__deleted__` dưới tên người gỡ, xem trước về 0."""
     stage = await make_stage(db_session)
     await _with_drawing(db_session, local_storage, stage)
-    await _human_wall(db_session, stage)
+    await _human_wall(db_session, stage, fake_clock)
 
     response = await api_client.delete(
         remove_path(stage.project_id, stage.level_id, manualEditCount=1), headers=stage.headers
@@ -236,11 +243,12 @@ async def test_remove_ai_only_layer_needs_no_confirmation(
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
 ) -> None:
     """Lớp chỉ có kết quả AI: xem trước 0, DELETE không tham số → 204 và tường AI của bản vẽ cũ mất (NO-885)."""
     stage = await make_stage(db_session)
     await _with_drawing(db_session, local_storage, stage)
-    await _ai_wall(db_session, stage)
+    await _ai_wall(db_session, stage, fake_clock)
 
     assert await _preview(api_client, stage) == 0
     response = await api_client.delete(remove_path(stage.project_id, stage.level_id), headers=stage.headers)
@@ -250,11 +258,14 @@ async def test_remove_ai_only_layer_needs_no_confirmation(
 
 
 async def test_remove_without_drawing_keeps_hand_drawn_layer(
-    api_client: httpx.AsyncClient, db_session: AsyncSession, db_sessionmaker: async_sessionmaker[AsyncSession]
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    fake_clock: FakeClock,
 ) -> None:
     """Tầng vẽ tay, chưa từng có bản vẽ: xem trước 0, gỡ → 204 mà lớp của người còn nguyên (không có gì để gỡ)."""
     stage = await make_stage(db_session)
-    await _human_wall(db_session, stage)
+    await _human_wall(db_session, stage, fake_clock)
 
     assert await _preview(api_client, stage) == 0
     response = await api_client.delete(remove_path(stage.project_id, stage.level_id), headers=stage.headers)
@@ -268,11 +279,12 @@ async def test_new_drawing_after_removal_starts_with_no_manual_edits(
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
 ) -> None:
     """Lượt xoá sạch ghi tên người gỡ nhưng nằm đúng mốc gỡ: bản vẽ mới tải sau đó xem trước 0, không đòi xác nhận."""
     stage = await make_stage(db_session)
     await _with_drawing(db_session, local_storage, stage)
-    await _human_wall(db_session, stage)
+    await _human_wall(db_session, stage, fake_clock)
     removed = await api_client.delete(
         remove_path(stage.project_id, stage.level_id, manualEditCount=1), headers=stage.headers
     )
@@ -287,7 +299,7 @@ async def test_new_drawing_after_removal_starts_with_no_manual_edits(
 
 
 async def test_remove_confirmation_is_per_floor(
-    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
     """Chỗ sửa tay của tầng khác không tính: tầng chỉ có bản vẽ gỡ không cần xác nhận."""
     stage = await make_stage(db_session)
@@ -296,7 +308,7 @@ async def test_remove_confirmation_is_per_floor(
     other = Stage(
         scene=Scene(user=stage.scene.user, project=stage.scene.project, floor=other_floor), headers=stage.headers
     )
-    await _human_wall(db_session, other)
+    await _human_wall(db_session, other, fake_clock)
     await _with_drawing(db_session, local_storage, stage)
 
     response = await api_client.delete(remove_path(stage.project_id, stage.level_id), headers=stage.headers)

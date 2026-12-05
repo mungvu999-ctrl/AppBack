@@ -41,7 +41,8 @@ thêm BUG-29 (đếm mục chưa duyệt), BUG-56 (tên tệp lỗi của bộ h
 
 - NO-873 (mở, vừa, chủ `apps/api/auth` + hợp đồng W9): khoá đăng nhập đã theo (email, IP) ở máy chủ; khoá chéo tài khoản
   là `useLockout` của AppFront (khoá cả form). `Retry-After` bị W9 kẹp ≤ 10 s trong khi khoá thật kéo tới hết cửa sổ
-  900 s — muốn FE đếm ngược đúng phải nới W9 cho 429 đăng nhập (quyết định hợp đồng).
+  900 s — muốn FE đếm ngược đúng phải nới W9 cho 429 đăng nhập (quyết định hợp đồng). **Đã sửa** (05/12/2026,
+  `changes/FIX-NO873.md`): 429 khoá đăng nhập nói thời gian thật còn khoá; phía FE dùng số đó → NO-890.
 - NO-874 (đã sửa lượt hai): PATCH tầng có `If-Match`/409; #13 sắp lại và #11 xoá vẫn last-write-wins (đổi thứ tự tăng
   `version` nên #34 sau đó vẫn bắt được).
 - NO-875 (mở, vừa, chủ `apps/worker/pipeline_quality`): `NOT_A_FLOOR_PLAN_LIKELY` hiệu chỉnh trên một mẫu âm; cần thêm

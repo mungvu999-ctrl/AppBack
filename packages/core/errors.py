@@ -24,6 +24,14 @@ _SESSION_CODES: Final = frozenset(
 )
 _RETRY_STATUSES: Final = frozenset({429, 503})
 _MAX_RETRY_AFTER: Final = 10  # W9
+MAX_LOCKOUT_RETRY_AFTER: Final = 3600
+"""Trần `Retry-After` của 429 **khoá** (`lockout=True`, NO-873): ngoại lệ hẹp của W9.
+
+W9 kẹp ≤ 10 s vì FE tự thử lại GET/lệnh idempotent trong 15 s. Khoá đăng nhập là POST không
+idempotent nên FE không tự thử lại, và nó cần số giây thật để đếm ngược (khoá kéo tới hết cửa
+sổ 900 s). Một giờ là trần an toàn: hơn mọi cửa sổ khoá mặc định, mà một lỗi cấu hình không
+đẩy ra con số vô nghĩa.
+"""
 
 RESOURCES: Final = frozenset(
     {
@@ -102,8 +110,8 @@ class ErrorCode:
     code: str
     status: int
 
-    def error(self, *, retry_after: int | None = None, **params: object) -> "AppError":
-        return AppError(self, retry_after=retry_after, **params)
+    def error(self, *, retry_after: int | None = None, lockout: bool = False, **params: object) -> "AppError":
+        return AppError(self, retry_after=retry_after, lockout=lockout, **params)
 
 
 class ErrorRegistry:
@@ -130,10 +138,30 @@ class ErrorRegistry:
 ERRORS: Final = ErrorRegistry()
 
 
+def _check_retry_after(code: ErrorCode, retry_after: int | None, *, lockout: bool) -> None:
+    """W9: 429/503 bắt buộc `retry_after` nguyên 1-10; mã khác cấm có.
+
+    `lockout=True` chỉ hợp lệ với 429 và nới trần lên `MAX_LOCKOUT_RETRY_AFTER` (NO-873): 429 khoá
+    nói thật thời gian còn khoá thay vì một con số kẹp mà khách không thể dùng để đếm ngược.
+    Sai → `ValueError` ngay lúc dựng lỗi (lỗi lập trình, không phải lỗi người dùng).
+    """
+    if lockout and code.status != 429:
+        raise ValueError(f"lockout chỉ dùng cho 429, không cho {code.code}")
+    if code.status not in _RETRY_STATUSES:
+        if retry_after is not None:
+            raise ValueError(f"retry_after chỉ dùng cho 429/503, không cho {code.code}")
+        return
+    ceiling = MAX_LOCKOUT_RETRY_AFTER if lockout else _MAX_RETRY_AFTER
+    if not (_non_negative_int(retry_after) and 1 <= cast("int", retry_after) <= ceiling):
+        raise ValueError(f"{code.code} ({code.status}) cần retry_after nguyên 1-{ceiling} (W9)")
+
+
 class AppError(Exception):
     """Lỗi có mã; `params` đã đổi sang khoá dây."""
 
-    def __init__(self, code: ErrorCode, *, retry_after: int | None = None, **params: object) -> None:
+    def __init__(
+        self, code: ErrorCode, *, retry_after: int | None = None, lockout: bool = False, **params: object
+    ) -> None:
         wire: dict[str, object] = {}
         for name, value in params.items():
             if name not in _PARAMS:
@@ -142,11 +170,7 @@ class AppError(Exception):
             if not valid(value):
                 raise ValueError(f"giá trị sai cho tham số lỗi {name}")
             wire[key] = value
-        if code.status in _RETRY_STATUSES:
-            if not (_non_negative_int(retry_after) and 1 <= cast("int", retry_after) <= _MAX_RETRY_AFTER):
-                raise ValueError(f"{code.code} ({code.status}) cần retry_after nguyên 1-{_MAX_RETRY_AFTER} (W9)")
-        elif retry_after is not None:
-            raise ValueError(f"retry_after chỉ dùng cho 429/503, không cho {code.code}")
+        _check_retry_after(code, retry_after, lockout=lockout)
         super().__init__(code.code)
         self.code: Final = code
         self.params: Final[Mapping[str, object]] = MappingProxyType(wire)

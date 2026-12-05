@@ -6,6 +6,7 @@ import pytest
 from packages.core import error_codes
 from packages.core.errors import (
     ERRORS,
+    MAX_LOCKOUT_RETRY_AFTER,
     MISSING,
     AppError,
     ErrorCode,
@@ -213,6 +214,29 @@ def test_error_rejects_retry_after_out_of_range(retry_after: int) -> None:
 @pytest.mark.parametrize("retry_after", [1, 10])
 def test_error_accepts_retry_after_bounds(retry_after: int) -> None:
     assert error_codes.IDEMPOTENCY_IN_PROGRESS.error(retry_after=retry_after).retry_after == retry_after
+
+
+@pytest.mark.parametrize("retry_after", [1, 11, 900, MAX_LOCKOUT_RETRY_AFTER])
+def test_lockout_error_accepts_the_real_wait(retry_after: int) -> None:
+    """NO-873: 429 khoá được nói thật thời gian còn khoá, vượt trần 10 s của W9."""
+    assert error_codes.RATE_LIMITED.error(retry_after=retry_after, lockout=True).retry_after == retry_after
+
+
+@pytest.mark.parametrize("retry_after", [0, -1, MAX_LOCKOUT_RETRY_AFTER + 1, None, True])
+def test_lockout_error_rejects_out_of_range(retry_after: int | None) -> None:
+    """429 khoá vẫn bắt buộc `retry_after` nguyên, có trần."""
+    with pytest.raises(ValueError, match="retry_after"):
+        error_codes.RATE_LIMITED.error(retry_after=retry_after, lockout=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "params"),
+    [(error_codes.DEPENDENCY_UNAVAILABLE, {"retry_after": 60}), (error_codes.NOT_FOUND, {"resource": "project"})],
+)
+def test_lockout_is_only_for_429(code: ErrorCode, params: dict[str, Any]) -> None:
+    """503 (FE tự thử lại theo W9) và mã không thử lại không được mượn trần khoá."""
+    with pytest.raises(ValueError, match="lockout"):
+        code.error(lockout=True, **params)
 
 
 def test_error_rejects_retry_after_on_other_status() -> None:

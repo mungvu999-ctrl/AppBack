@@ -194,7 +194,7 @@ def test_bad_line_keeps_unicode_horn_o_and_y(word: str) -> None:
 @pytest.mark.parametrize(
     ("label", "text"),
     [
-        (b"Ho\\340", "Hoà"),
+        (b"H\\362a", "Hòa"),
         (b"Kho\\341", "Khoá"),
         (b"To\\341n", "Toán"),
         (b"Qu\\340", "Quà"),
@@ -314,12 +314,33 @@ def test_pdf_page_texts_foreign_words_are_kept(label: bytes, text: str) -> None:
     assert texts[-1].text == text
 
 
-@pytest.mark.parametrize("word", ["Cã", "Sè", "Soá", "Toái", "Moãi"])
-def test_legacy_word_both_readings_valid_is_kept(word: str) -> None:
-    """Giới hạn đã biết (NO-855): đọc thẳng và đọc TCVN3/VNI đều là âm tiết hợp lệ (`Cã`/Có, `Sè`/Số TCVN3;
-    `Soá`/Số, `Toái`/Tối, `Moãi`/Mỗi VNI) thì luật chính tả không quyết được — cần từ điển hay tần suất trên PDF thật.
-    Ghim để đổi hành vi phải có chủ ý; tên phông `.Vn*`/`VNI*` vẫn bắt khi phông không bị đổi tên."""
-    assert not pdf_text._legacy_word(word)
+@pytest.mark.parametrize("label", [b"C\\343", b"S\\350", b"So\\341", b"S\\324N", b"l\\355p", b"Ho\\340"])
+def test_pdf_page_texts_collision_words_are_none(label: bytes) -> None:
+    """NO-855: đọc thẳng và đọc TCVN3/VNI đều là âm tiết hợp lệ (`Cã`/Có, `Sè`/Số, `líp`/lớp TCVN3; `Soá`/Số,
+    `SÔN`/SƠN, `Hoà`/Hồ VNI) — luật chính tả không quyết được, bảng tần suất trên chữ CAD thật (`LEGACY_PREFERRED`)
+    quyết: một nhãn giữa 480 chữ sạch vẫn bỏ trang. `Hoà` dấu kiểu cũ đứng riêng là giới hạn đã nhận: chữ CAD thật
+    có 126 lần `hoà` cần giải mã (= hồ), 0 lần `hoà` Unicode; `Hòa` dấu kiểu mới giữ."""
+    assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(("label", "text"), [(b"To\\341i", "Toái"), (b"Mo\\343i", "Moãi"), (b"M\\343", "Mã")])
+def test_pdf_page_texts_collision_words_outside_the_table_are_kept(label: bytes, text: str) -> None:
+    """Va chạm ngoài bảng giữ trang (giới hạn đã nhận, NO-855): `toái` là từ thật ("phiền toái"), `Mã` gặp ở chữ
+    Unicode nhiều hơn chữ mã cũ, `moãi` chưa gặp trong chữ CAD đo được."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+def test_bad_line_collision_words_trust_unicode_only_letters() -> None:
+    """Dòng có chữ chỉ Unicode viết được (`ư`, `đ`, `ộ`) là chữ Unicode thật: bảng va chạm không xét (`Dùng cho
+    tường` giữ); cùng từ đứng riêng thì theo bảng (`dùng` = dựng TCVN3 trên chữ CAD thật). Chuỗi NFD cũng nhận ra.
+    `DÙNG` đọc TCVN3 vẫn là chính nó nên không va chạm: giữ."""
+    assert not pdf_text._bad_line(list("Dùng cho tường"))
+    assert not pdf_text._bad_line(list(unicodedata.normalize("NFD", "Dùng cho tường")))
+    assert pdf_text._bad_line(list("dùng"))
+    assert pdf_text._bad_line(list("Dùng"))
+    assert not pdf_text._bad_line(list("DÙNG"))
 
 
 def test_bad_line_unmapped_glyph_glued_to_letters() -> None:

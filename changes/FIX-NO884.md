@@ -54,7 +54,18 @@ Phạm vi kiểm: ruff, mypy, `test_orientation.py` (13 đạt) trong container;
 
 ## Nợ và việc chưa làm
 
-- NO-884 — đóng (cảnh báo ảnh nằm ngang; giới hạn đo ở trên).
+- NO-884 — đã sửa một phần: ảnh nằm ngang được cảnh báo khi luật chắc chắn (~30 % ảnh nằm ngang trên DN3-/DW-, báo
+  nhầm ≤ 0,5 %); phần còn lại → NO-893.
+- NO-893 — `packages/vision/quality/orientation.py`: ~2/3 ảnh nằm ngang vẫn không được báo (DN3- 196/288 không báo), và
+  ảnh lộn ngược (180°) không báo. Nguyên nhân gốc: chỉ dùng hướng dòng chữ dài ở vùng giữa trang, ngưỡng chọn để báo
+  nhầm gần 0; trang ít chữ dòng dài hay chữ dọc nhiều không đủ bằng chứng, đỉnh/chân chữ ngang không tách được 0°/180°.
+  Hướng: thêm bằng chứng không phụ thuộc chữ (khung tên, chiều dòng kích thước) hoặc mô hình nhỏ; đo trên DN3- như
+  bảng trên. Chủ: `packages/vision/quality`. Mức P3 (review 06/12/2026 xếp P2 vì NO-884 không được ghi đóng trọn). Mở.
+- NO-894 — `apps/api/quality/assessments.py` `_findings_out` sắp xếp bằng `QUALITY_CODES.index(code)` không chốt: bản
+  API cũ hơn mã đã lưu (lùi phiên bản sau PR này, hay API cũ đọc dòng do worker mới ghi) gặp `ORIENTATION_ROTATED`
+  → `ValueError` → 500 cho mọi lượt đọc chất lượng của tầng đó tới khi đo lại. Nguyên nhân gốc: thứ tự sắp xếp coi
+  bảng mã là đóng. Hướng: mã lạ xếp cuối (khoá `(QUALITY_CODES.index(c) if c in … else len(…), c)`), lên trước mọi mã
+  mới tiếp theo. Chủ: `apps/api/quality`. Mức P2 (review 06/12/2026, OPS-03). Mở.
 - NO-895 — FE: (1) thêm `orientationDeg` (số 90/270, tuỳ chọn, `null` được) vào `ImageQualityMeasurementSchema`
   (`src/api/schemas/quality.ts`); (2) thêm `ORIENTATION_ROTATED` vào `IMAGE_QUALITY_FINDING_CODES` với nhãn tiếng Việt
   "Ảnh đang nằm ngang (xoay 90°)" ở `InputQualityGate` (hiện là "Phát hiện chưa có mô tả"). Nguyên nhân gốc: schema

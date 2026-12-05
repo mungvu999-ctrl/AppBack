@@ -36,16 +36,18 @@ HANDLE_HEIGHT_M: Final = 1.0
 HANDLE_INSET_M: Final = 0.09
 """Tâm tay nắm cách mép cánh phía khoá 90 mm."""
 HANDLE_SIZE_M: Final = (0.13, 0.016, 0.018)
-"""Tay nắm 130 x 16 x 18 mm, nhô khỏi mặt cánh 8 mm."""
+"""Tay nắm 130 x 16 x 18 mm, đặt sát mặt cánh nên nhô khỏi mặt cánh đúng bề dày 16 mm."""
 SASH_STAGGER_M: Final = 0.025
 """Hai cánh cửa sổ lệch nhau 25 mm theo pháp tuyến."""
 SASH_GAP_M: Final = 0.02
 """Kính cánh cửa sổ nhỏ hơn ô cánh 20 mm mỗi chiều."""
 SILL_DEPTH_M: Final = 0.06
-SILL_OVERHANG_M: Final = 0.02
-"""Bậu đá sâu 60 mm, dài hơn ô mở 60 mm, nhô khỏi mặt tường phía phòng 20 mm."""
-CUT_ONLY_KINDS: Final = ("gap", "void", "opening")
-"""Kiểu ô mở chỉ khoét lỗ, không có bộ khung."""
+SILL_OFFSET_M: Final = 0.02
+"""Bậu đá sâu 60 mm, tâm cách mặt tường 20 mm về phía phòng: nhô ra 50 mm, ngập vào tường 10 mm."""
+SILL_EXTRA_LEN_M: Final = 0.06
+"""Bậu dài hơn ô mở 60 mm (30 mm mỗi bên)."""
+TOO_SMALL: Final = "ô mở quá nhỏ cho bộ khung mặc định, chỉ khoét lỗ"
+"""Lý do khi bộ khung mặc định sinh hộp kích thước ≤ 0 (cửa đi ≤ 90 mm, cửa lùa < 290 mm, cửa sổ < 120 mm…)."""
 
 
 def openings_plan(
@@ -67,7 +69,7 @@ def openings_plan(
     cutters: list[dict[str, Any]] = []
     assemblies: list[dict[str, Any]] = []
     for o in openings:
-        kind = o.get("kind") or "opening"
+        kind = o["kind"]
         wall = walls.get(o.get("wallId"))
         reason = _skip_reason(o, wall)
         if reason or wall is None:
@@ -76,18 +78,16 @@ def openings_plan(
         frame = _frame(o, wall)
         cutters.append(_cutter(o, wall, frame))
         problems = _overrun(o, wall, frame)
-        if kind in CUT_ONLY_KINDS:
-            _record(book, level_id, kind, o["id"], problems, "chỉ khoét lỗ")
-            continue
         frame["inside"] = _inside_sign(frame, wall["thicknessM"], room_polys)
         mat = materials.picker(level_id, o["id"], book)
-        if kind == "window":
-            assemblies.append(_window(o, wall, frame, mat, level_id))
+        asm = _window(o, wall, frame, mat, level_id) if kind == "window" else _door(o, wall, frame, mat, level_id)
+        if any(min(b["size"]) <= 0 for b in asm["boxes"]):
+            problems.append(("minor", TOO_SMALL))
         else:
-            assemblies.append(_door(o, wall, frame, mat, level_id))
+            assemblies.append(asm)
             if o.get("doorStyle") == "folding":
                 problems.append(("minor", "cửa xếp dựng như 2 tấm"))
-        _record(book, level_id, kind, o["id"], problems, "")
+        _record(book, level_id, kind, o["id"], problems)
     return cutters, assemblies
 
 
@@ -150,12 +150,10 @@ def _overrun(o: dict[str, Any], wall: dict[str, Any], f: dict[str, Any]) -> list
     return problems
 
 
-def _record(
-    book: RecordBook, level_id: str, kind: str, oid: str, problems: list[tuple[Severity, str]], ok_reason: str
-) -> None:
+def _record(book: RecordBook, level_id: str, kind: str, oid: str, problems: list[tuple[Severity, str]]) -> None:
     """Một bản ghi mỗi ô mở: nặng nhất trong `problems` quyết định mức; không vấn đề → `built info`."""
     if not problems:
-        book.add(level_id, kind, oid, "built", "info", ok_reason)
+        book.add(level_id, kind, oid, "built", "info")
         return
     severity: Severity = "major" if any(s == "major" for s, _ in problems) else "minor"
     book.add(level_id, kind, oid, "degraded", severity, "; ".join(r for _, r in problems))
@@ -233,6 +231,11 @@ def _pivot(name: str, f: dict[str, Any], u: float, v: float, z: float, props: di
     }
 
 
+def _operable(swing: Any) -> str:
+    """Kiểu chuyển động của cánh: `sliding` → `slide`, `fixed` → `fixed` (cửa đi lẫn cửa sổ), còn lại `hinge`."""
+    return {"sliding": "slide", "fixed": "fixed"}.get(str(swing), "hinge")
+
+
 def _door(o: dict[str, Any], wall: dict[str, Any], f: dict[str, Any], mat: Mat, level_id: str) -> dict[str, Any]:
     """Cửa đi: khung lót + nẹp hai mặt + ngưỡng; bản lề có pivot ở bản lề; lùa/âm tường/xếp = 2 tấm."""
     asm = _root(o, wall, f, level_id, "Doors", "Door")
@@ -280,7 +283,7 @@ def _leaves(
     for k, hs in enumerate(hinges):
         name = f"{root}_Leaf{k}"
         hinge_u = hs * cw / 2
-        props = {"operable": "hinge", "kind": "door-leaf", "hinge": "right" if hs > 0 else "left"}
+        props = {"operable": _operable(swing), "kind": "door-leaf", "hinge": "right" if hs > 0 else "left"}
         asm["pivots"].append(_pivot(name, f, hinge_u, 0, z0, props))
         _box(asm, name, f"{name}_Slab", f, (hinge_u - hs * lw / 2, 0, z0 + ch / 2), (lw, leaf_t, ch), mat("door_leaf"))
         handle_u = hinge_u - hs * (lw - HANDLE_INSET_M)
@@ -303,7 +306,7 @@ def _window(o: dict[str, Any], wall: dict[str, Any], f: dict[str, Any], mat: Mat
     count = 2 if swing in ("sliding", "double") else 1
     iw, ih = w - 2 * fw, h - 2 * fw
     sw = iw / count
-    operable = {"sliding": "slide", "fixed": "fixed"}.get(str(swing), "hinge")
+    operable = _operable(swing)
     for k in range(count):
         name = f"{root}_Sash{k}"
         u = -iw / 2 + sw / 2 + k * sw
@@ -312,6 +315,6 @@ def _window(o: dict[str, Any], wall: dict[str, Any], f: dict[str, Any], mat: Mat
         glass = (sw - SASH_GAP_M, defaults.GLASS_T_M, ih - SASH_GAP_M)
         _box(asm, name, f"{name}_Glass", f, (u, v, zc), glass, mat("window_glass"))
     sill_t = defaults.WINDOW_SILL_T_M
-    at = (0, f["inside"] * (t / 2 + SILL_OVERHANG_M), z0 - sill_t / 2)
-    _box(asm, root, f"{root}_Sill", f, at, (w + SILL_DEPTH_M, SILL_DEPTH_M, sill_t), mat("stone"))
+    at = (0, f["inside"] * (t / 2 + SILL_OFFSET_M), z0 - sill_t / 2)
+    _box(asm, root, f"{root}_Sill", f, at, (w + SILL_EXTRA_LEN_M, SILL_DEPTH_M, sill_t), mat("stone"))
     return asm

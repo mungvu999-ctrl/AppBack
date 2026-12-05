@@ -201,14 +201,39 @@ def test_openings_plan__skipped_major(opening: dict[str, Any], walls: WallPlan |
     ]
 
 
-@pytest.mark.parametrize("kind", ["gap", "void"])
-def test_openings_plan__gap_void_cutter_only(kind: str) -> None:
-    """`gap`/`void` chỉ có hộp khoét, không bộ khung, ghi `built` 'chỉ khoét lỗ'."""
-    cutters, assemblies, records = _run([_opening(kind=kind)])
+def test_openings_plan__door_fixed_leaf_not_operable() -> None:
+    """Cửa đi `fixed`: cánh dựng như bản lề trái nhưng pivot ghi `operable: fixed` (như cửa sổ `fixed`)."""
+    _, (asm,), _ = _run([_opening(swing="fixed")])
+    assert [p["props"]["operable"] for p in asm["pivots"]] == ["fixed"]
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        _opening(widthMm=90),
+        _opening(swing="sliding", widthMm=280),
+        _opening(id="O-1", kind="window", widthMm=110, heightMm=900, sillHeightMm=900),
+        _opening(id="O-1", kind="window", swing="sliding", widthMm=130, heightMm=900, sillHeightMm=900),
+        _opening(id="O-1", kind="window", widthMm=900, heightMm=110, sillHeightMm=900),
+    ],
+)
+def test_openings_plan__too_small_for_assembly_cut_only(opening: dict[str, Any]) -> None:
+    """Ô mở trên 50 mm nhưng bộ khung mặc định ra hộp kích thước ≤ 0 → chỉ khoét lỗ, `degraded minor`."""
+    cutters, assemblies, records = _run([opening])
     assert len(cutters) == 1
     assert assemblies == []
-    assert records[0]["status"] == "built"
-    assert records[0]["reason"] == "chỉ khoét lỗ"
+    assert [(r["status"], r["severity"], r["reason"]) for r in records] == [
+        ("degraded", "minor", "ô mở quá nhỏ cho bộ khung mặc định, chỉ khoét lỗ")
+    ]
+
+
+def test_openings_plan__smallest_assemblies_still_built() -> None:
+    """Ngay trên ngưỡng (cửa đi 100 mm, cửa sổ 130 x 130 mm) bộ khung vẫn dựng, mọi hộp kích thước dương."""
+    window = _opening(id="O-1", kind="window", widthMm=130, heightMm=130, sillHeightMm=900)
+    _, assemblies, records = _run([_opening(widthMm=100), window])
+    assert len(assemblies) == 2
+    assert all(min(b["size"]) > 0 for a in assemblies for b in a["boxes"])
+    assert [r["status"] for r in records] == ["built", "built"]
 
 
 def test_openings_plan__rotated_wall_follows_direction() -> None:

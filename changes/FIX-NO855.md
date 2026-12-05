@@ -39,3 +39,10 @@ Phạm vi kiểm: ruff, mypy và ba tệp test bị chạm chạy trong containe
 
 - NO-855 — đóng (bảng tần suất, giới hạn còn lại đo và nhận ở trên).
 - NO-856, NO-857 — chặn bởi NO-640 (chưa có bộ PDF thật xuất từ CAD để đo); không làm ở lát này.
+- NO-892 — chữ Unicode thường gặp nằm trong bảng va chạm (`Thanh Hoá`, `Khánh Hoà`, `HOÀNG MAI`, `HOÀN CÔNG`, `THÊM`,
+  `THOÁT`, `Mét vuông`) làm dòng `_bad_line` khi dòng không có chữ chỉ Unicode viết được, và một dòng đủ bỏ cả trang về
+  OCR (hướng an toàn: chậm hơn, không ra chữ sai). Số "0/5 493" là theo chuỗi, chưa đo theo trang/tệp; nhãn đếm lấy
+  từ phiếu bảng mã của tệp nên có tính vòng. Nguyên nhân gốc: chặn bằng chữ chỉ Unicode viết được đặt ở mức dòng.
+  Hướng: đo lại với nhãn độc lập (tên phông `STYLE`/MTEXT), đo tỉ lệ trang Unicode bị bỏ; đáng kể thì nâng lớp chặn
+  lên mức trang (đổi lại: trang trộn hai bảng mã lọt chuỗi chỉ gồm va chạm). Chủ: `packages/vision/preprocess`
+  (+ `tools/legacy_collisions.py`). Mức P2 (review 06/12/2026). Mở.

@@ -210,9 +210,9 @@ def test_bad_line_keeps_unicode_horn_o_and_y(word: str) -> None:
     ],
 )
 def test_pdf_page_texts_unicode_vowel_pairs_are_kept(label: bytes, text: str) -> None:
-    """Cặp nguyên âm có thật trong tiếng Việt Unicode (`oà` kiểu dấu cũ, `oá` vần đóng, `uà`/`uâ` sau `q`, `iù`/`iâ`
-    sau `g`, dấu ở nguyên âm đầu của `eo`/`au`; `ôi`, `yê`, `ý` của NO-770) không bị luật bigram bắt nhầm: trang giữ,
-    chữ ra đúng."""
+    """Cặp nguyên âm có thật trong tiếng Việt Unicode (`òa` kiểu dấu mới — `hoà` kiểu cũ nay theo bảng va chạm —, `oá`
+    vần đóng, `uà`/`uâ` sau `q`, `iù`/`iâ` sau `g`, dấu ở nguyên âm đầu của `eo`/`au`; `ôi`, `yê`, `ý` của NO-770) không
+    bị luật bigram bắt nhầm: trang giữ, chữ ra đúng."""
     texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
     assert texts is not None
     assert texts[-1].text == text

@@ -73,7 +73,8 @@ Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn �
 `ơ` bằng `ô` nên `ớ ỡ` = `ôù ôõ` (`Lôùp` = Lớp), `ý ỹ` = `yù yõ` (`Kyù` = Ký); tiếng Việt Unicode không có vần
 `ôu ôo yu yo` (vần `uyu` đặt dấu ở `y`: `khuỷu`) nên hai cặp này không va chữ thật (NO-770). Bỏ có chủ ý `o` + `à á ã`
 (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i` (`giùm`, `già`, `giây`): VNI ghi `ồ ố ỗ` bằng đúng các cặp đó nên
-chữ VNI chỉ gồm chúng còn lọt khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741, NO-855)."""
+chữ VNI chỉ gồm chúng lọt luật này khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741) — bảng
+`LEGACY_PREFERRED` của `_legacy_word` bắt lại phần có tần suất (`Soá`), còn `Toái` giữ (NO-855)."""
 _WORD: Final = re.compile(rf"(?:[^\W\d_]|[{re.escape(''.join(TCVN3) + ''.join(TCVN3_UPPER_ONLY))}])+")
 """Một từ để xét âm tiết: chữ cái hay mã bảng TCVN3 liền nhau (`· ¼ ½ ¾ µ ®`, dấu nhân cũng là chữ TCVN3)."""
 _DIAMETER: Final = re.compile(r"[Øø](?=\d)")
@@ -182,8 +183,8 @@ def _bad_line(text: list[str]) -> bool:
 
     Ba luật, không ngưỡng số: cặp `_VNI_MARKS` (`Taàng`; NO-691), glyph không ánh xạ dính chữ cái (NO-641) và
     `_legacy_word` (`PHOØNG`, `nhµ`, `Ñaát`). Hai đầu dòng đệm khoảng trắng để ký tự đầu/cuối có láng giềng.
-    Dòng đã có chữ chỉ Unicode viết được (`ư`, `đ`, `ộ`…) thì là chữ Unicode thật: không tra bảng va chạm — trên
-    chữ CAD thật điều kiện này giảm báo nhầm 27 → 6 / 5493 chuỗi mà không bỏ sót chuỗi mã cũ nào (NO-855).
+    Dòng đã có chữ chỉ Unicode viết được (`ư`, `đ`, `ộ`…) thì là chữ Unicode thật: không tra bảng va chạm (NO-855;
+    số đo theo chuỗi ở `changes/FIX-NO855.md`, đo theo trang còn nợ NO-892).
     """
     padded = [" ", *text, " "]
     if any(

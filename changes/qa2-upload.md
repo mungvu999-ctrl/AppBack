@@ -32,7 +32,9 @@
 - NO-885: gỡ bản vẽ không đụng lớp không gian của tầng: `floor_documents` (tường/phòng pipeline dựng từ bản vẽ vừa gỡ) giữ
   nguyên, nên sau "Gán cho tầng khác" tầng cũ vẫn hiện hình học của bản vẽ đã chuyển đi trong màn Duyệt/3D. Nguyên nhân gốc:
   chưa quyết — **cần chủ dự án quyết** gỡ bản vẽ có xoá luôn tường/phòng (mục nguồn pipeline) của tầng không. Chủ:
-  `apps/api/drawings/remove.py` (+ `spatial_write` nếu xoá). Mức P2. Mở (review #184 finding 3).
+  `apps/api/drawings/remove.py` (+ `spatial_write` nếu xoá). Mức P2. Mở (review #184 finding 3). Cùng gốc: bộ bản vẽ
+  (`drawing_sets/assembly.py:221-235`, `stacking.py:147-155`) đi view → upload không xét `removed_at`, nên tầng vừa gỡ
+  bản vẽ vẫn nhận mái/xếp chồng từ bộ bản vẽ (review #184 vòng 2).
 - NO-886: `drawing_sets/confirm.py` `_view_rows` coi tầng "có bản vẽ" khi có bất kỳ lượt tải `complete` nào, không bỏ lượt tải
   đã gỡ (`removed_at`), nên xác nhận bộ hồ sơ vào tầng vừa gỡ bản vẽ vẫn 409 `FLOOR_HAS_DRAWING` (người dùng phải chọn "thay").
   Nguyên nhân gốc: điều kiện viết trước khi có `removed_at`. Chủ: `apps/api/drawing_sets`. Mức P3. Mở.

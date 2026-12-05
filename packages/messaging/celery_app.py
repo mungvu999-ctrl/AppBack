@@ -223,3 +223,15 @@ def send_task(name: str, payload: BaseModel, *, countdown: float | None = None) 
         producer_app().send_task(name, args=[body], queue=queue_for(name), retry=False, countdown=countdown)
     except BROKER_CONNECTION_ERRORS as exc:
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=DEPENDENCY_RETRY_AFTER) from exc
+
+
+def send_periodic_now(name: str) -> None:
+    """Chạy ngay một lượt của việc lịch `name` (khai bằng `@periodic`, không nhận đối số), ngoài nhịp beat.
+
+    Việc lịch nhận gọi này phải idempotent: beat vẫn chạy nó đúng nhịp, nên hai lượt có thể chồng nhau.
+    Broker không nối được → 503 `DEPENDENCY_UNAVAILABLE`, như `send_task`.
+    """
+    try:
+        producer_app().send_task(name, queue=queue_for(name), retry=False)
+    except BROKER_CONNECTION_ERRORS as exc:
+        raise DEPENDENCY_UNAVAILABLE.error(retry_after=DEPENDENCY_RETRY_AFTER) from exc

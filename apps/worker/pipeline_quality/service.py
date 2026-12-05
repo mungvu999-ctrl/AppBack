@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.design_director.state import enqueue_auto
+from apps.api.drawing_sets.assembly import ASSEMBLE_TASK
 from apps.api.drawings.progress import LAST_STEP
 from apps.api.drawings.runs import lock_run, publish_progress_after_commit, record_step
 from apps.api.project_settings.read import read_settings
@@ -42,6 +43,7 @@ from packages.core.clock import Clock
 from packages.db.engine import session_scope
 from packages.db.hooks import after_commit_idle
 from packages.db.models.drawings import PipelineRunRow
+from packages.messaging.celery_app import send_periodic_now
 from packages.messaging.payloads.pipeline import RunStepPayload
 from packages.messaging.redis import streams_redis
 from packages.messaging.streams import FIELD, upload_stream
@@ -217,6 +219,18 @@ async def _enqueue_design_concept(
         _log.exception("design_concept_enqueue_failed", extra={"project_id": project_id})
 
 
+def _kick_assembly(run_id: str) -> None:
+    """Lượt vừa `completed` → chạy ngay một lượt `drawing_set.assemble` thay vì đợi beat (tới 60 s).
+
+    Gọi cho mọi lượt, không lọc "tầng cuối của bộ": lượt quét idempotent (khoá từng tầng, bộ ba dấu vân ở `_due`),
+    nên lượt thừa hay hai tầng xong cùng lúc chỉ là quét rỗng (~0,03 s). Lỗi chỉ ghi log: beat vẫn là lưới an toàn.
+    """
+    try:
+        send_periodic_now(ASSEMBLE_TASK)
+    except Exception:  # noqa: BLE001 — cố ý nuốt: ráp nhà sớm là phần thêm, không được chạm lượt pipeline
+        _log.exception("assemble_kick_failed", extra={"run_id": run_id})
+
+
 async def run_quality(
     payload: RunStepPayload,
     *,
@@ -266,6 +280,7 @@ async def run_quality(
     if not completed:
         return "skipped"
     await _enqueue_design_concept(sessionmaker, ctx.project_id, clock)
+    _kick_assembly(payload.run_id)
     if report.has_critical:
         _log.info(
             "quality_critical_issues",

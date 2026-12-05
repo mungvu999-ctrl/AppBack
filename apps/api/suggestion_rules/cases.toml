@@ -1,0 +1,6 @@
+# Case thêm của bảng luật lớp đề xuất (M2-QL, N52, cổng case). Route chỉ đọc, không khoá quyền; `ETag` theo
+# `rulesetSha`, `If-None-Match` khớp → 304.
+
+[[endpoint]]
+op = "suggestion_rules_read"
+type = "Đ*"

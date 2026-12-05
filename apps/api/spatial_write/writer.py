@@ -19,6 +19,7 @@ Python** truyền sai đối số (không bao giờ do dây gửi lên).
 
 import json
 import logging
+import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,17 +34,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.api.drawings.drawings import current_drawing
 from apps.api.projects.summaries import set_layer_counts, touch_project
 from apps.api.spatial_read.assemble import scale_status
-from apps.api.spatial_read.codec import document_to_json, entity_ids
+from apps.api.spatial_read.codec import document_to_json, entity_ids, suggestion_keys
 from apps.api.spatial_read.counts import layer_counts
 from apps.api.spatial_read.documents import FloorDocument, ScaleSource, ensure_document, load_document
 from apps.api.spatial_read.entity_ids import claim_entity_ids
 from apps.api.spatial_read.readiness import latest_run_facts, scale_snapshot_of
 from apps.api.spatial_write.changes import remote_changes_since
-from apps.api.spatial_write.errors import LAYER_INTEGRITY_BROKEN, LAYER_LEVEL_MISMATCH, REVIEW_BY_AI_FORBIDDEN
+from apps.api.spatial_write.errors import (
+    LAYER_INTEGRITY_BROKEN,
+    LAYER_LEVEL_MISMATCH,
+    REVIEW_BY_AI_FORBIDDEN,
+    SUGGESTION_CAP,
+    SUGGESTION_OVERRIDE_INVALID,
+    SUGGESTION_UNKNOWN,
+)
 from apps.api.spatial_write.settings import get_spatial_write_settings
 from packages.core.clock import Clock
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE, FORBIDDEN, NOT_FOUND, VALIDATION
 from packages.core.errors import MISSING, SYSTEM_PIPELINE, VersionConflictError
+from packages.db.models.auth import User
 from packages.db.models.floors import FloorRow
 from packages.db.models.spatial import FloorChangeLogRow, FloorDocumentRow
 from packages.domain.rules_ai import merge_dimensions
@@ -72,6 +81,17 @@ from packages.domain.spatial import (
     mark_edited,
     mark_edited_dimensions,
     polygon_area_m2,
+)
+from packages.domain.suggestions import (
+    Ruleset,
+    Suggestion,
+    SuggestionCapError,
+    SuggestionsMeta,
+    apply_state,
+    check_override,
+    flag_collisions,
+    load_ruleset,
+    reconcile,
 )
 
 _log: Final = logging.getLogger(__name__)
@@ -139,6 +159,9 @@ class LayerWrite:
 
     `axes` và `origin` (gốc toạ độ mm) là dữ liệu màn Trục (G4b-17), chỉ người gửi qua #35.
     `scale_evidence` (K4): `None` = `measured` (thân cũ); `machineAccepted` chỉ có nghĩa khi người đặt tỉ lệ.
+
+    `suggestion_state`: trạng thái **thưa** của lớp đề xuất M2 (`[{id, state, override?}]`, cả tầng); `None` = giữ.
+    `suggestions_enabled`: bật/tắt lớp đề xuất của tầng (§8 quyết định 1); `None` = giữ.
     """
 
     layer: SpatialLayer | None
@@ -147,6 +170,8 @@ class LayerWrite:
     axes: tuple[Axis, ...] | None = None
     origin: Point | None = None
     scale_evidence: ScaleEvidence | None = None
+    suggestion_state: tuple[Mapping[str, object], ...] | None = None
+    suggestions_enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +181,18 @@ class WriteResult:
     revision: int
     layer: SpatialLayer
     applied: bool
+    suggestions: tuple[Suggestion, ...] = ()
+    suggestions_meta: SuggestionsMeta | None = None
+    suggestions_enabled: bool = False
+
+
+@dataclass(frozen=True)
+class _Suggestions:
+    """Lớp đề xuất sắp ghi (M2): danh sách sắp theo id, meta của lượt `reconcile` gần nhất, cờ bật."""
+
+    items: tuple[Suggestion, ...]
+    meta: SuggestionsMeta | None
+    enabled: bool
 
 
 @dataclass(frozen=True)
@@ -172,6 +209,7 @@ class _Request:
     scale_source: ScaleWriter
     page_key: str | None
     may_approve: bool
+    check_spans: bool
     project_id: str
     level_id: str
 
@@ -219,7 +257,7 @@ def body_sha256(body: LayerWrite) -> str:
     quantize nếu muốn C09b khớp, không thì lượt gửi lại chỉ **trượt** C09b rồi rơi vào phép
     kiểm xung đột — hướng an toàn.
     """
-    payload = {
+    payload: dict[str, object] = {
         "layer": None if body.layer is None else _wire(body.layer),
         "dimensions": None if body.dimensions is None else [_wire(item) for item in body.dimensions],
         "scaleMillimetresPerPixel": None if body.scale_mm_per_px is None else str(body.scale_mm_per_px),
@@ -231,8 +269,22 @@ def body_sha256(body: LayerWrite) -> str:
         payload["origin"] = _wire(body.origin)
     if body.scale_evidence is not None:
         payload["scaleEvidence"] = body.scale_evidence
+    # Hai khoá M2 cũng chỉ vào vân tay khi có mặt; dòng gửi lại khác thứ tự khoá vẫn cùng vân tay (`sort_keys`).
+    if body.suggestion_state is not None:
+        payload["suggestionState"] = [dict(row) for row in body.suggestion_state]
+    if body.suggestions_enabled is not None:
+        payload["suggestionsEnabled"] = body.suggestions_enabled
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return sha256(canonical.encode()).hexdigest()
+
+
+async def actor_name(db: AsyncSession, user_id: str) -> str:
+    """Tên người ghi đọc **trong cùng giao dịch** với lượt ghi (`actor_name` của `write_layer`).
+
+    Nhật ký lưu tên **lúc ghi** (`changed_by_name`), nên đọc nó ở đây chứ không lấy từ token:
+    token chỉ mang `sub` (K05, W18), và một lần đổi tên sau đó không được sửa dòng cũ.
+    """
+    return (await db.execute(select(User.name).where(User.id == user_id))).scalar_one()
 
 
 async def write_layer(
@@ -248,12 +300,16 @@ async def write_layer(
     scale_source: ScaleWriter = "human",
     page_key: str | None = None,
     may_approve: bool = False,
+    check_spans: bool = False,
 ) -> WriteResult:
     """Ghi lớp (và/hoặc tỉ lệ) của một tầng trong giao dịch của người gọi; **không** `commit`.
 
     `may_approve`: người ghi có `qc.approve` (NFR-02). Thiếu mà lượt ghi làm một thực thể hay
     kích thước **mới** mang `reviewed=True` (tức là duyệt) → `FORBIDDEN`. Mặc định `False` (đóng):
     pipeline không bao giờ duyệt, route của người truyền `can(role, "qc.approve")`.
+
+    `check_spans`: kiểm H4 ô mở trong tường chủ (`_check_opening_spans`) — chỉ lượt sửa của người (route N16).
+    Khôi phục phiên bản ghi lại đúng tài liệu đã lưu, kể cả ô mở cũ đã vượt; pipeline đi `merge`, không qua đây.
 
     Ném `NOT_FOUND` (`resource="floor"`), `FORBIDDEN`, `VALIDATION`, `REVIEW_BY_AI_FORBIDDEN`,
     `LAYER_LEVEL_MISMATCH`, `LAYER_INTEGRITY_BROKEN`, `VersionConflictError` (W20), hay
@@ -279,6 +335,7 @@ async def write_layer(
         scale_source=scale_source,
         page_key=page_key,
         may_approve=may_approve,
+        check_spans=check_spans,
         project_id=floor.project_id,
         level_id=floor.level_id,
     )
@@ -402,6 +459,8 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
     settled = await _settle_base(db, request, current)
     if isinstance(settled, WriteResult):
         return settled
+    if request.check_spans and request.body.layer is not None:
+        _check_opening_spans(request.body.layer, current.layer)
     scale = await _target_scale(db, request, current)
     nxt = _next_layer(request, current, scale)
     dimensions = _next_dimensions(request, current, scale, nxt)
@@ -412,12 +471,158 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
         (*current.layer.entities(), *current.dimensions, *current.axes), (*nxt.layer.entities(), *dimensions, *axes)
     ):
         raise FORBIDDEN.error()
-    document = document_to_json(nxt.layer, axes, dimensions, origin, scale.accepted)
+    suggestions = _next_suggestions(request, current, nxt.layer)
+    keys = suggestion_keys(suggestions.items, suggestions.meta, enabled=suggestions.enabled)
+    document = document_to_json(nxt.layer, axes, dimensions, origin, scale.accepted, keys)
     if _unchanged(current, document, scale):
-        return WriteResult(current.revision, current.layer, applied=False)
+        return _unapplied(current)
     return await _commit(
-        db, request, current, expected=settled, nxt=nxt, document=document, scale=scale, dimensions=dimensions
+        db,
+        request,
+        current,
+        expected=settled,
+        nxt=nxt,
+        document=document,
+        scale=scale,
+        dimensions=dimensions,
+        suggestions=suggestions,
     )
+
+
+def _unapplied(current: FloorDocument) -> WriteResult:
+    """Kết quả của lượt không ghi gì (C09b, bước 10): đúng tài liệu đang lưu, kể cả lớp đề xuất."""
+    return WriteResult(
+        current.revision,
+        current.layer,
+        applied=False,
+        suggestions=current.suggestions,
+        suggestions_meta=current.suggestions_meta,
+        suggestions_enabled=current.suggestions_enabled,
+    )
+
+
+def _next_suggestions(request: _Request, current: FloorDocument, layer: SpatialLayer) -> _Suggestions:
+    """Bước 9b (M2, HOP-DONG-DU-LIEU-LOP-DE-XUAT §4): lớp đề xuất đi cùng revision của lượt ghi này.
+
+    `suggestionState` (nếu gửi) áp **trước** `reconcile`, để trạng thái người dùng vừa đặt sống qua lượt sinh lại.
+    `reconcile` chỉ chạy khi lớp bật **và** `layer` đổi (người sửa, `merge` của pipeline, đổi tỉ lệ) hoặc lớp vừa
+    được bật; còn lại giữ nguyên danh sách, nên gửi lại cùng thân hay chỉ đổi trạng thái không sinh lại gì, và bộ
+    luật mới chỉ áp ở lượt đổi `layer` đầu tiên sau deploy (§8 quyết định 4). Tắt lớp giữ nguyên các bản đã lưu.
+    Lượt chỉ bật lại bản ghi thì không sinh lại, nên bản vừa bật mà va món luật đặt lúc nó tắt bị `flag_collisions`
+    đánh `stale` có lý do (review F6), không dựng chồng.
+    """
+    body = request.body
+    ruleset = load_ruleset()
+    items = current.suggestions
+    if body.suggestion_state is not None:
+        items = _applied_state(items, body.suggestion_state, ruleset)
+    enabled = current.suggestions_enabled if body.suggestions_enabled is None else body.suggestions_enabled
+    switched_on = enabled and not current.suggestions_enabled
+    if not enabled or (layer == current.layer and not switched_on):
+        was_on = {item.id for item in current.suggestions if item.is_effective()}
+        first = frozenset(item.id for item in items if item.is_effective() and item.id not in was_on)
+        if enabled and first:
+            flagged, notes = flag_collisions(items, layer, current.revision + 1, first)
+            items = tuple(flagged)
+            if notes:
+                hosts = {note.host: note.reason_vi for note in notes}
+                _log.warning("suggestions_switched_on_collide", extra={"floor_pk": request.floor_pk, "notes": hosts})
+        return _Suggestions(items, current.suggestions_meta, enabled)
+    # Món mang `origin.suggestionId` → đề xuất ấy `adopted`, `adoptedAs` = id món (§3 bước 6).
+    adopted = {item.origin.suggestion_id: item.id for item in layer.furniture if item.origin is not None}
+    try:
+        result = reconcile(
+            items,
+            layer,
+            ruleset,
+            None,
+            revision=current.revision + 1,
+            adopted=adopted,
+            prev_meta=current.suggestions_meta,
+        )
+    except SuggestionCapError as error:
+        raise SUGGESTION_CAP.error(count=error.count) from error
+    previous = current.suggestions_meta
+    if previous is not None and previous.ruleset_sha != result.meta.ruleset_sha:
+        # §8 quyết định 4: bộ luật mới áp ở lượt đổi `layer` này; một dòng đủ để tra tầng nào đổi bộ luật lúc nào.
+        _log.info(
+            "suggestions_ruleset_changed",
+            extra={
+                "floor_pk": request.floor_pk,
+                "ruleset_from": previous.ruleset_sha,
+                "ruleset_to": result.meta.ruleset_sha,
+                "notes": [note.reason_vi for note in result.notes if note.status == "log"],
+            },
+        )
+    return _Suggestions(tuple(result.suggestions), result.meta, enabled)
+
+
+def _applied_state(
+    items: Sequence[Suggestion], rows: Sequence[Mapping[str, object]], ruleset: Ruleset
+) -> tuple[Suggestion, ...]:
+    """`suggestionState` đã kiểm rồi áp bằng `apply_state`; `field` của lỗi trỏ dòng lỗi đầu tiên.
+
+    Id trùng → `VALIDATION`, id lạ → `SUGGESTION_UNKNOWN`, khoá `override` ngoài `overridable` của luật →
+    `SUGGESTION_OVERRIDE_INVALID`, giá trị sai lược đồ `kind` (âm, sai kiểu, quá trần — `check_override`) cũng vậy.
+    Kiểm ở đây chứ không bắt `UnknownSuggestionError` của `apply_state`: lỗi ấy gộp hai trường hợp FE xử lý khác nhau
+    (id lạ là danh sách cũ, phải tải lại; khoá sai là lỗi của form "Điều chỉnh").
+    """
+    by_id = {item.id: item for item in items}
+    seen: set[object] = set()
+    for index, row in enumerate(rows):
+        sid = row["id"]
+        if sid in seen:
+            raise VALIDATION.error(field=f"body.suggestionState.{index}.id")
+        seen.add(sid)
+        item = by_id.get(str(sid))
+        if item is None:
+            raise SUGGESTION_UNKNOWN.error(field=f"body.suggestionState.{index}.id")
+        spec = ruleset.rules.get(item.rule)
+        allowed = () if spec is None else spec.overridable
+        override = row.get("override")
+        if isinstance(override, Mapping) and not _override_ok(item, override, allowed):
+            raise SUGGESTION_OVERRIDE_INVALID.error(field=f"body.suggestionState.{index}.override")
+    return tuple(apply_state(items, rows, ruleset))
+
+
+def _override_ok(item: Suggestion, override: Mapping[str, object], allowed: Sequence[str]) -> bool:
+    """Khoá trong `overridable` của luật và giá trị hợp lược đồ `kind` của bản ghi (`check_override`)."""
+    if any(key not in allowed for key in override):
+        return False
+    try:
+        check_override(item.kind, item.params, override)
+    except ValueError:
+        return False
+    return True
+
+
+def _check_opening_spans(sent: SpatialLayer, stored: SpatialLayer) -> None:
+    """H4 (HOP-DONG-M1 §7): ô mở phải nằm trong tường chủ — `0 ≤ offsetMm` và `offsetMm + widthMm ≤ dài + 1 mm`.
+
+    Chỉ kiểm ô mở **bị chạm** trong lượt ghi: mới, đổi `wallId`/`offsetMm`/`widthMm` so với bản đã lưu, hoặc
+    tường chủ đổi `centreline`. Ô mở cũ đã vượt mà không ai chạm vẫn ghi được — dữ liệu cũ không làm kẹt autosave
+    (bộ biên dịch xuất xử lý nó theo §1, không kẹp). Đổi trường khác (`swing`, …) không tính là chạm vì không đổi
+    phép đo này. So ở tỉ lệ của thân (trước co giãn), cùng hệ với `stored`.
+
+    Tường cong (`curveOffsetMm ≠ 0`) bỏ qua phép kiểm: chưa rõ Pascal đo `offsetMm` theo cung hay theo dây, dùng dây
+    cung sẽ chặn nhầm ô mở hợp lệ gần đầu tường; bộ biên dịch cũng bỏ qua ô mở trên tường cong (§1). Tường chủ luôn
+    có trong `sent`: `_check_candidate` đã chặn ô mở mất tường (toàn vẹn `critical`).
+    """
+    walls = {wall.id: wall for wall in sent.walls}
+    stored_lines = {wall.id: wall.centreline for wall in stored.walls}
+    stored_spans = {item.id: (item.wall_id, item.offset_mm, item.width_mm) for item in stored.openings}
+    for index, opening in enumerate(sent.openings):
+        host = walls[opening.wall_id]
+        touched = (
+            stored_spans.get(opening.id) != (opening.wall_id, opening.offset_mm, opening.width_mm)
+            or stored_lines.get(host.id) != host.centreline
+        )
+        if host.curve_offset_mm != 0 or not touched:
+            continue
+        start, end = host.centreline.start, host.centreline.end
+        length = math.hypot(end.x - start.x, end.y - start.y)
+        if opening.offset_mm < 0 or opening.offset_mm + opening.width_mm > length + 1:
+            raise VALIDATION.error(field=f"body.layer.openings.{index}.offsetMm")
 
 
 type _Reviewable = Wall | Opening | Room | Furniture | Roof | Dimension | Axis
@@ -452,7 +657,7 @@ async def _settle_base(db: AsyncSession, request: _Request, current: FloorDocume
         and current.last_body_sha256 == body_sha256(request.body)
         and current.last_base_revision == request.base_revision
     ):
-        return WriteResult(current.revision, current.layer, applied=False)
+        return _unapplied(current)
     remote = await remote_changes_since(
         db,
         floor_pk=request.floor_pk,
@@ -654,10 +859,17 @@ def _drop_missing_refs(dimensions: tuple[Dimension, ...], live: frozenset[str]) 
 
 
 def _unchanged(current: FloorDocument, document: Mapping[str, object], scale: _Scale) -> bool:
-    """Bước 10: jsonb (kể cả cờ chấp nhận K4), tỉ lệ, nguồn và trang đều như cũ → không `UPDATE`, nhật ký, đếm."""
+    """Bước 10: jsonb (kể cả cờ chấp nhận K4), tỉ lệ, nguồn và trang đều như cũ → không `UPDATE`, nhật ký, đếm.
+
+    Tài liệu hiện tại dựng lại với cờ lớp đề xuất **đã suy** (`suggestions_enabled`): tầng mới (revision 0) chưa
+    lưu khoá `suggestionsEnabled`, và lượt ghi không đổi gì không được tăng revision chỉ để ghi khoá ấy.
+    """
+    stored = suggestion_keys(current.suggestions, current.suggestions_meta, enabled=current.suggestions_enabled)
     return (
         document
-        == document_to_json(current.layer, current.axes, current.dimensions, current.origin, current.scale_accepted)
+        == document_to_json(
+            current.layer, current.axes, current.dimensions, current.origin, current.scale_accepted, stored
+        )
         and scale.value == current.scale_mm_per_px
         and scale.source == current.scale_source
         and scale.page_key == current.scale_page_key
@@ -674,6 +886,7 @@ async def _commit(
     document: Mapping[str, object],
     scale: _Scale,
     dimensions: tuple[Dimension, ...],
+    suggestions: _Suggestions,
 ) -> WriteResult | None:
     """Bước 11-15 trong một SAVEPOINT; `None` = `UPDATE` ăn 0 dòng, lượt này thua đua."""
     async with db.begin_nested() as savepoint:
@@ -681,7 +894,9 @@ async def _commit(
             await savepoint.rollback()
             return None
         await _claim(db, request, current=current, layer=nxt.layer)
-        await _write_log(db, request, revision=expected + 1, current=current, after=(nxt.layer, dimensions))
+        await _write_log(
+            db, request, revision=expected + 1, current=current, after=(nxt.layer, dimensions, suggestions.items)
+        )
         counts = layer_counts(nxt.layer, dimensions)
         await set_layer_counts(
             db,
@@ -693,7 +908,14 @@ async def _commit(
             unreviewed=counts.unreviewed,
         )
         await touch_project(db, project_id=request.project_id, clock=request.clock)
-    return WriteResult(expected + 1, nxt.layer, applied=True)
+    return WriteResult(
+        expected + 1,
+        nxt.layer,
+        applied=True,
+        suggestions=suggestions.items,
+        suggestions_meta=suggestions.meta,
+        suggestions_enabled=suggestions.enabled,
+    )
 
 
 async def _bump(
@@ -791,26 +1013,47 @@ def _dimension_marks(old: Sequence[Dimension], new: Sequence[Dimension]) -> list
     ]
 
 
+def _diff_suggestion_state(old: Sequence[Suggestion], new: Sequence[Suggestion]) -> list[FieldChange]:
+    """Trường người dùng sở hữu của đề xuất đã đổi: `state` (giá trị mới), `override` (mới, hay `MISSING` khi gỡ).
+
+    So với mặc định `active` không điều chỉnh, nên sinh mới hay dọn bản không dữ liệu người dùng không ra dòng nào;
+    `reconcile` ép `adopted` → `disabled` thì có (người kia cần thấy). `params` sinh lại không ghi.
+    """
+    before = {item.id: (item.state, item.override) for item in old}
+    changes: list[FieldChange] = []
+    for item in new:
+        state, override = before.get(item.id, ("active", None))
+        if item.state != state:
+            changes.append(FieldChange(item.id, "suggestion", "state", item.state))
+        if item.override != override:
+            changes.append(FieldChange(item.id, "suggestion", "override", item.override or MISSING))
+    return changes
+
+
 async def _write_log(
     db: AsyncSession,
     request: _Request,
     *,
     revision: int,
     current: FloorDocument,
-    after: tuple[SpatialLayer, tuple[Dimension, ...]],
+    after: tuple[SpatialLayer, tuple[Dimension, ...], tuple[Suggestion, ...]],
 ) -> None:
     """Bước 13: nhật ký theo trường vào `floor_change_log`; không có gì đổi thì không câu nào.
+
+    Đổi `state`/`override` của đề xuất M2 cũng vào nhật ký (loại `suggestion`): lượt ghi cầm bản cũ nhận 409 thay vì
+    lặng lẽ đè lựa chọn của người kia (HOP-DONG-DU-LIEU-LOP-DE-XUAT §4).
 
     Mỗi khúc `_LOG_CHUNK_ROWS` dòng là **một** câu `INSERT … SELECT FROM unnest(…)`: lô
     `executemany` cũ tốn ~80 µs/dòng, 12 s cho 140.000 dòng của lớp 20.000 tường dưới khoá tầng
     (NO-296). Chia khúc để mỗi câu xa `statement_timeout`; `id` vẫn tăng theo thứ tự `changes`.
     """
-    old, (new, dimensions) = current.layer, after
+    old, (new, dimensions, suggestions) = current.layer, after
     changes = diff_layers(old, new)
     if not changes and has_untracked_changes(old, new):
         changes = _touch_marks(old, new)
     dimension_changes = _diff_dimensions(current.dimensions, dimensions)
     changes += dimension_changes or _dimension_marks(current.dimensions, dimensions)
+    changes += _diff_suggestion_state(current.suggestions, suggestions)
     now = request.clock.now()
     for start in range(0, len(changes), _LOG_CHUNK_ROWS):
         await db.execute(_log_insert(request, revision, now, changes[start : start + _LOG_CHUNK_ROWS]))

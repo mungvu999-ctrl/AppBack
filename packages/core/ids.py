@@ -37,6 +37,7 @@ IdPrefix = Literal[
     "dws",
     "dwf",
     "dwv",
+    "mex",
 ]
 """`dws_ dwf_ dwv_`: bộ hồ sơ, tệp của bộ, hình của bộ (K-32a) — `dst_`/`dsv_` đã thuộc quản trị ML."""
 SpatialKind = Literal["level", "wall", "opening", "furniture", "room", "axis", "dimension", "roof"]

@@ -6,7 +6,7 @@ Chúng nằm ở miền thuần vì `packages.db` (seed) không được nhập 
 `db-isolated`); `apps.api.spatial_read.codec`/`counts` chỉ chuyển tiếp lại.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -46,11 +46,16 @@ def document_to_json(
     dimensions: Sequence[Dimension],
     origin: Point | None = None,
     scale_accepted: ScaleAcceptance | None = None,
+    suggestions: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Dạng dây của một tài liệu (G4b-17): trục và gốc toạ độ (mm) của màn Trục được lưu thật.
 
     `origin=None` / `scale_accepted=None` → **vắng khoá** (không `null`), nên tài liệu cũ vẫn ra
     đúng jsonb như trước và phép so "không đổi" (C09b bước 10) không lệch.
+
+    `suggestions`: các khoá lớp đề xuất M2 (`suggestions`, `suggestionsMeta`, `suggestionsEnabled`) đã ở dạng dây,
+    ghép nguyên vào tài liệu. Miền không gian không nhập gói `suggestions` (gói ấy nhập miền này), nên người gọi
+    dựng sẵn; rỗng hay `None` → vắng cả ba khoá, tài liệu cũ giữ đúng jsonb.
     """
     document: dict[str, object] = {
         "layer": layer.model_dump(mode="json", by_alias=True, exclude_none=True),
@@ -61,6 +66,8 @@ def document_to_json(
         document["origin"] = origin.model_dump(mode="json", by_alias=True)
     if scale_accepted is not None:
         document["scaleAccepted"] = scale_accepted.model_dump(mode="json")
+    if suggestions:
+        document.update(suggestions)
     return document
 
 

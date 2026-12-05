@@ -42,8 +42,13 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 SHA_FILE: Final = Path(__file__).resolve().parent / "APPFRONT_SHA"
 SAMPLES_ENV: Final = "CONTRACT_SAMPLES_DIR"
 
-H1_EXEMPT: Final = frozenset({"health_live", "health_ready", "files_read_object", "lighting_bake_download_file"})
-"""Miễn H1 **đóng** (B0-07 [2], K06): thêm tên vào đây là trái hiến chương."""
+H1_EXEMPT: Final = frozenset(
+    {"health_live", "health_ready", "files_read_object", "lighting_bake_download_file", "model_export_download_file"}
+)
+"""Miễn H1 **đóng** (B0-07 [2], K06): thêm tên vào đây là trái hiến chương.
+
+`model_export_download_file` (N51, M1-01) là thân nhị phân như `lighting_bake_download_file` (N44).
+"""
 PROGRESS_OP: Final = "drawings_read_progress"
 PROGRESS_BRANCHES: Final = ("pending", "running", "completed", "failed")
 STREAM_TYPE: Final = "S"

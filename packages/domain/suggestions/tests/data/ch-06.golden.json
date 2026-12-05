@@ -1,0 +1,964 @@
+{
+ "case": "ch-06",
+ "layer": "ch-06.layer.json",
+ "rulesetSha": "8d81d381b90256a6c9f477243fc76cc2da4b2b523908d2a3018d2a1ec8932f60",
+ "rules": [
+  "R1",
+  "R4",
+  "C2",
+  "F1",
+  "L1"
+ ],
+ "suggestions": [
+  {
+   "id": "DRESS-C2-D-03H62ABAAAV96H2JA1HO5AM0H",
+   "rule": "C2",
+   "ruleVersion": 1,
+   "kind": "sash",
+   "hostRef": {
+    "opening": "D-03H62ABAAAV96H2JA1HO5AM0H"
+   },
+   "params": {
+    "frameWidthMm": 40,
+    "frameDepthMm": 45
+   }
+  },
+  {
+   "id": "DRESS-C2-D-03H62ABAABH6CD2M089AJILO0",
+   "rule": "C2",
+   "ruleVersion": 1,
+   "kind": "sash",
+   "hostRef": {
+    "opening": "D-03H62ABAABH6CD2M089AJILO0"
+   },
+   "params": {
+    "frameWidthMm": 40,
+    "frameDepthMm": 45
+   }
+  },
+  {
+   "id": "DRESS-C2-D-03H62ABAADHYFHK0F3OWUAL9Z",
+   "rule": "C2",
+   "ruleVersion": 1,
+   "kind": "sash",
+   "hostRef": {
+    "opening": "D-03H62ABAADHYFHK0F3OWUAL9Z"
+   },
+   "params": {
+    "frameWidthMm": 40,
+    "frameDepthMm": 45
+   }
+  },
+  {
+   "id": "DRESS-F1-F-03H62ABADIB3OCU4ONYH0LE9H",
+   "rule": "F1",
+   "ruleVersion": 1,
+   "kind": "modelPick",
+   "hostRef": {
+    "furniture": "F-03H62ABADIB3OCU4ONYH0LE9H"
+   },
+   "params": {
+    "modelId": "toilet-sf",
+    "scale": 0.95,
+    "reasonVi": "hộp 0,74 × 0,45 m → bồn cầu"
+   }
+  },
+  {
+   "id": "DRESS-F1-F-03H62ABADS1NPHSVXBGZ1ML4M",
+   "rule": "F1",
+   "ruleVersion": 1,
+   "kind": "modelPick",
+   "hostRef": {
+    "furniture": "F-03H62ABADS1NPHSVXBGZ1ML4M"
+   },
+   "params": {
+    "modelId": "sofa-ph",
+    "scale": 1.0,
+    "reasonVi": "hộp 2,24 × 0,82 m → sofa"
+   }
+  },
+  {
+   "id": "DRESS-F1-F-03H62ABADUDPVOUZKGJ69QCNO",
+   "rule": "F1",
+   "ruleVersion": 1,
+   "kind": "modelPick",
+   "hostRef": {
+    "furniture": "F-03H62ABADUDPVOUZKGJ69QCNO"
+   },
+   "params": {
+    "modelId": "toilet-sf",
+    "scale": 0.967,
+    "reasonVi": "hộp 0,58 × 0,54 m → bồn cầu"
+   }
+  },
+  {
+   "id": "DRESS-L1-R-03H62ABADA4BQC2IODO0AOMNQ",
+   "rule": "L1",
+   "ruleVersion": 1,
+   "kind": "ceilingLight",
+   "hostRef": {
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "centre": {
+     "x": 5017,
+     "y": 5685
+    },
+    "fixture": "pendant",
+    "modelId": "ceiling-lamp-ph"
+   }
+  },
+  {
+   "id": "DRESS-L1-R-03H62ABADA93UG3PHWW9OME1S",
+   "rule": "L1",
+   "ruleVersion": 1,
+   "kind": "ceilingLight",
+   "hostRef": {
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "centre": {
+     "x": 7423,
+     "y": 2570
+    },
+    "fixture": "pendant",
+    "modelId": "ceiling-lamp-ph"
+   }
+  },
+  {
+   "id": "DRESS-L1-R-03H62ABADBAURQNVCIGHU5S6M",
+   "rule": "L1",
+   "ruleVersion": 1,
+   "kind": "ceilingLight",
+   "hostRef": {
+    "room": "R-03H62ABADBAURQNVCIGHU5S6M"
+   },
+   "params": {
+    "centre": {
+     "x": 4524,
+     "y": 2570
+    },
+    "fixture": "pendant",
+    "modelId": "ceiling-lamp-ph"
+   }
+  },
+  {
+   "id": "DRESS-L1-R-03H62ABADBWQJTN32GNR7RBYZ",
+   "rule": "L1",
+   "ruleVersion": 1,
+   "kind": "ceilingLight",
+   "hostRef": {
+    "room": "R-03H62ABADBWQJTN32GNR7RBYZ"
+   },
+   "params": {
+    "centre": {
+     "x": 2642,
+     "y": 2570
+    },
+    "fixture": "panel",
+    "sizeMm": [
+     300,
+     300,
+     40
+    ]
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABAD871QFPIMJZJP446Q-W-03H62ABAAC368B0AALKRQ9VET",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAC368B0AALKRQ9VET",
+    "room": "R-03H62ABAD871QFPIMJZJP446Q"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      6335,
+      7384
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABAD871QFPIMJZJP446Q-W-03H62ABAACYMF0LV7MX6H4TH1",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAACYMF0LV7MX6H4TH1",
+    "room": "R-03H62ABAD871QFPIMJZJP446Q"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      3039,
+      6231
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABAD871QFPIMJZJP446Q-W-03H62ABAAE5AGQBEYM9MEXYGJ",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAE5AGQBEYM9MEXYGJ",
+    "room": "R-03H62ABAD871QFPIMJZJP446Q"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      1704,
+      2753
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABAD871QFPIMJZJP446Q-W-03H62ABAAEKNISVWA0OMC5VGU",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAEKNISVWA0OMC5VGU",
+    "room": "R-03H62ABAD871QFPIMJZJP446Q"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      468
+     ],
+     [
+      2760,
+      3192
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA4BQC2IODO0AOMNQ-W-03H62ABAABVYBXQPKKC8XGIEG",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAABVYBXQPKKC8XGIEG",
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      113
+     ],
+     [
+      1289,
+      3192
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA4BQC2IODO0AOMNQ-W-03H62ABAAC368B0AALKRQ9VET",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAC368B0AALKRQ9VET",
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      6335
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA4BQC2IODO0AOMNQ-W-03H62ABAACJEM62YI1ZO3W8R2",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAACJEM62YI1ZO3W8R2",
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      868
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA4BQC2IODO0AOMNQ-W-03H62ABAAE5AGQBEYM9MEXYGJ",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAE5AGQBEYM9MEXYGJ",
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      1704
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA4BQC2IODO0AOMNQ-W-03H62ABAAEFYIOGNM70XNES6T",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAEFYIOGNM70XNES6T",
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      601
+     ],
+     [
+      1475,
+      1586
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA4BQC2IODO0AOMNQ-W-03H62ABAAEKNISVWA0OMC5VGU",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAEKNISVWA0OMC5VGU",
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      468
+     ],
+     [
+      2760,
+      3192
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA93UG3PHWW9OME1S-W-03H62ABAACJEM62YI1ZO3W8R2",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAACJEM62YI1ZO3W8R2",
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      868
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA93UG3PHWW9OME1S-W-03H62ABAACYMF0LV7MX6H4TH1",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAACYMF0LV7MX6H4TH1",
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      3039
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA93UG3PHWW9OME1S-W-03H62ABAAE51B3EXFG5DJISML",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAE51B3EXFG5DJISML",
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      1958
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA93UG3PHWW9OME1S-W-03H62ABAAE5AGQBEYM9MEXYGJ",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAE5AGQBEYM9MEXYGJ",
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      2753
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADA93UG3PHWW9OME1S-W-03H62ABAAEN9LDARXQS1TUCSV",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAEN9LDARXQS1TUCSV",
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      3763,
+      7384
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADBAURQNVCIGHU5S6M-W-03H62ABAABD5QI7J3TYBN6KBK",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAABD5QI7J3TYBN6KBK",
+    "room": "R-03H62ABADBAURQNVCIGHU5S6M"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      3039
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADBAURQNVCIGHU5S6M-W-03H62ABAAE51B3EXFG5DJISML",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAE51B3EXFG5DJISML",
+    "room": "R-03H62ABADBAURQNVCIGHU5S6M"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      1958
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  },
+  {
+   "id": "DRESS-R1-R-03H62ABADBAURQNVCIGHU5S6M-W-03H62ABAAEN9LDARXQS1TUCSV",
+   "rule": "R1",
+   "ruleVersion": 1,
+   "kind": "skirting",
+   "hostRef": {
+    "wall": "W-03H62ABAAEN9LDARXQS1TUCSV",
+    "room": "R-03H62ABADBAURQNVCIGHU5S6M"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      1586,
+      3763
+     ]
+    ],
+    "heightMm": 90,
+    "thicknessMm": 12,
+    "material": "library:preset-white"
+   }
+  }
+ ],
+ "serverRules": [
+  "R2",
+  "R3",
+  "F2",
+  "F3",
+  "P1",
+  "P2",
+  "D1",
+  "P3",
+  "D3",
+  "D4",
+  "D5"
+ ],
+ "serverSuggestions": [
+  {
+   "id": "DRESS-D1-F-03H62ABADS1NPHSVXBGZ1ML4M",
+   "rule": "D1",
+   "ruleVersion": 1,
+   "kind": "rug",
+   "hostRef": {
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ",
+    "furniture": "F-03H62ABADS1NPHSVXBGZ1ML4M"
+   },
+   "params": {
+    "centre": {
+     "x": 6827,
+     "y": 5286
+    },
+    "sizeMm": [
+     2300,
+     1600
+    ],
+    "rotationDeg": 0.0,
+    "thicknessMm": 12
+   }
+  },
+  {
+   "id": "DRESS-D4-R-03H62ABADA4BQC2IODO0AOMNQ",
+   "rule": "D4",
+   "ruleVersion": 1,
+   "kind": "item",
+   "hostRef": {
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "furnitureKind": "other",
+    "variant": "artwork",
+    "modelId": "picture-ph",
+    "centre": {
+     "x": 7307,
+     "y": 4216
+    },
+    "sizeMm": [
+     752,
+     33,
+     500
+    ],
+    "rotationDeg": 0.0,
+    "liftMm": 1300
+   }
+  },
+  {
+   "id": "DRESS-D4-R-03H62ABADA93UG3PHWW9OME1S",
+   "rule": "D4",
+   "ruleVersion": 1,
+   "kind": "item",
+   "hostRef": {
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "furnitureKind": "other",
+    "variant": "artwork",
+    "modelId": "picture-ph",
+    "centre": {
+     "x": 7398,
+     "y": 1167
+    },
+    "sizeMm": [
+     752,
+     33,
+     500
+    ],
+    "rotationDeg": 0.0,
+    "liftMm": 1300
+   }
+  },
+  {
+   "id": "DRESS-D5-R-03H62ABADA4BQC2IODO0AOMNQ",
+   "rule": "D5",
+   "ruleVersion": 1,
+   "kind": "item",
+   "hostRef": {
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "furnitureKind": "other",
+    "variant": "plant",
+    "modelId": "plant-ph",
+    "centre": {
+     "x": 6862,
+     "y": 6772
+    },
+    "sizeMm": [
+     844,
+     798,
+     1809
+    ],
+    "rotationDeg": 180.0,
+    "liftMm": 0
+   }
+  },
+  {
+   "id": "DRESS-P1-R-03H62ABADA93UG3PHWW9OME1S-wardrobe",
+   "rule": "P1",
+   "ruleVersion": 1,
+   "kind": "item",
+   "hostRef": {
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "furnitureKind": "wardrobe",
+    "variant": "wardrobe",
+    "modelId": "wardrobe-sf",
+    "centre": {
+     "x": 7131,
+     "y": 3651
+    },
+    "sizeMm": [
+     1204,
+     637,
+     2200
+    ],
+    "rotationDeg": 180.0,
+    "liftMm": 0
+   }
+  },
+  {
+   "id": "DRESS-P1-R-03H62ABADBWQJTN32GNR7RBYZ-basin",
+   "rule": "P1",
+   "ruleVersion": 1,
+   "kind": "item",
+   "hostRef": {
+    "room": "R-03H62ABADBWQJTN32GNR7RBYZ"
+   },
+   "params": {
+    "furnitureKind": "sanitaryFixture",
+    "variant": "basin",
+    "modelId": "vanity-sf",
+    "centre": {
+     "x": 3057,
+     "y": 1609
+    },
+    "sizeMm": [
+     917,
+     636,
+     1130
+    ],
+    "rotationDeg": 90.0,
+    "liftMm": 0
+   }
+  },
+  {
+   "id": "DRESS-R2-R-03H62ABADBWQJTN32GNR7RBYZ-W-03H62ABAAAN00PEMD4H9VMHFJ",
+   "rule": "R2",
+   "ruleVersion": 1,
+   "kind": "wallTile",
+   "hostRef": {
+    "wall": "W-03H62ABAAAN00PEMD4H9VMHFJ",
+    "room": "R-03H62ABADBWQJTN32GNR7RBYZ"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      3039
+     ]
+    ],
+    "heightMm": 2400,
+    "thicknessMm": 8,
+    "tileMm": 300,
+    "material": "library:flooring-tile20"
+   }
+  },
+  {
+   "id": "DRESS-R2-R-03H62ABADBWQJTN32GNR7RBYZ-W-03H62ABAABD5QI7J3TYBN6KBK",
+   "rule": "R2",
+   "ruleVersion": 1,
+   "kind": "wallTile",
+   "hostRef": {
+    "wall": "W-03H62ABAABD5QI7J3TYBN6KBK",
+    "room": "R-03H62ABADBWQJTN32GNR7RBYZ"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      3039
+     ]
+    ],
+    "heightMm": 2400,
+    "thicknessMm": 8,
+    "tileMm": 300,
+    "material": "library:flooring-tile20"
+   }
+  },
+  {
+   "id": "DRESS-R2-R-03H62ABADBWQJTN32GNR7RBYZ-W-03H62ABAAEFYIOGNM70XNES6T",
+   "rule": "R2",
+   "ruleVersion": 1,
+   "kind": "wallTile",
+   "hostRef": {
+    "wall": "W-03H62ABAAEFYIOGNM70XNES6T",
+    "room": "R-03H62ABADBWQJTN32GNR7RBYZ"
+   },
+   "params": {
+    "side": "right",
+    "spansMm": [
+     [
+      0,
+      671
+     ],
+     [
+      1405,
+      1586
+     ]
+    ],
+    "heightMm": 2400,
+    "thicknessMm": 8,
+    "tileMm": 300,
+    "material": "library:flooring-tile20"
+   }
+  },
+  {
+   "id": "DRESS-R2-R-03H62ABADBWQJTN32GNR7RBYZ-W-03H62ABAAEN9LDARXQS1TUCSV",
+   "rule": "R2",
+   "ruleVersion": 1,
+   "kind": "wallTile",
+   "hostRef": {
+    "wall": "W-03H62ABAAEN9LDARXQS1TUCSV",
+    "room": "R-03H62ABADBWQJTN32GNR7RBYZ"
+   },
+   "params": {
+    "side": "left",
+    "spansMm": [
+     [
+      0,
+      1586
+     ]
+    ],
+    "heightMm": 2400,
+    "thicknessMm": 8,
+    "tileMm": 300,
+    "material": "library:flooring-tile20"
+   }
+  },
+  {
+   "id": "DRESS-R3-R-03H62ABADA4BQC2IODO0AOMNQ",
+   "rule": "R3",
+   "ruleVersion": 1,
+   "kind": "cornice",
+   "hostRef": {
+    "room": "R-03H62ABADA4BQC2IODO0AOMNQ"
+   },
+   "params": {
+    "heightMm": 50,
+    "depthMm": 30
+   }
+  },
+  {
+   "id": "DRESS-R3-R-03H62ABADA93UG3PHWW9OME1S",
+   "rule": "R3",
+   "ruleVersion": 1,
+   "kind": "cornice",
+   "hostRef": {
+    "room": "R-03H62ABADA93UG3PHWW9OME1S"
+   },
+   "params": {
+    "heightMm": 50,
+    "depthMm": 30
+   }
+  },
+  {
+   "id": "DRESS-R3-R-03H62ABADBAURQNVCIGHU5S6M",
+   "rule": "R3",
+   "ruleVersion": 1,
+   "kind": "cornice",
+   "hostRef": {
+    "room": "R-03H62ABADBAURQNVCIGHU5S6M"
+   },
+   "params": {
+    "heightMm": 50,
+    "depthMm": 30
+   }
+  }
+ ],
+ "collisions": [
+  {
+   "label": "doc",
+   "type": "wall",
+   "item": "F-03H62ABADHHGH2OZZVQDLD8T1",
+   "areaMm2": 34416
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADK3XC2KFY9UVFRXIV",
+   "other": "F-03H62ABADK9MYVC5CLNWQ14GN",
+   "areaMm2": 119826
+  },
+  {
+   "label": "doc",
+   "type": "wall",
+   "item": "F-03H62ABADMAPR3P5VKJMLMVZR",
+   "areaMm2": 19722
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADN3IZIPR5GI7YB40O",
+   "other": "F-03H62ABADR8SVMNBJHH60Y80Z",
+   "areaMm2": 281542
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADN3IZIPR5GI7YB40O",
+   "other": "F-03H62ABADUDPVOUZKGJ69QCNO",
+   "areaMm2": 269280
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADN5TBYOS90ZHQKQWD",
+   "other": "F-03H62ABADP7XRU3PW1JIB3P45",
+   "areaMm2": 46057
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADN9MKQJIRPX0J83DY",
+   "other": "F-03H62ABADQ53P2EHDMODQ492E",
+   "areaMm2": 59411
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADO6U1MEAMXPCITUI9",
+   "other": "F-03H62ABADQ53P2EHDMODQ492E",
+   "areaMm2": 57943
+  },
+  {
+   "label": "doc",
+   "type": "opening-clearance",
+   "item": "F-03H62ABADPYTAGCQOOGKPS0BX",
+   "areaMm2": 174034
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADQ53P2EHDMODQ492E",
+   "other": "F-03H62ABADQNDXAVM2EIY2YH2S",
+   "areaMm2": 56168
+  },
+  {
+   "label": "doc",
+   "type": "item-item",
+   "item": "F-03H62ABADQ53P2EHDMODQ492E",
+   "other": "F-03H62ABADRIV0EK3KBJAGAMLJ",
+   "areaMm2": 55223
+  },
+  {
+   "label": "doc",
+   "type": "opening-clearance",
+   "item": "F-03H62ABADS1NPHSVXBGZ1ML4M",
+   "areaMm2": 206850
+  },
+  {
+   "label": "doc",
+   "type": "wall",
+   "item": "F-03H62ABADS1NPHSVXBGZ1ML4M",
+   "areaMm2": 92299
+  }
+ ]
+}

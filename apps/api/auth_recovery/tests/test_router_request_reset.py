@@ -161,7 +161,11 @@ async def test_auth_request_password_reset__C28(
     assert len(tokens) == 1
     assert len(queued_payloads(broker, QUEUE)) == 1
 
-    fake_clock.advance(timedelta(minutes=16))
+    # AUTH-11: cooldown 60 s như nút "Gửi lại thư" — 30 s vẫn trong cửa sổ, 61 s thì cấp thư mới.
+    fake_clock.advance(timedelta(seconds=30))
+    assert (await _request_reset(auth_client, user.email)).status_code == 204
+    assert len(queued_payloads(broker, QUEUE)) == 1
+    fake_clock.advance(timedelta(seconds=31))
     third = await _request_reset(auth_client, user.email)
     assert third.status_code == 204
     fresh = await _active_tokens(db_session, user.id)

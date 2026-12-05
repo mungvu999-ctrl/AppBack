@@ -1,6 +1,7 @@
 """Bản vẽ **đang dùng** của một tầng (B2-04 [6] "Bản vẽ"): ghi, đọc, khoá trang, URL ký.
 
-Chỉ `upsert_drawing` ghi bảng `drawings`. Nó mở bằng `runs.lock_run` nên thừa hưởng cả
+Chỉ `upsert_drawing` ghi bảng `drawings` (gỡ bản vẽ do người dùng ở `remove.py`). Nó mở bằng
+`runs.lock_run` nên thừa hưởng cả
 thứ tự khoá `floors` → lượt chạy (BE-00 §7) lẫn luật "không tin worker": lượt đã kết
 thúc, bị thay, hay thuộc lượt tải khác thì hàm trả `None` và **không ghi gì**.
 
@@ -140,8 +141,8 @@ async def _carry_scale_page(db: AsyncSession, existing: DrawingRow, *, page_key:
     )
 
 
-async def _bind_scale_page(db: AsyncSession, existing: DrawingRow) -> None:
-    """Bản vẽ khác thay bản vẽ `existing` → tỉ lệ chưa gắn trang (`scale_page_key` vắng) gắn vào trang cũ (L2-N03).
+async def bind_scale_page(db: AsyncSession, existing: DrawingRow) -> None:
+    """Bản vẽ khác thay (hay gỡ, `remove.py`) bản vẽ `existing` → tỉ lệ chưa gắn trang gắn vào trang cũ (L2-N03).
 
     Nhờ vậy tỉ lệ người đặt hết hiệu lực ngay (`effective_scale_source`), tầng mất trạng thái đã duyệt kể cả khi lượt
     mới hỏng, và lượt trộn kế tiếp nhận ra trang khác để bỏ dấu duyệt (`write_layer`). Không đụng `revision`.
@@ -195,7 +196,7 @@ async def upsert_drawing(
         if same_size and await _same_page(db, existing, upload_id=upload_id):
             await _carry_scale_page(db, existing, page_key=page_key)
         else:
-            await _bind_scale_page(db, existing)
+            await bind_scale_page(db, existing)
         await db.delete(existing)
         await db.flush()
     row = DrawingRow(

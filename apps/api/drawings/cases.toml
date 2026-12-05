@@ -70,3 +70,10 @@ type = "Đ"
 lock = "floor.upload"
 # C11: hạn mức theo người (mỗi lượt giữ khoá PDF chung của tiến trình).
 extra = ["C11"]
+
+[[endpoint]]
+op = "drawings_remove_drawing"
+type = "G"
+lock = "floor.upload"
+# BUG-59/60: DELETE không có thân, không có chuỗi người nhập.
+waive = { C16 = "DELETE không có thân, không có chuỗi người nhập" }

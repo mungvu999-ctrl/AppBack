@@ -63,7 +63,8 @@ def srgb_to_linear(c):
 
 
 # ---------------------------------------------------------------- vật liệu
-MATS, SIZES = {}, {}
+MATS, IMAGES = {}, {}
+"""Vật liệu theo khoá plan; ảnh theo `(rel, colorspace)` — ảnh dùng chung chỉ nạp và nhúng một lần."""
 
 
 def image_node(tree, rel, colorspace, key):
@@ -74,8 +75,11 @@ def image_node(tree, rel, colorspace, key):
                         "reason": f"thiếu ảnh vật liệu {rel} trong gói xuất"})
         return None
     node = tree.nodes.new("ShaderNodeTexImage")
-    node.image = bpy.data.images.load(path)
-    node.image.colorspace_settings.name = colorspace
+    if (rel, colorspace) not in IMAGES:
+        image = bpy.data.images.load(path)
+        image.colorspace_settings.name = colorspace
+        IMAGES[(rel, colorspace)] = image
+    node.image = IMAGES[(rel, colorspace)]
     return node
 
 
@@ -100,7 +104,8 @@ for key, spec in plan.get("materials", {}).items():
         tree.links.new(node.outputs["Color"], normal.inputs["Color"])
         tree.links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
     set_props(mat, {"editorRef": spec.get("editorRef"), "prov": spec.get("prov"), "label": spec.get("label")})
-    MATS[key], SIZES[key] = mat, float(spec.get("sizeM") or 1.0)
+    mat["sizeM"] = float(spec.get("sizeM") or 1.0)  # tra theo datablock: Blender cắt tên ở 63 byte
+    MATS[key] = mat
 
 # ---------------------------------------------------------------- phân cấp
 building = empty("Building", props={"kind": "building", "unit": "metre", **plan.get("stamps", {})})
@@ -204,7 +209,8 @@ for spec in plan.get("prisms", []):
     keys = slots_for(spec)
     bm = prism_mesh(spec, lambda k: keys.index(k) if k in keys else 0)
     obj = link_mesh(spec["name"], bm, group(spec["level"], spec.get("group", "Misc")),
-                    {"kind": spec.get("kind"), "appId": spec.get("appId"), **(spec.get("props") or {})})
+                    {"kind": spec.get("kind"), "appId": spec.get("appId"), "levelId": spec["level"],
+                     **(spec.get("props") or {})})
     for k in keys:
         obj.data.materials.append(MATS[k])
     PRISMS[(spec["level"], spec["name"])] = obj
@@ -234,7 +240,9 @@ for target, cuts in cutters_by_target.items():
     obj = PRISMS[target]
     for k, cut in enumerate(cuts):
         mesh = bpy.data.meshes.new(f"_cut_{k}")
-        box_mesh(cut["box"]["c"], cut["box"]["size"], cut["box"].get("angle", 0.0)).to_mesh(mesh)
+        cut_bm = box_mesh(cut["box"]["c"], cut["box"]["size"], cut["box"].get("angle", 0.0))
+        cut_bm.to_mesh(mesh)
+        cut_bm.free()
         cutter = bpy.data.objects.new(f"_cut_{k}", mesh)
         helpers.objects.link(cutter)
         cutter.matrix_world = obj.parent.matrix_world if obj.parent else Matrix()
@@ -267,7 +275,7 @@ for asm in plan.get("assemblies", []):
     for bx in asm.get("boxes", []):
         parent = nodes[bx["parent"]]
         obj = link_mesh(bx["name"], box_mesh(bx["c"], bx["size"], bx.get("angle", 0.0), bx.get("pitch", 0.0)), parent,
-                        {"kind": "assembly-part", **(bx.get("props") or {})})
+                        {"kind": "assembly-part", "levelId": asm["level"], **(bx.get("props") or {})})
         bpy.context.view_layer.update()
         obj.matrix_world = root.matrix_world  # đỉnh hộp theo toạ độ tầng; bản lề quay thì hộp quay theo
         if bx.get("material"):
@@ -321,7 +329,8 @@ def world_uv(obj):
     bm.from_mesh(obj.data)
     uv = bm.loops.layers.uv.verify()
     for f in bm.faces:
-        size = SIZES.get(mats[f.material_index].name, 1.0) if len(mats) and mats[f.material_index] else 1.0
+        mat = mats[f.material_index] if len(mats) else None
+        size = mat.get("sizeM", 1.0) if mat else 1.0
         n = (mw.to_3x3() @ f.normal).normalized()
         if abs(n.z) > 0.7:
             tu, tv = Vector((1, 0, 0)), Vector((0, 1, 0))
@@ -349,7 +358,7 @@ for obj in ARCH:
     geometry["objects"] += 1
     geometry["tris"] += sum(len(f.verts) - 2 for f in bm.faces)
     bm.free()
-    info = {"name": obj.name, "appId": obj.get("appId"), "kind": obj.get("kind")}
+    info = {"name": obj.name, "level": obj.get("levelId"), "appId": obj.get("appId"), "kind": obj.get("kind")}
     if boundary or non_manifold:
         geometry["open"].append({**info, "boundary": boundary, "nonManifold": non_manifold})
     if degenerate:

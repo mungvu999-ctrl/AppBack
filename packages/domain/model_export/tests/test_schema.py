@@ -22,13 +22,15 @@ MAT = {
 OK: dict[str, Any] = {
     "schemaVersion": 1,
     "units": "m",
-    "levels": [],
-    "materials": {"m": MAT},
+    "levels": [{"id": "L-1"}, {"id": "L-2"}],
+    "materials": {"m": {**MAT, "maps": {"base": "textures/oak.jpg", "normal": None, "rough": None}}},
     "prisms": [
         {
             "name": "Wall_W-1",
             "level": "L-1",
             "rings": [[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+            "z0": 0.0,
+            "z1": 3.0,
             "caps": [[0, 1, 2]],
             "faceMaterials": {
                 "side": "m",
@@ -38,15 +40,25 @@ OK: dict[str, Any] = {
             },
         }
     ],
-    "cutters": [{"target": "Wall_W-1", "level": "L-1", "appId": "D-1"}],
+    "cutters": [{"target": "Wall_W-1", "level": "L-1", "appId": "D-1", "box": {"size": [0.9, 0.4, 2.1]}}],
     "assemblies": [
         {
             "name": "Door_D-1",
-            "boxes": [{"name": "Door_D-1_Leaf", "material": "m", "pitch": 0.5, "props": {"a": 1}}],
+            "level": "L-1",
+            "boxes": [
+                {
+                    "name": "Door_D-1_Leaf",
+                    "parent": "Door_D-1_Leaf0",
+                    "size": [0.8, 0.04, 2.0],
+                    "material": "m",
+                    "pitch": 0.5,
+                    "props": {"a": 1},
+                }
+            ],
             "pivots": [{"name": "Door_D-1_Leaf0", "at": [0, 0, 0], "angle": 0.0, "props": {}}],
         }
     ],
-    "instances": [],
+    "instances": [{"name": "Furniture_F-1", "level": "L-1", "model": "models/sofa.glb"}],
     "records": [],
     "stamps": {},
 }
@@ -75,8 +87,19 @@ def test_validate_plan__ok() -> None:
         (lambda p: p["assemblies"][0]["boxes"][0].update(material="box"), "box"),
         (lambda p: p["cutters"][0].update(target="Wall_X"), "Wall_X"),
         (lambda p: p["cutters"][0].update(level="L-2"), "ở tầng L-2"),
-        (lambda p: p["cutters"][0].pop("level"), "ở tầng None"),
+        (lambda p: p["cutters"][0].pop("level"), "cutters D-1: tầng lạ None"),
         (lambda p: p["prisms"].append(copy.deepcopy(p["prisms"][0])), "trùng tên trong tầng L-1"),
+        (lambda p: p["prisms"][0].update(level="L-9"), "tầng lạ L-9"),
+        (lambda p: p["instances"][0].update(level="L-9"), "tầng lạ L-9"),
+        (lambda p: p["prisms"][0].update(z1=0.0), "z1 0.0 không lớn hơn z0"),
+        (lambda p: p["cutters"][0]["box"].update(size=[0.9, 0.0, 2.1]), "cutter D-1: kích thước"),
+        (lambda p: p["assemblies"][0]["boxes"][0].update(size=[-0.1, 0.04, 2.0]), "Leaf: kích thước"),
+        (lambda p: p["assemblies"][0]["boxes"][0].update(parent="Nope"), "parent lạ Nope"),
+        (lambda p: p["instances"][0].update(model="../../etc/passwd"), "ngoài gói"),
+        (lambda p: p["instances"][0].update(model="/abs/sofa.glb"), "ngoài gói"),
+        (lambda p: p["materials"]["m"]["maps"].update(base=r"C:\x\oak.jpg"), "ngoài gói"),
+        (lambda p: p["materials"]["m"]["maps"].update(base=r"a\..\..\x.jpg"), "ngoài gói"),
+        (lambda p: p["instances"][0].update(model=""), "ngoài gói"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, 3]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, True]]), "caps"),
@@ -95,5 +118,5 @@ def test_validate_plan__same_name_on_two_levels_ok() -> None:
     """Cùng tên lăng trụ ở hai tầng hợp lệ; hộp khoét tầng nào trỏ lăng trụ tầng đó."""
     p = copy.deepcopy(OK)
     p["prisms"].append({**copy.deepcopy(p["prisms"][0]), "level": "L-2"})
-    p["cutters"].append({"target": "Wall_W-1", "level": "L-2", "appId": "D-2"})
+    p["cutters"].append({**copy.deepcopy(p["cutters"][0]), "level": "L-2", "appId": "D-2"})
     validate_plan(p)

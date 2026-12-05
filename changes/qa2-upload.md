@@ -28,7 +28,8 @@
   (Trước đây ghi nhầm là NO-880, trùng `changes/NHA-61.md`.)
 - NO-884: ảnh xoay đúng 90° vẫn báo "Độ nghiêng 0,0°" (QA-03): `estimate_skew` cố ý gấp góc về (-45°, 45°]
   (`packages/vision/preprocess/geometry.py`), không đo hướng ảnh. Cần phép đo hướng (vd. hướng chữ OCR). Chủ:
-  `packages/vision`. Mức P3. Mở — FE cũng chưa có nút xoay ảnh 90° (việc tiếp theo). (Trước đây ghi nhầm là NO-881.)
+  `packages/vision`. Mức P3. Đã sửa (`changes/FIX-NO884.md`: cảnh báo `ORIENTATION_ROTATED`); nút xoay 90° của FE → NO-896.
+  (Trước đây ghi nhầm là NO-881.)
 - NO-885: gỡ bản vẽ không đụng lớp không gian của tầng: `floor_documents` (tường/phòng pipeline dựng từ bản vẽ vừa gỡ) giữ
   nguyên, nên sau "Gán cho tầng khác" tầng cũ vẫn hiện hình học của bản vẽ đã chuyển đi trong màn Duyệt/3D. Nguyên nhân gốc:
   chưa quyết — **cần chủ dự án quyết** gỡ bản vẽ có xoá luôn tường/phòng (mục nguồn pipeline) của tầng không. Chủ:

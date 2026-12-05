@@ -44,7 +44,7 @@ def _views(rows: list[dict[str, Any]]) -> list[tuple[str, tuple[_Text, ...], tup
 
 
 def _external_sets() -> tuple[Path, ...]:
-    """Các bộ ngoài repo ở `OCR_CORPUS_DIR`, trừ bộ trùng tên đã có trong repo; vắng biến → rỗng.
+    """Mọi tệp `.json` ở `OCR_CORPUS_DIR`, kể cả bộ trùng tên trong repo (`_EXTERNAL_ONLY` bỏ chúng); vắng biến → rỗng.
 
     Biến đặt mà thư mục không có tệp `.json` nào → `RuntimeError` lúc thu thập test: trỏ sai đường
     phải đỏ, không được im lặng thành "không có gì để kiểm".
@@ -60,6 +60,18 @@ def _external_sets() -> tuple[Path, ...]:
 
 _EXTERNAL: Final = _external_sets()
 _EXTERNAL_ONLY: Final = tuple(p for p in _EXTERNAL if p.name not in {q.name for q in _SETS})
+
+
+def test_external_sets_reads_the_env_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Vắng biến → rỗng; có `.json` → đúng các tệp đó theo thứ tự tên; không có `.json` → `RuntimeError`."""
+    monkeypatch.delenv(_EXTERNAL_ENV, raising=False)
+    assert _external_sets() == ()
+    monkeypatch.setenv(_EXTERNAL_ENV, str(tmp_path))
+    with pytest.raises(RuntimeError, match=_EXTERNAL_ENV):
+        _external_sets()
+    for name in ("DM-2.json", "DM-1.json", "note.txt"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    assert _external_sets() == (tmp_path / "DM-1.json", tmp_path / "DM-2.json")
 
 
 @cache

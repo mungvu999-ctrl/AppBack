@@ -12,7 +12,10 @@ from typing import Any, Final
 
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.geometry.polygon import orient
+
+from packages.domain.model_export.defaults import SLIVER_AREA_M2
 
 GRID: Final = 1e-4
 """Lưới làm tròn toạ độ xuất (mét)."""
@@ -37,6 +40,13 @@ def polygons_of(geom: Any) -> list[Polygon]:
     if isinstance(geom, MultiPolygon):
         return list(geom.geoms)
     return [g for g in getattr(geom, "geoms", []) if isinstance(g, Polygon) and not g.is_empty]
+
+
+def solid(geom: BaseGeometry) -> BaseGeometry:
+    """Chỉ giữ các mảnh đa giác ≥ `SLIVER_AREA_M2` (bỏ đường/điểm/mảnh vụn sau phép boolean); một mảnh → `Polygon`,
+    còn lại → `MultiPolygon` (rỗng khi không còn mảnh nào)."""
+    parts = [p for p in polygons_of(geom) if p.area >= SLIVER_AREA_M2]
+    return parts[0] if len(parts) == 1 else MultiPolygon(parts)
 
 
 def _cross(a: list[float], b: list[float], c: list[float]) -> float:

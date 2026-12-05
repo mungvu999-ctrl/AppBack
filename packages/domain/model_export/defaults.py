@@ -1,4 +1,4 @@
-"""Hằng mặc định của bộ xuất M1 (hợp đồng M1 chốt 07/11/2026): kích thước dựng, ngưỡng bỏ, vật liệu trung tính.
+"""Hằng mặc định của bộ xuất M1 (chốt 07/11/2026): kích thước dựng, ngưỡng bỏ, vật liệu trung tính.
 
 Mọi độ dài tính bằng mét, trừ tên kết thúc bằng `_MM`.
 """
@@ -29,10 +29,8 @@ MIN_ROOM_AREA_M2: Final = 0.2
 """Phòng < 0,2 m² → skipped major."""
 WALL_JOIN_TOL_MM: Final = 30
 """Đầu tường chạm tường khác khi khoảng cách ≤ t/2 + 30 mm."""
-ARC_SEGMENTS_PER_180: Final = 24
-"""Tường cong: 24 đoạn mỗi 180°."""
 SLIVER_AREA_M2: Final = 1e-6
-"""Mảnh nhỏ hơn bỏ."""
+"""Mảnh đa giác nhỏ hơn ngần này (m²) bị bỏ sau phép boolean 2D (chân tường, sàn, trần)."""
 
 STAIR_MAX_RISER_MM: Final = 175
 """Số bậc = ceil(rise / 175)."""

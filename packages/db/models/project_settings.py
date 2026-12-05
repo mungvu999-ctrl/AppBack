@@ -44,7 +44,7 @@ class ProjectSettingsRow(Base, TimestampMixin):
     __table_args__ = (
         CheckConstraint("revision >= 1", name="revision_min"),
         CheckConstraint(
-            "building_type IN ('residential', 'commercial', 'industrial', 'mixed', 'other')",
+            "building_type IN ('residential', 'commercial', 'industrial', 'office', 'mixed', 'other')",
             name="building_type_values",
         ),
         CheckConstraint("notes IS NULL OR char_length(notes) BETWEEN 1 AND 500", name="notes_length"),

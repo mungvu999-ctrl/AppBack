@@ -1,7 +1,7 @@
 """L2-N03: luật readiness trên tầng **đã duyệt** khi pipeline chạy lại (chủ dự án chọn phương án 2).
 
 `level_reviewed` không phải cờ lưu: nó suy lúc đọc từ lớp (mọi mục `reviewed`) và hạng tỉ lệ (`human`). Thay bản vẽ
-khác: `upsert_drawing` gắn tỉ lệ chưa gắn trang vào trang cũ (`_bind_scale_page`), rồi lượt trộn trên trang khác bỏ dấu
+khác: `upsert_drawing` gắn tỉ lệ chưa gắn trang vào trang cũ (`bind_scale_page`), rồi lượt trộn trên trang khác bỏ dấu
 duyệt mọi mục (`write_layer` → `clear_reviewed`) và hạ tỉ lệ về của pipeline. Ở đây ghép đúng ba luật ấy với trộn
 (`merge_pipeline_result`) và `readiness_of` — hàm thuần, không DB; phần DB kiểm ở `test_drawings.py`
 (`unbound`) và `test_writer_scale.py` (`test_merge_on_other_page_clears_review_marks`).
@@ -86,7 +86,7 @@ def test_replaced_drawing_loses_review_even_without_new_entities() -> None:
 
 def test_replaced_drawing_before_new_run_completes_is_not_reviewed() -> None:
     """Lượt mới chưa xong (hay hỏng): lớp vẫn mang dấu duyệt nhưng tỉ lệ người đặt gắn trang cũ hết hiệu lực
-    (`_bind_scale_page` gắn cả tỉ lệ chưa gắn trang) → tầng không còn "đã duyệt"."""
+    (`bind_scale_page` gắn cả tỉ lệ chưa gắn trang) → tầng không còn "đã duyệt"."""
     doc = replace(empty_document(1), layer=REVIEWED, scale_source="human", scale_page_key=OLD_PAGE)
     source = effective_scale_source(doc, NEW_PAGE)
     assert source == "pipeline"

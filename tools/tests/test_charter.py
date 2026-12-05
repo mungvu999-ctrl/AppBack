@@ -27,10 +27,10 @@ def _repo(tmp_path: Path, paths: dict[str, dict[str, dict[str, str]]], **cases: 
     return tmp_path
 
 
-def test_repo_thật_đọc_đủ_113_dòng() -> None:
-    """Dữ liệu thật: 113 thao tác hợp đồng, một dòng mẫu đủ mọi trường."""
+def test_repo_thật_đọc_đủ_114_dòng() -> None:
+    """Dữ liệu thật: 114 thao tác hợp đồng, một dòng mẫu đủ mọi trường."""
     rows = {row.operation_id: row for row in load_bind_rows(REPO_ROOT)}
-    assert len(rows) == 113
+    assert len(rows) == 114
     assert rows["projects_create_project"] == BindRow(
         method="POST",
         path="/api/projects",
@@ -40,8 +40,8 @@ def test_repo_thật_đọc_đủ_113_dòng() -> None:
         lock="project.create",
         logged=True,
     )
-    assert sum(row.outside for row in rows.values()) == 13
-    assert sum(row.logged for row in rows.values()) == 32
+    assert sum(row.outside for row in rows.values()) == 14
+    assert sum(row.logged for row in rows.values()) == 33
 
 
 def test_ghép_đường_openapi_với_trường_cases_toml(tmp_path: Path) -> None:

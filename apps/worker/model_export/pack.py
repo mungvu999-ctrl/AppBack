@@ -134,13 +134,14 @@ async def fetch_files(storage: ObjectStorage, pack: Pack, rels: Iterable[str]) -
 
 
 def _dir_bytes(root: Path) -> int:
-    """Tổng cỡ tệp đã xong trong `root`: bỏ `.part` đang tải dở, bỏ tệp biến mất giữa lúc duyệt (worker khác
-    `os.replace`/xoá)."""
+    """Tổng cỡ tệp đã xong trong `root`, bỏ `.part` đang tải dở. Chịu được worker khác xoá/thay giữa lúc duyệt:
+    `os.walk` bỏ qua thư mục biến mất (hai worker cùng `prune` một phiên bản cũ), `os.stat` hỏng → bỏ tệp đó."""
     total = 0
-    for f in root.rglob("*"):
-        if f.suffix != ".part":
-            with contextlib.suppress(FileNotFoundError):
-                total += f.stat().st_size if f.is_file() else 0
+    for folder, _dirs, files in os.walk(root):
+        for name in files:
+            if not name.endswith(".part"):
+                with contextlib.suppress(FileNotFoundError):
+                    total += os.stat(os.path.join(folder, name)).st_size
     return total
 
 

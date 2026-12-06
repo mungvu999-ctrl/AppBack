@@ -17,11 +17,12 @@ import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 from apps.api.model_export.state import MODEL_EXPORT_PACK_MISSING
 from packages.domain.model_export.pack import (
     MANIFEST,
+    MANIFEST_MAX_BYTES,
     PACK_TABLES,
     Manifest,
     file_sha256,
@@ -34,9 +35,6 @@ from packages.storage.keys import model_export_pack_object
 from packages.storage.port import ObjectStorage, read_all_capped
 
 __all__ = ["Pack", "fetch_files", "load_pack", "prune_cache"]
-
-MANIFEST_MAX_BYTES: Final = 4 * 1024 * 1024
-"""Trần đọc `manifest.json` (gói thật vài trăm mục, ~50 KB)."""
 
 
 @dataclass
@@ -77,13 +75,13 @@ async def _cached(storage: ObjectStorage, pack: Pack, rel: str) -> bool:
     expected = pack.manifest.files.get(rel)
     if expected is None:
         return False
+    try:  # dựng khoá trước khi chạm hệ tệp: khoá hợp lệ ⇒ đường là các đoạn thường, nằm trong `pack.root`
+        key = model_export_pack_object(pack.manifest.version, rel)
+    except ValueError:  # ký tự khoá kho không nhận (vd `\`) — manifest liệt kê nhưng không thể có trong kho
+        return False
     path = pack.root / rel
     if path.is_file() and await asyncio.to_thread(file_sha256, path) == expected:
         return True
-    try:
-        key = model_export_pack_object(pack.manifest.version, rel)
-    except ValueError:  # đường có ký tự khoá kho không nhận (vd `\`) — manifest liệt kê nhưng không thể có trong kho
-        return False
     if not await _fetch(storage, key, path):
         return False
     if await asyncio.to_thread(file_sha256, path) != expected:
@@ -111,14 +109,19 @@ async def _read_manifest(storage: ObjectStorage, version: str) -> Manifest:
     return manifest
 
 
+def _read_table(path: Path) -> object:
+    """Bảng JSON trong cache; không đọc/parse được → `None` (chạy trong luồng phụ)."""
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
 async def load_pack(storage: ObjectStorage, version: str, cache_dir: Path) -> Pack:
     """Manifest + các bảng `PACK_TABLES` của gói `version` (bảng vào cache, kiểm sha256)."""
     pack = Pack(manifest=await _read_manifest(storage, version), root=cache_dir / version)
     for key, name in PACK_TABLES.items():
-        table = None
-        if await _cached(storage, pack, name):
-            with contextlib.suppress(ValueError):
-                table = json.loads((pack.root / name).read_bytes())
+        table = await asyncio.to_thread(_read_table, pack.root / name) if await _cached(storage, pack, name) else None
         if not isinstance(table, dict):
             pack.records.append(table_missing(version, name))
         pack.tables[key] = table if isinstance(table, dict) else {}
@@ -130,11 +133,22 @@ async def fetch_files(storage: ObjectStorage, pack: Pack, rels: Iterable[str]) -
     return sorted([rel for rel in set(rels) if not await _cached(storage, pack, rel)])
 
 
+def _dir_bytes(root: Path) -> int:
+    """Tổng cỡ tệp đã xong trong `root`: bỏ `.part` đang tải dở, bỏ tệp biến mất giữa lúc duyệt (worker khác
+    `os.replace`/xoá)."""
+    total = 0
+    for f in root.rglob("*"):
+        if f.suffix != ".part":
+            with contextlib.suppress(FileNotFoundError):
+                total += f.stat().st_size if f.is_file() else 0
+    return total
+
+
 def prune_cache(cache_dir: Path, keep: str, max_bytes: int) -> None:
     """Cache vượt `max_bytes` → xoá thư mục các phiên bản khác `keep` (không LRU từng tệp: gói ít khi đổi phiên bản)."""
     if not cache_dir.is_dir():
         return
-    sizes = {p: sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) for p in cache_dir.iterdir() if p.is_dir()}
+    sizes = {p: _dir_bytes(p) for p in cache_dir.iterdir() if p.is_dir()}
     if sum(sizes.values()) <= max_bytes:
         return
     for path in sizes:

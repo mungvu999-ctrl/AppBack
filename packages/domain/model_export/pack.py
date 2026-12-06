@@ -18,9 +18,19 @@ from typing import Final
 from packages.domain.model_export.plan.schema import inside_pack
 from packages.domain.model_export.records import Record
 
-__all__ = ["MANIFEST", "PACK_TABLES", "Manifest", "file_sha256", "parse_manifest", "table_missing"]
+__all__ = [
+    "MANIFEST",
+    "MANIFEST_MAX_BYTES",
+    "PACK_TABLES",
+    "Manifest",
+    "file_sha256",
+    "parse_manifest",
+    "table_missing",
+]
 
 MANIFEST: Final = "manifest.json"
+MANIFEST_MAX_BYTES: Final = 4 * 1024 * 1024
+"""Trần cỡ `manifest.json` — CLI từ chối nạp, worker từ chối đọc (gói thật vài trăm mục, ~50 KB)."""
 PACK_TABLES: Final = {
     "materials": "materials.json",
     "sceneMaterials": "scene-materials.json",

@@ -39,6 +39,7 @@ def test_parse_manifest__ok() -> None:
         (_raw(files={"textures/a.jpg": 1}), "textures/a.jpg"),
         (_raw(files={"../x.jpg": SHA}), r"\.\./x\.jpg"),
         (_raw(files={"/abs.jpg": SHA}), "/abs.jpg"),
+        (_raw(files={"//srv/x.jpg": SHA}), "//srv/x.jpg"),
         (_raw(files={MANIFEST: SHA}), MANIFEST),
     ],
 )

@@ -1,21 +1,19 @@
-"""CLI `import-pack`: kiểm sha256 rồi nạp gói vào kho; ranh giới nhập của `state` (worker nhập nó, BE-00 §7)."""
+"""CLI `import-pack`: kiểm manifest, cỡ, sha256 rồi nạp gói vào kho."""
 
 import hashlib
 import json
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
 
 from apps.api.model_export import cli
+from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
+from packages.core.errors import AppError
 from packages.domain.model_export.pack import MANIFEST
 from packages.storage.keys import model_export_pack_object
 from packages.storage.local import LocalDiskStorage
-from packages.testing.boundary import WORKER_BLOCKED
 
-REPO_ROOT: Final = Path(__file__).resolve().parents[4]
 FILES: Final = {"textures/a.jpg": b"jpeg-bytes", "editor-defaults.json": b"{}"}
 
 
@@ -119,17 +117,35 @@ def test_main__ok(
     assert ("models/sofa.glb" in out.err) is bool(missing)
 
 
-def test_state_imports_without_web_or_crypto_packages() -> None:
-    """`state` (worker nhập) nạp được khi gói web/crypto bị chặn, và không kéo `apps.api.core`."""
-    blocked = "; ".join(f"sys.modules[{name!r}] = None" for name in WORKER_BLOCKED)
-    check = "assert not [m for m in sys.modules if m.startswith('apps.api.core')]"
-    result = subprocess.run(  # noqa: S603 — trình thông dịch của chính tiến trình test, mã cố định
-        [sys.executable, "-c", f"import sys; {blocked}; import apps.api.model_export.state; {check}"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120.0,
-    )
+@pytest.mark.parametrize(
+    ("limit", "msg"), [("MANIFEST_MAX_BYTES", "manifest lớn hơn"), ("PACK_MAX_FILE_BYTES", "a.jpg")]
+)
+def test_main__over_size_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], limit: str, msg: str
+) -> None:
+    """Manifest quá trần worker đọc, hay tệp quá trần ghi → thoát 1 trước khi chạm kho (lượt nạp không dừng giữa)."""
+    _pack(tmp_path)
+    monkeypatch.setattr(cli, limit, 5)
+    monkeypatch.setattr(cli, "open_worker_storage", lambda: None)
 
-    assert result.returncode == 0, result.stderr
+    assert cli.main(["import-pack", str(tmp_path)]) == cli.EXIT_FAIL
+    assert msg in capsys.readouterr().err
+
+
+class _DownStorage:
+    """Kho không với tới: mọi lần gọi ném `DEPENDENCY_UNAVAILABLE`."""
+
+    async def stat(self, key: str) -> None:
+        """Kho sập."""
+        raise AppError(DEPENDENCY_UNAVAILABLE)
+
+
+def test_main__storage_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Lỗi kho (`AppError`) → thoát 1 với thông báo gọn, không traceback."""
+    _pack(tmp_path)
+    monkeypatch.setattr(cli, "open_worker_storage", _DownStorage)
+
+    assert cli.main(["import-pack", str(tmp_path)]) == cli.EXIT_FAIL
+    assert "nạp gói thất bại" in capsys.readouterr().err

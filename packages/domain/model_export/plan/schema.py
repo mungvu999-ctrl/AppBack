@@ -130,23 +130,24 @@ def _check_boxes(plan: Mapping[str, Any]) -> None:
 
 
 def inside_pack(rel: object) -> bool:
-    """`rel` là đường tương đối nằm trong thư mục gói: chuỗi khác rỗng, không tuyệt đối, không ổ đĩa, không `..`
-    (cả khi viết bằng `\\`)."""
+    """`rel` là đường tương đối nằm trong thư mục gói: chuỗi khác rỗng, không tuyệt đối (kể cả `//máy/…` UNC), không
+    ổ đĩa, không `..` (cả khi viết bằng `\\`)."""
     if not isinstance(rel, str):
         return False
-    parts = PurePosixPath(rel.replace("\\", "/")).parts
-    return bool(parts) and parts[0] != "/" and ".." not in parts and ":" not in parts[0]
+    path = PurePosixPath(rel.replace("\\", "/"))
+    return bool(path.parts) and not path.is_absolute() and ".." not in path.parts and ":" not in path.parts[0]
 
 
-def plan_files(plan: Mapping[str, Any]) -> set[str]:
-    """Đường tương đối trong gói mà kế hoạch dùng: ảnh của vật liệu + tệp mẫu của instance."""
-    rels = {m for spec in plan["materials"].values() for m in (spec.get("maps") or {}).values() if m}
-    return rels | {i["model"] for i in plan["instances"]}
+def plan_files(plan: Mapping[str, Any]) -> list[Any]:
+    """Đường trong gói mà kế hoạch dùng, theo thứ tự xuất hiện: ảnh của vật liệu + tệp mẫu của instance (có thể lặp;
+    danh sách chứ không tập hợp, để giá trị sai kiểu như list/dict tới được `inside_pack` thay vì `TypeError`)."""
+    rels = [m for spec in plan["materials"].values() for m in (spec.get("maps") or {}).values() if m]
+    return rels + [i["model"] for i in plan["instances"]]
 
 
 def _check_paths(plan: Mapping[str, Any]) -> None:
     """Đường ảnh vật liệu và mẫu là đường tương đối trong gói (`inside_pack`) — sai → `ValueError`."""
-    for rel in sorted(plan_files(plan), key=str):
+    for rel in plan_files(plan):
         if not inside_pack(rel):
             raise ValueError(f"đường ngoài gói: {rel}")
 

@@ -1,6 +1,10 @@
 """`state` (claim/finish/fail/supersede), ràng buộc bảng `model_exports` và payload task trên Postgres thật."""
 
+import subprocess
+import sys
 from datetime import timedelta
+from pathlib import Path
+from typing import Final
 
 import pytest
 from pydantic import ValidationError
@@ -10,10 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.model_export import state
 from packages.messaging.payloads.model_export import ModelExportPayload
+from packages.testing.boundary import WORKER_BLOCKED
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.model_export import make_model_export
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.clock import FakeClock
+
+REPO_ROOT: Final = Path(__file__).resolve().parents[4]
 
 
 async def _project_id(db: AsyncSession) -> str:
@@ -170,3 +177,19 @@ def test_payload__accepts_export_id() -> None:
     """Id đúng mẫu đi qua nguyên vẹn, `schema_version` mặc định 1."""
     payload = ModelExportPayload(export_id="mex_01ARZ3NDEKTSV4RRFFQ69G5FNF")
     assert (payload.export_id, payload.schema_version) == ("mex_01ARZ3NDEKTSV4RRFFQ69G5FNF", 1)
+
+
+def test_state_imports_without_web_or_crypto_packages() -> None:
+    """`state` (worker nhập) nạp được khi gói web/crypto bị chặn, và không kéo `apps.api.core`."""
+    blocked = "; ".join(f"sys.modules[{name!r}] = None" for name in WORKER_BLOCKED)
+    check = "assert not [m for m in sys.modules if m.startswith('apps.api.core')]"
+    result = subprocess.run(  # noqa: S603 — trình thông dịch của chính tiến trình test, mã cố định
+        [sys.executable, "-c", f"import sys; {blocked}; import apps.api.model_export.state; {check}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120.0,
+    )
+
+    assert result.returncode == 0, result.stderr

@@ -15,7 +15,8 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Final
 
-from packages.domain.model_export.pack import MANIFEST, Manifest, file_sha256, parse_manifest
+from packages.core.errors import AppError
+from packages.domain.model_export.pack import MANIFEST, MANIFEST_MAX_BYTES, Manifest, file_sha256, parse_manifest
 from packages.storage.keys import model_export_pack_object
 from packages.storage.port import CHUNK_SIZE, ObjectStorage, read_all_capped
 from packages.storage.settings import open_worker_storage
@@ -27,15 +28,24 @@ PACK_MAX_FILE_BYTES: Final = 512 * 1024 * 1024
 
 
 def verify_pack(root: Path) -> tuple[Manifest, bytes]:
-    """`(manifest, bytes của manifest)` khi mọi tệp trong `files` có mặt và đúng sha256; sai → `ValueError`.
+    """`(manifest, bytes của manifest)` khi mọi tệp trong `files` có mặt, trong trần cỡ và đúng sha256; sai →
+    `ValueError`.
 
+    Manifest quá `MANIFEST_MAX_BYTES` (worker sẽ không đọc) hay tệp quá `PACK_MAX_FILE_BYTES` bị từ chối ở đây.
     Dựng thử khoá kho của mọi tệp trước (phiên bản không là một đoạn, đường có `\\` hay ký tự lạ → `ValueError`), để
     lượt ghi không dừng giữa chừng.
     """
     data = (root / MANIFEST).read_bytes()
+    if len(data) > MANIFEST_MAX_BYTES:
+        raise ValueError(f"manifest lớn hơn {MANIFEST_MAX_BYTES} byte")
     manifest = parse_manifest(data)
     for rel in [MANIFEST, *manifest.files]:
         model_export_pack_object(manifest.version, rel)
+    big = [
+        rel for rel in manifest.files if (root / rel).is_file() and (root / rel).stat().st_size > PACK_MAX_FILE_BYTES
+    ]
+    if big:
+        raise ValueError(f"tệp lớn hơn {PACK_MAX_FILE_BYTES} byte: {', '.join(sorted(big))}")
     bad = [rel for rel, sha in manifest.files.items() if not (root / rel).is_file() or file_sha256(root / rel) != sha]
     if bad:
         raise ValueError(f"tệp sai sha256 hoặc thiếu: {', '.join(sorted(bad))}")
@@ -72,7 +82,7 @@ async def import_pack(root: Path, storage: ObjectStorage) -> Manifest:
             content_type="application/octet-stream",
             max_bytes=PACK_MAX_FILE_BYTES,
         )
-    await storage.put(manifest_key, data, content_type="application/json", max_bytes=PACK_MAX_FILE_BYTES)
+    await storage.put(manifest_key, data, content_type="application/json", max_bytes=MANIFEST_MAX_BYTES)
     return manifest
 
 
@@ -84,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         manifest = asyncio.run(import_pack(args.dir, open_worker_storage()))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, AppError) as exc:  # AppError: kho không với tới / từ chối ghi
         sys.stderr.write(f"nạp gói thất bại: {exc}\n")
         return EXIT_FAIL
     if manifest.missing:

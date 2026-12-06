@@ -179,12 +179,14 @@ def test_payload__accepts_export_id() -> None:
     assert (payload.export_id, payload.schema_version) == ("mex_01ARZ3NDEKTSV4RRFFQ69G5FNF", 1)
 
 
-def test_state_imports_without_web_or_crypto_packages() -> None:
-    """`state` (worker nhập) nạp được khi gói web/crypto bị chặn, và không kéo `apps.api.core`."""
+@pytest.mark.parametrize("module", ["apps.api.model_export.state", "apps.api.model_export.jobs"])
+def test_state_imports_without_web_or_crypto_packages(module: str) -> None:
+    """`state` (worker nhập) và `jobs` (beat nhập, kéo `settings`) nạp được khi gói web/crypto bị chặn, và không
+    kéo `apps.api.core`."""
     blocked = "; ".join(f"sys.modules[{name!r}] = None" for name in WORKER_BLOCKED)
     check = "assert not [m for m in sys.modules if m.startswith('apps.api.core')]"
     result = subprocess.run(  # noqa: S603 — trình thông dịch của chính tiến trình test, mã cố định
-        [sys.executable, "-c", f"import sys; {blocked}; import apps.api.model_export.state; {check}"],
+        [sys.executable, "-c", f"import sys; {blocked}; import {module}; {check}"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,

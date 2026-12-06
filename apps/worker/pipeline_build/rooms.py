@@ -1238,6 +1238,8 @@ def _wall_bodies(walls: Sequence[Wall]) -> np.ndarray:
 
 
 _FRAGMENT_M2 = 3.5
+_WET_FIXTURES = frozenset({"sanitary_fixture", "shower"})
+_WET_WALLED_SIDES = 3
 _FRAGMENT_OPEN_MM = 300.0
 _SLIVER_WIDTH_MM = 400.0
 """Mảnh vụn (QT-ROOMS3): phòng < 3,5 m² không chứa nhãn chữ tên phòng, gộp vào phòng kề khi chung với nó ≥ 300 mm
@@ -1251,6 +1253,7 @@ def _merge_fragments(
     doors: Sequence[shapely.LineString],
     long_closers: Sequence[shapely.LineString],
     labels: Sequence[Point],
+    fixtures: Sequence[Point] = (),
 ) -> list[tuple[list[Point], float]]:
     """Gộp phòng không nhãn chữ vào phòng kề qua vách ảo, từ phòng nhỏ nhất (QT-ROOMS3).
 
@@ -1262,6 +1265,9 @@ def _merge_fragments(
     thoả dài nhất. Phòng nhỏ không nhãn kín tường (lô gia, WC không ghi tên) giữ nguyên. Hợp không thành một đa giác
     đặc thì bỏ qua. Phòng kề tra bằng `STRtree` trên đa giác gốc; nhãn và thân tường quanh phòng cũng tra `STRtree`
     (K18: không O(n²), không hợp cả nghìn thân tường một lượt).
+
+    Mảnh chứa tâm thiết bị vệ sinh (`fixtures`) mà ≥ 3 cạnh hộp bao sát thân tường/khe cửa (`_walled_sides`) là WC
+    không ghi tên, giữ nguyên (K-13c: cn-06, f-17 WC gộp vào phòng ngủ).
     """
     originals = [shapely.Polygon([(p.x, p.y) for p in o]) for o, _ in kept]
     tree = shapely.STRtree(originals)
@@ -1271,6 +1277,7 @@ def _merge_fragments(
     weak = shapely.union_all([line.buffer(1.0) for line in long_closers])
     shapely.prepare(weak)
     points = shapely.STRtree([shapely.Point(p.x, p.y) for p in labels])
+    wet = shapely.STRtree([shapely.Point(p.x, p.y) for p in fixtures])
     owner = list(range(len(kept)))
 
     def find(i: int) -> int:
@@ -1283,6 +1290,10 @@ def _merge_fragments(
         small = polygon.area / 1e6 < _FRAGMENT_M2
         sliver = small and 2 * polygon.area / polygon.length < _SLIVER_WIDTH_MM
         if points.query(polygon, predicate="contains").size or not (small or polygon.intersects(weak)):
+            continue
+        if wet.query(polygon, predicate="contains").size and _walled_sides(
+            polygon, shapely.union_all(bodies[body_tree.query(polygon.buffer(ROOM_SNAP_MM), predicate="intersects")])
+        ) >= _WET_WALLED_SIDES:
             continue
         best: tuple[float, int] | None = None
         near: shapely.Geometry | None = None
@@ -1414,6 +1425,11 @@ def build_rooms(
         [*doors, *rails],
         [line for line in closers if line.length > ROOM_GAP_CLOSE_MM + 2 * _CLOSER_TRIM_MM],
         [centre for label, centre in zip(parsed, centres, strict=True) if label is not None],
+        [
+            scaling.point((d.box.x_min + d.box.x_max) / 2, (d.box.y_min + d.box.y_max) / 2)
+            for d in detections
+            if d.label in _WET_FIXTURES
+        ],
     )
     kept.sort(key=lambda item: (min(p.y for p in item[0]), min(p.x for p in item[0])))
     outlines = [outline for outline, _ in kept]

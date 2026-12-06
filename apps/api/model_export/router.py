@@ -24,7 +24,12 @@ _member_gate: Final = Depends(require_project())
 ExportSettings = Annotated[ModelExportSettings, Depends(get_model_export_settings)]
 
 
-@router.post("/projects/{project_id}/model-exports", status_code=202, dependencies=[_export_gate])
+@router.post(
+    "/projects/{project_id}/model-exports",
+    status_code=202,
+    responses={200: {"model": ModelExport}},
+    dependencies=[_export_gate],
+)
 @route_options(idempotency="off")
 async def model_export_start_export(
     project_id: str,

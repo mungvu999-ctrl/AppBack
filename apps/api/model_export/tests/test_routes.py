@@ -154,9 +154,7 @@ async def test_model_export_start_export__C14(
         *(api_client.post(_path(project.id), json={}, headers=headers_of(owner)) for _ in range(2))
     )
 
-    assert sorted(r.status_code for r in responses) in ([200, 202], [202, 202]) or all(
-        r.status_code in (200, 202) for r in responses
-    )
+    assert sorted(r.status_code for r in responses) == [200, 202]  # khoá tư vấn: lượt sau thấy dòng của lượt trước
     assert len({r.json()["id"] for r in responses}) == 1
     assert await _statuses(db_session, project.id) == ["queued"]
     assert len(queued_payloads(bake_broker, BAKE_QUEUE)) == 1
@@ -258,10 +256,17 @@ async def test_model_export_download_file__C01(
 
     assert response.status_code == 200
     assert response.content == b"glTF-bytes"
+    assert response.headers["content-type"] == "model/gltf-binary"
+    assert response.headers["cache-control"] == "private, max-age=600"
+    assert response.headers["content-disposition"].startswith("attachment")
+    assert "model.glb" in response.headers["content-disposition"]
 
 
-async def test_model_export_download_file__not_ready(db_session: AsyncSession, api_client: AsyncClient) -> None:
-    """`blocked` hay chưa `done` → 409 `MODEL_EXPORT_NOT_READY`; thiếu object → 404."""
+async def test_model_export_download_file__not_ready(
+    db_session: AsyncSession, api_client: AsyncClient, local_storage: LocalDiskStorage
+) -> None:
+    """`blocked` hay chưa `done` → 409 `MODEL_EXPORT_NOT_READY`; thiếu object → 404; `report.json` của lượt `blocked`
+    vẫn tải được (chỉ `model.glb` bị chặn)."""
     owner, project, _ = await _project(db_session)
     blocked = await make_model_export(db_session, project_id=project.id, status="done", quality="blocked")
     running = await make_model_export(db_session, project_id=project.id, status="running")
@@ -273,6 +278,11 @@ async def test_model_export_download_file__not_ready(db_session: AsyncSession, a
     assert (r1.status_code, r1.json()["code"]) == (409, "MODEL_EXPORT_NOT_READY")
     assert r2.status_code == 409
     assert r3.status_code == 404
+    await local_storage.put(
+        model_export_object(project.id, blocked.id, "report.json"), b"{}", content_type="application/json", max_bytes=2
+    )
+    r4 = await api_client.get(_path(project.id, f"/{blocked.id}/files/report.json"), headers=headers_of(owner))
+    assert (r4.status_code, r4.content, r4.headers["content-type"]) == (200, b"{}", "application/json")
 
 
 async def test_model_export_download_file__C08(db_session: AsyncSession, api_client: AsyncClient) -> None:

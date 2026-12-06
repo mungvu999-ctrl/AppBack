@@ -9,6 +9,7 @@ Dòng `done` mà lịch quét đã dọn tệp (`report_summary.pruned`, `jobs.p
 `superseded` (ra khỏi chỉ mục partial) rồi mở lượt mới, không trả lại một lượt không còn GLB.
 """
 
+import asyncio
 import functools
 import hashlib
 import json
@@ -58,8 +59,11 @@ _LATEST: Final = text(
 _INSERT: Final = text(
     "INSERT INTO model_exports (id, project_id, created_by, fingerprint, snapshot_sha, snapshot_revisions, "
     "compiler_version, pack_version, status, created_at, updated_at) VALUES (:id, :p, :by, :fp, :sha, "
-    "CAST(:revs AS jsonb), :compiler, :pack, 'queued', :now, :now)"
+    "CAST(:revs AS jsonb), :compiler, :pack, 'queued', :now, :now) RETURNING id, status, quality, fingerprint, "
+    "snapshot_revisions, report_summary, created_at, started_at, ended_at, failure_code, glb_bytes"
 )
+"""`RETURNING` trước commit: dựng phản hồi 202 từ chính dòng vừa chèn, không đọc lại sau khi khoá đã nhả (N62 khác
+hay worker có thể đã đổi trạng thái dòng)."""
 _RETIRE: Final = text(
     "UPDATE model_exports SET status = 'superseded', quality = NULL, updated_at = :now "
     "WHERE id = :id AND status = 'done'"
@@ -129,11 +133,12 @@ async def _open_export(
     principal: Principal,
     clock: Clock,
     settings: ModelExportSettings,
-) -> None:
-    """Ghi `snapshot.json`, chèn dòng `queued`, hẹn `send_task` sau commit rồi `commit`; hỏng → xoá object vừa ghi."""
+) -> Row[tuple[object, ...]]:
+    """Ghi `snapshot.json`, chèn dòng `queued`, hẹn `send_task` sau commit rồi `commit`; trả dòng vừa chèn. Hỏng →
+    xoá object vừa ghi. `canonical_json` (tới 64 MiB) chạy ở threadpool, không chặn vòng sự kiện."""
     export_id = new_id("mex", clock)
     key = model_export_object(project_id, export_id, MODEL_EXPORT_SNAPSHOT)
-    body = canonical_json(snap.body)
+    body = await asyncio.to_thread(canonical_json, snap.body)
     await storage.put(key, body, content_type="application/json", max_bytes=settings.model_export_snapshot_max_bytes)
     params = {
         "id": export_id,
@@ -147,12 +152,13 @@ async def _open_export(
         "now": clock.now(),
     }
     try:
-        await db.execute(_INSERT, params)
+        row = (await db.execute(_INSERT, params)).one()
         on_after_commit(db, lambda: send_task(MODEL_EXPORT_TASK, ModelExportPayload(export_id=export_id)))
         await db.commit()
     except BaseException:
         await storage.delete(key)
         raise
+    return row
 
 
 async def start_export(
@@ -166,7 +172,8 @@ async def start_export(
 ) -> tuple[ModelExport, int]:
     """N62 — trả `(lượt, mã HTTP)`: 200 khi đã có lượt sống cùng dấu vân, 202 khi mở lượt mới; tự `commit`.
 
-    Khoá giữ cả lúc ghi snapshot (≤ 64 MiB): chỉ chặn N62 của cùng dự án, đủ cho một nút bấm.
+    Khoá (và kết nối DB) giữ cả lúc ghi snapshot lên kho (≤ 64 MiB): chỉ chặn N62 của cùng dự án, đủ cho một nút bấm;
+    tách ghi kho ra ngoài khoá thì hai N62 song song cùng dấu vân sẽ ghi hai snapshot.
     """
     await lock_project_scope(db, LOCK_SCOPE, project_id)
     snap = await snapshot_source.take(db, project_id, _versions(settings))
@@ -176,8 +183,9 @@ async def start_export(
     if existing is not None:
         await db.execute(_RETIRE, {"id": existing.id, "now": clock.now()})
     await state.supersede(db, project_id, clock)
-    await _open_export(db, storage, snap, project_id=project_id, principal=principal, clock=clock, settings=settings)
-    row = (await db.execute(_LIVE, {"p": project_id, "fp": snap.fingerprint})).one()
+    row = await _open_export(
+        db, storage, snap, project_id=project_id, principal=principal, clock=clock, settings=settings
+    )
     return _wire(row, snap.fingerprint), 202
 
 

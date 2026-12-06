@@ -34,6 +34,7 @@ RUNNER_FILES: Final = (
     "context.ts",
     "strict/refresh.ts",
     "strict/houseProposal.ts",
+    "strict/modelExport.ts",
     "package.json",
 )
 F00A_MARKER: Final = Path("src/api/schemas/common.ts")

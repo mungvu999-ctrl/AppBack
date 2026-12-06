@@ -27,10 +27,10 @@ def _repo(tmp_path: Path, paths: dict[str, dict[str, dict[str, str]]], **cases: 
     return tmp_path
 
 
-def test_repo_thật_đọc_đủ_115_dòng() -> None:
-    """Dữ liệu thật: 115 thao tác hợp đồng, một dòng mẫu đủ mọi trường."""
+def test_repo_thật_đọc_đủ_118_dòng() -> None:
+    """Dữ liệu thật: 118 thao tác hợp đồng, một dòng mẫu đủ mọi trường."""
     rows = {row.operation_id: row for row in load_bind_rows(REPO_ROOT)}
-    assert len(rows) == 115
+    assert len(rows) == 118
     assert rows["projects_create_project"] == BindRow(
         method="POST",
         path="/api/projects",

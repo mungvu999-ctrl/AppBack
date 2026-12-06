@@ -19,7 +19,9 @@ class ModelExportSettings(BaseSettings):
     model_export_queued_max_age_s: PositiveInt = 2 * 3600
     """Lượt `queued` cũ hơn → `failed` `MODEL_EXPORT_STALLED` (worker `bake` không chạy)."""
     model_export_running_max_age_s: PositiveInt = 15 * 60
-    """Lượt `running` nhận lần cuối cũ hơn → `MODEL_EXPORT_STALLED` (worker chết); trên trần 300 s của task."""
+    """Lượt `running` nhận lần cuối (`started_at`) cũ hơn → `MODEL_EXPORT_STALLED` (worker chết). Phải lớn hơn trần một
+    lượt dựng của worker (`MODEL_EXPORT_TIMEOUT_S`, 270 s) cộng thời gian tải gói và ghi kho: hai trần chỉnh cùng nhau,
+    nâng trần Blender gần mức này thì lịch quét chốt nhầm lượt đang chạy."""
     model_export_keep_done: PositiveInt = 5
     """Mỗi dự án giữ object của chừng này lượt `done` mới nhất."""
 

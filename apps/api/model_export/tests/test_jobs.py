@@ -15,6 +15,7 @@ from apps.api.model_export.jobs import run_model_export_sweep, sweep_model_expor
 from apps.api.model_export.settings import reset_model_export_settings_cache
 from apps.api.model_export.state import MODEL_EXPORT_STALLED
 from packages.core.clock import SystemClock
+from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.settings import reset_settings_cache
 from packages.db.engine import create_engine, create_sessionmaker
 from packages.db.settings import get_database_settings, reset_database_settings_cache
@@ -60,14 +61,18 @@ async def test_sweep_model_exports__J06(
     local_storage: LocalDiskStorage,
     bake_broker: SyncRedis,
 ) -> None:
-    """Chốt lượt kẹt (`running` > 15 phút, `queued` > 2 giờ) và xoá object của nó; gửi lại lượt `queued` im > 10
-    phút; dọn object bản `done` ngoài 5 bản mới nhất mỗi dự án, kể cả bản `blocked`.
+    """Chốt lượt kẹt (`running` nhận lần cuối > 15 phút, `queued` > 2 giờ) và xoá object của nó — lượt `running` tạo
+    lâu mà vừa được nhận lại thì không; gửi lại lượt `queued` im > 10 phút; dọn object bản `done` ngoài 5 bản mới nhất
+    mỗi dự án, kể cả bản `blocked`.
 
     Lượt quét thứ hai không chốt, gửi hay dọn lặp (`updated_at` đã đẩy, `report_summary.pruned`).
     """
     p = await _project_id(db_session)
     now = CLOCK.now()
     stuck = await make_model_export(db_session, project_id=p, status="running", created_at=now - timedelta(hours=1))
+    reclaimed = await make_model_export(
+        db_session, project_id=p, status="running", created_at=now - timedelta(hours=1), started_at=now
+    )
     old_queued = await make_model_export(db_session, project_id=p, created_at=now - timedelta(hours=3))
     await _put(local_storage, p, stuck.id, "snapshot.json")
     done = [
@@ -97,6 +102,7 @@ async def test_sweep_model_exports__J06(
     for row in (stuck, old_queued):
         assert await _row(db_session, row.id) == ("failed", MODEL_EXPORT_STALLED, None)
     assert (await _row(db_session, idle.id))[0] == (await _row(db_session, fresh.id))[0] == "queued"
+    assert (await _row(db_session, reclaimed.id))[0] == "running"  # tạo lâu nhưng vừa được nhận lại: không kẹt
     assert await _objects(local_storage, p, stuck.id) == []
     assert await _objects(local_storage, p, done[0].id) == []
     assert await _objects(local_storage, p, done[1].id) == []
@@ -127,6 +133,38 @@ async def test_sweep_model_exports__superseded_snapshot(
     assert await _objects(local_storage, p, old.id) == []
     assert await _objects(local_storage, p, fresh.id) != []
     assert (await _row(db_session, old.id))[0] == "superseded"
+
+
+async def test_sweep_model_exports__delete_fails(
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: LocalDiskStorage,
+    messaging_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Kho hỏng khi xoá tiền tố của một lượt → ghi log, vẫn xoá object của các lượt khác; lượt quét không hỏng."""
+    p = await _project_id(db_session)
+    an_hour_ago = CLOCK.now() - timedelta(hours=1)
+    rows = [await make_model_export(db_session, project_id=p, status="running", created_at=an_hour_ago) for _ in "ab"]
+    for row in rows:
+        await _put(local_storage, p, row.id, "snapshot.json")
+    real_delete = local_storage.delete_prefix
+    bad = model_export_prefix(p, rows[0].id)
+
+    async def flaky_delete(prefix: str) -> None:
+        """Kho chết đúng lúc xoá tiền tố của lượt đầu."""
+        if prefix == bad:
+            raise DEPENDENCY_UNAVAILABLE.error(retry_after=5)
+        await real_delete(prefix)
+
+    monkeypatch.setattr(local_storage, "delete_prefix", flaky_delete)
+    result = await run_model_export_sweep(db_sessionmaker, local_storage, CLOCK)
+
+    assert result.failed == 2
+    assert await _objects(local_storage, p, rows[0].id) != []
+    assert await _objects(local_storage, p, rows[1].id) == []
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"].count("model_export_delete_failed") == 1
 
 
 @pytest.fixture

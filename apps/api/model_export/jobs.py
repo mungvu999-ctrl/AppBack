@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from apps.api.model_export.settings import ModelExportSettings, get_model_export_settings
 from apps.api.model_export.state import MODEL_EXPORT_STALLED
 from packages.core.clock import Clock, SystemClock
+from packages.core.errors import AppError
 from packages.db.engine import worker_sessionmaker
 from packages.db.hooks import after_commit_idle, on_after_commit
 from packages.messaging import periodic, send_task
@@ -54,13 +55,13 @@ _TOUCH: Final = text("UPDATE model_exports SET updated_at = :now WHERE id = ANY(
 _PRUNE_DONE: Final = text(
     "UPDATE model_exports SET glb_bytes = NULL, updated_at = :now, "
     "report_summary = COALESCE(report_summary, '{}'::jsonb) || '{\"pruned\": true}'::jsonb WHERE id IN ("
-    "SELECT id FROM (SELECT id, report_summary, row_number() OVER "
-    "(PARTITION BY project_id ORDER BY created_at DESC, id DESC) AS rn FROM model_exports WHERE status = 'done') t "
-    "WHERE t.rn > :keep AND NOT COALESCE((t.report_summary ->> 'pruned')::boolean, false) LIMIT :batch) "
-    "RETURNING id, project_id"
+    "SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY project_id ORDER BY created_at DESC, id DESC) AS rn "
+    "FROM model_exports WHERE status = 'done' AND NOT COALESCE((report_summary ->> 'pruned')::boolean, false)) t "
+    "WHERE t.rn > :keep LIMIT :batch) RETURNING id, project_id"
 )
 """Đánh dấu đã dọn bằng `report_summary.pruned` (không bằng `glb_bytes`): bản `blocked` không có GLB nhưng vẫn có
-`snapshot.json`/`report.json`/`CREDITS.txt` cần xoá theo cùng luật giữ bản."""
+`snapshot.json`/`report.json`/`CREDITS.txt` cần xoá theo cùng luật giữ bản. Xếp hạng chỉ trên bản chưa dọn (bản đã dọn
+luôn cũ hơn 5 bản giữ, nên thứ hạng không đổi) để bảng lớn dần mà mỗi lượt quét không đánh số lại mọi dòng `done`."""
 _CLEAN_SUPERSEDED: Final = text(
     "UPDATE model_exports SET updated_at = :now, "
     "report_summary = COALESCE(report_summary, '{}'::jsonb) || '{\"pruned\": true}'::jsonb WHERE id IN ("
@@ -117,6 +118,16 @@ async def _sweep_rows(
     return failed, resent, pruned
 
 
+async def _delete_objects(storage: ObjectStorage, rows: list[tuple[str, str]]) -> None:
+    """Xoá tiền tố của từng lượt `(id, project_id)`; một lần xoá hỏng chỉ ghi log rồi đi tiếp (dòng đã đánh dấu, lượt
+    quét sau không chọn lại — NO-914)."""
+    for export_id, project_id in rows:
+        try:
+            await storage.delete_prefix(model_export_prefix(project_id, export_id))
+        except (AppError, OSError) as exc:
+            _log.warning("model_export_delete_failed", extra={"export_id": export_id, "error": type(exc).__name__})
+
+
 async def run_model_export_sweep(
     sessionmaker: async_sessionmaker[AsyncSession],
     storage: ObjectStorage,
@@ -133,8 +144,7 @@ async def run_model_export_sweep(
         await after_commit_idle(db)
     for export_id, _ in failed:
         _log.warning("model_export_stalled", extra={"export_id": export_id})
-    for export_id, project_id in [*failed, *pruned]:
-        await storage.delete_prefix(model_export_prefix(project_id, export_id))
+    await _delete_objects(storage, [*failed, *pruned])
     return SweepResult(failed=len(failed), resent=resent, pruned=len(pruned))
 
 

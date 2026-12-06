@@ -150,6 +150,10 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   lighting_bake_read_latest: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N43 (LB-01)
   lighting_bake_download_file: EMPTY, // N44 (LB-01) — thân nhị phân, miễn H1 (BE-00 §12 bước 7)
   lighting_bake_read_availability: object('@/api/schemas/lightingBake', 'LightingBakeAvailabilitySchema'), // N50 (K-09)
+  // N62–N64 (M1-01): FE chưa có schema → bản strict của harness; N64 thân nhị phân, miễn H1 như N44.
+  model_export_start_export: object('./strict/modelExport', 'ModelExportStrictSchema'), // N62 (200/202)
+  model_export_read_latest: object('./strict/modelExport', 'ModelExportStrictSchema'), // N63
+  model_export_download_file: EMPTY, // N64
   spatial_read_dimension_strings: object('@/api/schemas/quality', 'DimensionStringsSchema'), // N45 (QT-SCALE-API)
   spatial_read_detected_geometry: object('@/api/schemas/quality', 'DetectedGeometrySchema'), // N46 (QT-SCALE-API)
   design_director_read_state: object('@/api/schemas/designConcept', 'DesignConceptStateSchema'), // N47 (AID-01)

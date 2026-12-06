@@ -264,19 +264,26 @@ for target, cuts in cutters_by_target.items():
 bpy.data.collections.remove(helpers)
 
 # ---------------------------------------------------------------- bộ cửa
+# Ba pha (gốc → pivot → hộp), mỗi pha một `view_layer.update()`: setter `matrix_world` chỉ cần ma trận của cha đã
+# tính; cập nhật sau từng hộp là O(số đối tượng) mỗi lần → O(N²) (đo: 1 596 hộp mất 152 s, NO-909).
+ASSEMBLIES = []
 for asm in plan.get("assemblies", []):
     root = empty(asm["name"], group(asm["level"], asm.get("group", "Openings")),
                  props={"appId": asm.get("appId"), **(asm.get("props") or {})})
-    bpy.context.view_layer.update()
-    nodes = {asm["name"]: root}
+    ASSEMBLIES.append((asm, {asm["name"]: root}))
+bpy.context.view_layer.update()
+for asm, nodes in ASSEMBLIES:
+    root = nodes[asm["name"]]
     for pv in asm.get("pivots", []):
         nodes[pv["name"]] = node = empty(pv["name"], root, props=pv.get("props"))
         node.matrix_world = root.matrix_world @ Matrix.Translation(pv["at"]) @ Matrix.Rotation(pv.get("angle", 0.0), 4, "Z")
+bpy.context.view_layer.update()
+for asm, nodes in ASSEMBLIES:
+    root = nodes[asm["name"]]
     for bx in asm.get("boxes", []):
         parent = nodes[bx["parent"]]
         obj = link_mesh(bx["name"], box_mesh(bx["c"], bx["size"], bx.get("angle", 0.0), bx.get("pitch", 0.0)), parent,
                         {"kind": "assembly-part", "levelId": asm["level"], **(bx.get("props") or {})})
-        bpy.context.view_layer.update()
         obj.matrix_world = root.matrix_world  # đỉnh hộp theo toạ độ tầng; bản lề quay thì hộp quay theo
         if bx.get("material"):
             obj.data.materials.append(MATS[bx["material"]])
@@ -322,8 +329,8 @@ for inst in plan.get("instances", []):
 
 # ---------------------------------------------------------------- UV thế giới theo `sizeM`
 def world_uv(obj):
-    """UV theo toạ độ thế giới chia cỡ lặp của vật liệu mặt: mặt ngang chiếu XY, mặt đứng chiếu (ngang, Z)."""
-    bpy.context.view_layer.update()
+    """UV theo toạ độ thế giới chia cỡ lặp của vật liệu mặt: mặt ngang chiếu XY, mặt đứng chiếu (ngang, Z).
+    Ma trận thế giới phải đã tính (một `view_layer.update()` trước vòng gọi)."""
     mw, mats = obj.matrix_world, obj.data.materials
     bm = bmesh.new()
     bm.from_mesh(obj.data)
@@ -344,6 +351,7 @@ def world_uv(obj):
     bm.free()
 
 
+bpy.context.view_layer.update()
 for obj in ARCH:
     world_uv(obj)
 

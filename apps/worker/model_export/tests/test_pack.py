@@ -184,7 +184,7 @@ def test_prune_cache__drops_other_versions_over_cap(tmp_path: Path) -> None:
         (tmp_path / version / "f").write_bytes(b"x" * size)
     (tmp_path / "stray.part").write_bytes(b"x")
     (tmp_path / "cur" / "big.jpg.123.part").write_bytes(b"x" * 1000)  # tải dở của worker khác: không tính
-    (tmp_path / "cur" / "gone").symlink_to(tmp_path / "missing")  # tệp biến mất giữa lúc duyệt
+    (tmp_path / "cur" / "gone").symlink_to(tmp_path / "missing")  # `os.stat` ném như tệp bị xoá giữa chừng
 
     prune_cache(tmp_path, "cur", 100)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["cur", "old", "stray.part"]

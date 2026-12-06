@@ -143,8 +143,8 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   drawings_page_thumbnails: object('@/api/schemas/uploads', 'PageThumbnailsSchema'), // N41 (UX41 U05)
   drawings_rerun_upload: object(INDEX, 'ProgressSchema'), // N51 (K-06) — `Progress` `pending` như #8
   drawings_remove_drawing: EMPTY, // BUG-59/60 (204) — gỡ bản vẽ đang dùng của tầng
-  // NO-885: xem trước lượt gỡ (số chỗ sửa tay sẽ mất). FE chưa có schema → bản strict của harness.
-  drawings_read_removal: object('./strict/drawingRemoval', 'DrawingRemovalStrictSchema'),
+  // NO-885: xem trước lượt gỡ (số chỗ sửa tay sẽ mất); schema FE `.strict()` từ NO-888 (AppFront #161).
+  drawings_read_removal: object('@/api/schemas/drawingRemoval', 'DrawingRemovalPreviewSchema'),
   drawings_cancel_upload: object(INDEX, 'ProgressSchema'), // N53 (K-24) — `Progress` sau huỷ (`failed` + `PIPELINE_CANCELLED`)
   lighting_bake_start_bake: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N42 (LB-01)
   lighting_bake_read_latest: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N43 (LB-01)

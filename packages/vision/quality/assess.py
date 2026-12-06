@@ -29,6 +29,7 @@ from packages.vision.quality.metrics import (
     round_score,
     round_skew,
 )
+from packages.vision.quality.orientation import estimate_orientation, orientation_gray
 from packages.vision.quality.thresholds import (
     Level,
     classify_contrast,
@@ -47,6 +48,7 @@ QUALITY_CODES: Final = (
     "HIGH_NOISE",
     "SKEW_NOT_MEASURED",
     "PERSPECTIVE_DETECTED",
+    "ORIENTATION_ROTATED",
 )
 """Mã chất lượng, cũng là **thứ tự** phát hiện trong báo cáo.
 
@@ -55,6 +57,9 @@ của năm mã cũ (dùng để sắp phát hiện ở `apps/api/quality`) khôn
 `SKEW_NOT_MEASURED` = quá ít đoạn để đo nghiêng (`skewDeg` 0 lúc đó không có nghĩa
 "thẳng"); `PERSPECTIVE_DETECTED` = méo hình thang, "Tự động nắn" (chỉ xoay) không sửa
 được, phải chọn bốn góc (#31). FE nhận mã lạ mà không hỏng (`code` là chuỗi tự do).
+`ORIENTATION_ROTATED` (NO-884) nối sau cùng: ảnh nằm ngang (chữ dài chạy dọc) — `estimate_skew` gấp góc về
+(-45°, 45°] nên ảnh xoay đúng 90° vẫn đo nghiêng 0°. Số đo `orientationDeg` (90 hay 270 = góc nội dung đang xoay theo
+chiều kim đồng hồ) chỉ có khi chiều xoay đủ rõ; 180° không báo. Chỉ cảnh báo, không tự xoay.
 """
 
 Severity = Literal["attention", "poor"]
@@ -179,5 +184,11 @@ def assess(img: RgbImage) -> QualityReport:
         region = _bbox_region(bbox, measurement.width_px, measurement.height_px)
         metrics = {"perspectiveDeg": round_skew(estimate.perspective_deg)}
         findings.append(Finding(QUALITY_CODES[6], perspective, region, metrics))
+
+    orientation = estimate_orientation(orientation_gray(img))
+    if orientation.quarter_turn:
+        angle = orientation.angle_deg
+        metrics = {} if angle is None else {"orientationDeg": float(angle)}
+        findings.append(Finding(QUALITY_CODES[7], "attention", WHOLE_IMAGE, metrics))
 
     return QualityReport(measurement, tuple(findings), frame)

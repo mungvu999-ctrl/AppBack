@@ -87,6 +87,24 @@ DOOR_MAX_WIDTH_MM: Final = 3600
 là cánh WC ~600 mm (bench O3 đòi ≥ 600); 550 chừa sai số đo hộp, bench r4b + F: không ca ĐẠT nào bật (600 bật 3).
 Trần: cửa lùa/hai cánh hợp lệ tới 3600 (K-13a; cửa rộng nhất bench 3117). Cửa sổ không kiểm: dải kính dài có thật
 tới hết tường chủ (O3, cn-11 8,35 m ĐẠT) và hộp hẹp hơn 300 mm đã bị bước dựng thay rộng mặc định."""
+BEDROOM_DOOR_REACH_MM: Final = 300
+"""K-11 A2 `BEDROOM_WITHOUT_DOOR` (chặn): phòng ngủ mà không tâm cửa đi nào cách viền phòng ≤ 300 mm. Mọi phòng ngủ
+có lối vào; dò sót cửa là lỗi im lặng hay gặp nhất. Đo theo khoảng cách hình học tới *mọi* cửa chứ không theo
+`wallIds` (cửa đặt trên tường chung đã gộp khúc nên không nằm trong `wallIds` của phòng: so `wallIds` báo nhầm
+brochure-ch11, ch-11, cn-11). Đo replay origin/main 419130c2, bench 66 + F 29 (88 ca dựng xong): phòng ngủ thật
+sự thiếu cửa cách ≥ 494 mm (ch-14, huge-ch03, syn-can-ho-4pn, syn-penthouse, f-17), phòng bị báo nhầm cách ≤ 147 mm.
+Precision 11/14 = 0,79 (3 ĐẠT bị bật là e-sun-1, f-26, f-28, đều tờ nhiều căn đã `MULTIPLE_PLANS`); trên ca đang
+"Sẵn sàng": 5/5 TRƯỢT, 0 ĐẠT."""
+WINDOWS_MISSING_MIN_ENVELOPE_M: Final = 20.0
+"""K-11 A2 `WINDOWS_MISSING` (chặn): có tường ngoài (`kind="envelope"`) dài tổng ≥ 20 m mà không cửa sổ nào. Căn
+ở hiếm khi kín mít; 0 cửa sổ là bước dò ô mở hỏng. 20 m là chu vi ô 5 x 5 m: nhỏ hơn thì không phải căn hộ. Đo
+replay như `BEDROOM_DOOR_REACH_MM`: 5 ca 0 cửa sổ có tường ngoài ≥ 20 m (e-aka-1, f-20, f-25, nt-04-section TRƯỢT;
+e-aka-3 ĐẠT) → precision 4/5 = 0,80; cả 5 đã `needsReview` nên kiểm này chưa đổi kết luận ca nào (recall thấp)."""
+ROOM_FRAGMENTS_MIN: Final = 5
+"""K-11 A2 `ROOM_FRAGMENTS` (chặn): bước dựng bỏ ≥ 5 mảnh phòng nhỏ hơn `MIN_ROOM_AREA_M2` (`dropped.roomTooSmall`).
+Mạng tường quanh phòng bị cắt vụn nên phòng thật bị mất hay gộp (cn-16: 8 mảnh, 7/9 phòng). Đo replay như trên,
+ngưỡng ≥ 5: 10 ca bật, 8 TRƯỢT / 2 ĐẠT → precision 0,80; trên ca "Sẵn sàng": cn-16 TRƯỢT, 0 ĐẠT. Ngưỡng ≥ 3 chỉ 0,61,
+≥ 8 còn 4/5 nhưng bỏ sót cn-16 nên chọn 5. Số mảnh do `rooms.py` đếm: đổi cách chia phòng (K-13c) thì đo lại."""
 
 
 @dataclass(frozen=True)
@@ -359,6 +377,44 @@ def _room_matches(layer: SpatialLayer, room: Room, values: Sequence[float]) -> b
     return any(_within(value, clear, float(room.area_m2)) for value in values)
 
 
+def _bedroom_without_door(layer: SpatialLayer) -> GeometryCheck | None:
+    """K-11 A2: phòng ngủ không cửa đi nào sát viền (`BEDROOM_DOOR_REACH_MM`) → chặn; `roomIds` theo thứ tự phòng.
+
+    Khác `ROOMS_WITHOUT_DOOR` (đa số phòng thiếu cửa): một phòng ngủ thiếu cửa là đủ. Không cửa nào trong tầng thì
+    mọi phòng ngủ bị tính thiếu (tầng đó đã có `ROOMS_WITHOUT_DOOR`).
+    """
+    bedrooms = [room for room in layer.rooms if room.usage == "bedroom"]
+    centres = [centre for found in _door_centres(layer).values() for centre, _ in found]
+    if not bedrooms:
+        return None
+    doors = shapely.MultiPoint(centres) if centres else None
+    lacking = tuple(
+        room.id
+        for room in bedrooms
+        if doors is None or Polygon([(p.x, p.y) for p in room.outline]).exterior.distance(doors) > BEDROOM_DOOR_REACH_MM
+    )
+    if not lacking:
+        return None
+    return GeometryCheck("BEDROOM_WITHOUT_DOOR", True, {"bedrooms": len(lacking), "roomIds": lacking})
+
+
+def _windows_missing(walls: Sequence[Wall], lines: Sequence[LineString], layer: SpatialLayer) -> GeometryCheck | None:
+    """K-11 A2: tường ngoài dài tổng ≥ `WINDOWS_MISSING_MIN_ENVELOPE_M` mà không cửa sổ nào → chặn."""
+    if any(opening.kind == "window" for opening in layer.openings):
+        return None
+    envelope_m = sum(line.length for wall, line in zip(walls, lines, strict=True) if wall.kind == "envelope") / 1000
+    if envelope_m < WINDOWS_MISSING_MIN_ENVELOPE_M:
+        return None
+    return GeometryCheck("WINDOWS_MISSING", True, {"envelopeM": round(envelope_m, 1)})
+
+
+def _room_fragments(discarded: int) -> GeometryCheck | None:
+    """K-11 A2: bước dựng bỏ ≥ `ROOM_FRAGMENTS_MIN` mảnh phòng quá nhỏ → chặn (`discarded` = `dropped.roomTooSmall`)."""
+    if discarded < ROOM_FRAGMENTS_MIN:
+        return None
+    return GeometryCheck("ROOM_FRAGMENTS", True, {"discardedRooms": discarded})
+
+
 def _room_usage_unknown(rooms: Sequence[Room]) -> GeometryCheck | None:
     """Phần lớn phòng là `other`: bước gán công năng hỏng; chặn từ `UNKNOWN_USAGE_CRITICAL_ROOMS` phòng."""
     if not rooms:
@@ -429,11 +485,13 @@ def geometry_checks(
     label_orientation: Mapping[str, int] | None = None,
     area_notes: Sequence[float] = (),
     area_labels: Sequence[AreaLabel] = (),
+    discarded_rooms: int = 0,
 ) -> tuple[GeometryCheck, ...]:
     """Mọi kiểm hình học đã bật, thứ tự cố định; `scale_basis` (của `layer.json`, vắng = không rõ) đặt dải sai số
     tỉ lệ cho `MULTIPLE_PLANS` và `OPENING_SIZE_IMPLAUSIBLE`, `label_orientation` (cũng của `layer.json`) cho
     `ROTATED_PLAN`, `area_notes` (cũng của `layer.json`) cho `AREA_TEXT_MISMATCH`, `area_labels` (cũng của
-    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`."""
+    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`, `discarded_rooms` (`dropped.roomTooSmall` của `layer.json`) cho
+    `ROOM_FRAGMENTS`."""
     walls = layer.walls
     lines = [_line(wall) for wall in walls]
     found = (
@@ -446,5 +504,8 @@ def geometry_checks(
         _area_text_mismatch(layer, area_notes),
         _opening_size_implausible(layer, scale_basis),
         _room_area_text_mismatch(layer, area_labels, scale_basis),
+        _bedroom_without_door(layer),
+        _windows_missing(walls, lines, layer),
+        _room_fragments(discarded_rooms),
     )
     return tuple(check for check in found if check is not None)

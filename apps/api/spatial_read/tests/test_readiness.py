@@ -593,3 +593,12 @@ def test_notices_of__drops_malformed_items_silently_and_never_raises_geometry_su
     assert notices_of({}, UNREVIEWED) == ()
     out = readiness_of(run=_run(summary={**CLEAN, "noticeChecks": "broken"}), scale_source="human", layer=UNREVIEWED)
     assert (out.state, out.reasons, out.notices) == ("ready", (), None)
+
+
+def test_readiness_k11_a2_checks__geometry_suspect_in_wire_order() -> None:
+    """K-11 A2: ba mã kiểm mới (chặn) đứng sau `ROOM_AREA_TEXT_MISMATCH` theo `GEOMETRY_CHECK_ORDER`, mã lạ đứng sau."""
+    codes = ["NEW_CODE", "ROOM_FRAGMENTS", "WINDOWS_MISSING", "BEDROOM_WITHOUT_DOOR", "OPEN_ENVELOPE"]
+    summary = {"hasCritical": True, "criticalCount": 5, "lowConfidence": {}, "criticalChecks": codes}
+    out = readiness_of(run=_run(summary=summary), scale_source="human", layer=UNREVIEWED)
+    assert (out.state, out.reasons) == ("needsReview", ("geometrySuspect",))
+    assert out.checks == ("OPEN_ENVELOPE", "BEDROOM_WITHOUT_DOOR", "WINDOWS_MISSING", "ROOM_FRAGMENTS", "NEW_CODE")

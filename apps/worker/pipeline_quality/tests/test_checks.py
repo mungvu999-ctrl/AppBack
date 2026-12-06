@@ -38,7 +38,7 @@ def _box(x0: float, y0: float, x1: float, y1: float) -> list[tuple[XY, XY]]:
 
 
 def _room(
-    index: int, x0: int, y0: int, x1: int, y1: int, *, usage: str = "bedroom", wall_ids: tuple[str, ...] = ()
+    index: int, x0: int, y0: int, x1: int, y1: int, *, usage: str = "livingRoom", wall_ids: tuple[str, ...] = ()
 ) -> Room:
     return Room.model_validate(
         {
@@ -514,3 +514,85 @@ def test_room_area_mismatch__room_ids_worst_first() -> None:
     detail = _room_area(layer, *labels)
     assert detail is not None
     assert detail["roomIds"] == (layer.rooms[1].id, layer.rooms[0].id)
+
+
+def _bedrooms(rooms: tuple[Room, ...], doors: tuple[Opening, ...], walls: tuple[Wall, ...]) -> dict[str, object] | None:
+    """Chi tiết `BEDROOM_WITHOUT_DOOR` (K-11 A2) của lớp dựng tay, vắng → `None`."""
+    found = [c for c in geometry_checks(_layer(walls, rooms, doors)) if c.code == "BEDROOM_WITHOUT_DOOR"]
+    assert all(c.critical for c in found)
+    return dict(found[0].detail) if found else None
+
+
+def test_bedroom_without_door__critical_with_room_ids() -> None:
+    """Phòng ngủ thứ hai cách mọi cửa 4,5 m: chặn, `roomIds` chỉ phòng thiếu; phòng khách không bị xét."""
+    walls = _walls(*_box(0, 0, 10000, 4000), ((5000, 0), (5000, 4000)))
+    rooms = (
+        _room(1, 0, 0, 5000, 4000, usage="bedroom", wall_ids=(walls[0].id,)),
+        _room(2, 5000, 0, 10000, 4000, usage="bedroom", wall_ids=(walls[0].id,)),
+        _room(3, 5000, 0, 10000, 4000),
+    )
+    assert _bedrooms(rooms, (_door(walls[0].id),), walls) == {"bedrooms": 1, "roomIds": (rooms[1].id,)}
+
+
+def test_bedroom_door_on_a_neighbour_wall_still_counts() -> None:
+    """Cửa nằm trên tường chung (không có trong `wallIds` của phòng) nhưng sát viền: phòng ngủ có lối vào."""
+    walls = _walls(*_box(0, 0, 5000, 4000), ((2500, 0), (2500, 4000)))
+    rooms = tuple(
+        _room(i, 2500 * i, 0, 2500 * i + 2500, 4000, usage="bedroom", wall_ids=(walls[0].id,)) for i in range(2)
+    )
+    assert _bedrooms(rooms, (_door(walls[4].id, 1600),), walls) is None  # tâm (2500, 2000): đúng viền cả hai phòng
+
+
+@pytest.mark.parametrize(("gap", "flagged"), [(300, False), (301, True)])
+def test_bedroom_door_reach_boundary(gap: int, flagged: bool) -> None:
+    """Tâm cửa cách viền đúng `BEDROOM_DOOR_REACH_MM` (300 mm) vẫn tính là sát viền."""
+    walls = _walls(*_box(0, 0, 5000, 4000), ((5000 + gap, 0), (5000 + gap, 4000)))
+    room = _room(1, 0, 0, 5000, 4000, usage="bedroom", wall_ids=(walls[0].id,))
+    assert (_bedrooms((room,), (_door(walls[4].id, 1600),), walls) is not None) is flagged
+
+
+def test_bedroom_without_any_door_in_layer() -> None:
+    """Tầng không ô mở nào: mọi phòng ngủ thiếu cửa; không phòng ngủ thì không bật."""
+    walls = _walls(*_box(0, 0, 5000, 4000))
+    room = _room(1, 0, 0, 5000, 4000, usage="bedroom")
+    assert _bedrooms((room,), (), walls) == {"bedrooms": 1, "roomIds": (room.id,)}
+    assert _bedrooms((_room(1, 0, 0, 5000, 4000),), (), walls) is None
+
+
+def _envelope_layer(windows: int, *, envelope_mm: int = 8000) -> SpatialLayer:
+    """Tường ngoài `envelope_mm` x `envelope_mm` (chu vi 4 x `envelope_mm`) cùng `windows` cửa sổ."""
+    walls = tuple(w.model_copy(update={"kind": "envelope"}) for w in _walls(*_box(0, 0, envelope_mm, envelope_mm)))
+    openings = tuple(_opening(i, walls[0].id, 900, kind="window", swing="sliding") for i in range(windows))
+    return _layer(walls, (), openings)
+
+
+@pytest.mark.parametrize(
+    ("windows", "side_mm", "flagged"),
+    [(0, 5000, True), (0, 4999, False), (1, 8000, False), (0, 1000, False)],  # 4 x 5 m = 20 m đúng ngưỡng
+)
+def test_windows_missing__envelope_length_threshold(windows: int, side_mm: int, flagged: bool) -> None:
+    found = [c for c in geometry_checks(_envelope_layer(windows, envelope_mm=side_mm)) if c.code == "WINDOWS_MISSING"]
+    assert bool(found) is flagged
+    assert all(c.critical and dict(c.detail) == {"envelopeM": round(4 * side_mm / 1000, 1)} for c in found)
+
+
+def test_windows_missing__only_envelope_walls_count() -> None:
+    """Tường trong (không `envelope`) dài tới đâu cũng không đủ để đòi cửa sổ."""
+    walls = _walls(*_box(0, 0, 20000, 20000))
+    assert not [c for c in geometry_checks(_layer(walls)) if c.code == "WINDOWS_MISSING"]
+
+
+@pytest.mark.parametrize(("discarded", "flagged"), [(0, False), (4, False), (5, True), (9, True)])
+def test_room_fragments__threshold(discarded: int, flagged: bool) -> None:
+    layer = _layer(_walls(*_box(0, 0, 5000, 4000)))
+    found = [c for c in geometry_checks(layer, discarded_rooms=discarded) if c.code == "ROOM_FRAGMENTS"]
+    assert [(c.critical, dict(c.detail)) for c in found] == ([(True, {"discardedRooms": discarded})] if flagged else [])
+
+
+def test_build_report__room_fragments_reach_wire_and_critical_flag() -> None:
+    layer = _layer(_walls(*_box(0, 0, 5000, 4000)))
+    report = build_report(
+        run_id="run_01", revision=1, layer=layer, level_id=_LEVEL, threshold=Decimal("0.7"), discarded_rooms=6
+    )
+    assert report.has_critical
+    assert b'{"code":"ROOM_FRAGMENTS","critical":true,"detail":{"discardedRooms":6}}' in report.to_json_bytes()

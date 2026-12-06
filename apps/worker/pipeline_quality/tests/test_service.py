@@ -399,6 +399,7 @@ async def test_run_quality_records_summary_clean(
     BENCH3D-01: lớp mẫu là các mẩu tường rời, phòng không được vỏ bao → kiểm hình học `critical`
     bật `hasCritical` dù toàn vẹn sạch; `criticalCount` đếm chúng, tóm tắt liệt kê mã kiểm như `quality.json`.
     BENCH3D-08: 48 tường mẫu nối đuôi dài 48 m, quá `PLAN_MAX_SPAN_MM` → thêm `MULTIPLE_PLANS`.
+    K-11 A2: phòng ngủ mẫu không cửa nào sát viền → thêm `BEDROOM_WITHOUT_DOOR`.
     """
     arranged = await open_run_at_quality(db_sessionmaker, local_storage, fake_clock)
 
@@ -412,7 +413,7 @@ async def test_run_quality_records_summary_clean(
         "hasCritical": True,
         "criticalCount": sum(1 for check in cast("list[dict[str, object]]", artifact["checks"]) if check["critical"]),
         "lowConfidence": artifact["lowConfidence"],
-        "checks": ["OPEN_ENVELOPE", "MULTIPLE_PLANS", "ROOMS_WITHOUT_DOOR"],
+        "checks": ["OPEN_ENVELOPE", "MULTIPLE_PLANS", "ROOMS_WITHOUT_DOOR", "BEDROOM_WITHOUT_DOOR"],
         "criticalChecks": [
             check["code"] for check in cast("list[dict[str, object]]", artifact["checks"]) if check["critical"]
         ],
@@ -436,6 +437,7 @@ async def test_run_quality_records_scale_basis_from_layer_json(
         label_orientation={"vertical": 4, "horizontal": 0},
         area_notes=(900.0,),
         page_unavailable=True,
+        dropped={**sample_built(arranged.level_id).dropped, "roomTooSmall": 6},
     )
     room = built.layer.rooms[0]
     centre = Polygon([(p.x, p.y) for p in room.outline]).representative_point()
@@ -450,6 +452,7 @@ async def test_run_quality_records_scale_basis_from_layer_json(
     assert "ROTATED_PLAN" not in cast("list[str]", summary["criticalChecks"])
     assert "AREA_TEXT_MISMATCH" in cast("list[str]", summary["criticalChecks"])  # BENCH3D-24: số m² của `layer.json`
     assert "ROOM_AREA_TEXT_MISMATCH" in cast("list[str]", summary["checks"])  # K-16: nhãn m² có vị trí của `layer.json`
+    assert "ROOM_FRAGMENTS" in cast("list[str]", summary["criticalChecks"])  # K-11 A2: `dropped.roomTooSmall` tới kiểm
     assert cast("list[str]", summary["criticalChecks"])[-1] == "PAGE_RASTER_UNAVAILABLE"  # L2-N02: cờ của `layer.json`
 
     broken = await open_run_at_quality(db_sessionmaker, local_storage, fake_clock)

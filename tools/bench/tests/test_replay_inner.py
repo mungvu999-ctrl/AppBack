@@ -57,9 +57,10 @@ class Built:
 
 
 class NewBuilt(Built):
-    """Bản có `area_notes`."""
+    """Bản có `area_notes` và bộ đếm `dropped`."""
 
     with_notes = True
+    dropped: ClassVar[dict[str, int]] = {"roomTooSmall": 7}
 
 
 def make_steps(**over: Any) -> inner.Steps:
@@ -161,6 +162,7 @@ def test_replay_completed_writes_api_shaped_layer(tmp_path: Path) -> None:
     assert calls["report"]["threshold"] == Decimal("0.4")
     assert calls["report"]["area_notes"] == (3.0,)
     assert "area_labels" not in calls["report"]  # K-16: lớp dựng (giả) không có `area_labels` thì không truyền
+    assert calls["report"]["discarded_rooms"] == 7  # K-11 A2: `dropped.roomTooSmall` của lớp dựng
     assert calls["merge_args"][0] == ("LAYER", 3000)
 
 
@@ -170,6 +172,7 @@ def test_replay_old_worktree_without_optional_hooks(tmp_path: Path) -> None:
     steps = make_steps(not_a_floor_plan=None, built_layer_cls=Built, build_layer=lambda **kw: Built(False))
     res, _ = run_replay(tmp_path, steps, settings=settings, ppm=None)
     assert res["status"] == "completed"
+    assert "discarded_rooms" not in CALLS["report"]  # K-11 A2: lớp dựng cũ không có `dropped` thì không truyền
 
 
 def test_replay_vector_page_depends_on_file(tmp_path: Path) -> None:

@@ -48,6 +48,9 @@ GEOMETRY_CHECK_ORDER: Final = (
     "PAGE_RASTER_UNAVAILABLE",
     "OPENING_SIZE_IMPLAUSIBLE",
     "ROOM_AREA_TEXT_MISMATCH",
+    "BEDROOM_WITHOUT_DOOR",
+    "WINDOWS_MISSING",
+    "ROOM_FRAGMENTS",
 )
 """Thứ tự `readiness.checks` trên dây (BENCH3D-09); mã lạ đứng sau, giữ thứ tự của lượt."""
 

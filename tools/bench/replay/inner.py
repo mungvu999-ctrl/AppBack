@@ -184,6 +184,8 @@ def _quality(steps: Steps, built: Any, layer: Any, ctx: Json, st: Json, out: Pat
     """Báo cáo chất lượng của pipeline (ghi `run-quality.json`) và bản tóm tắt như `quality.run_quality`."""
     # BENCH3D-24 `area_notes`, K-16 `area_labels`: mã cũ không nhận các khoá này
     extra = {key: getattr(built, key) for key in ("area_notes", "area_labels") if hasattr(built, key)}
+    if hasattr(built, "dropped"):  # K-11 A2 `ROOM_FRAGMENTS`: số mảnh phòng quá nhỏ bị bỏ
+        extra["discarded_rooms"] = built.dropped.get("roomTooSmall", 0)
     report = steps.build_report(
         run_id=ctx["run"]["id"], revision=1, layer=layer, level_id=ctx["levelId"],
         threshold=Decimal(st["confidenceThreshold"]), scale_basis=built.scale_basis,

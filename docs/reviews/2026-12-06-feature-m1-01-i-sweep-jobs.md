@@ -109,3 +109,85 @@ Nếu chỉ thêm dòng nợ (tài liệu), phiên recheck chỉ cần xem diff 
 lượt CI mới.
 
 Phiên này không sửa mã, không merge, không đổi PR.
+
+## Rà lại delta 121d8f82
+
+- Ngày: 2026-12-06 · Reviewer: phiên /merge-review độc lập · Commit đầu nhánh: 121d8f82ef99 (base PR vẫn
+  `feature/m1-01-h-worker-task` = 59fb3865).
+- Delta: `git diff 0103ec98 121d8f82` — 1 commit `fix(model_export): sweep survives a failed delete, ranks only unpruned`
+  (70 ký tự, trailer `Prompt: M1-01` + `Co-Authored-By`), 4 tệp +70/−10: `jobs.py`, `settings.py`, `tests/test_jobs.py`,
+  `changes/M1-01.md`. Không chạm tệp cấm; không `pragma`/`type: ignore`/`noqa`/`skip`/`xfail` mới.
+- Phạm vi kiểm: fast + CI — https://github.com/mungvu999-ctrl/AppBack/actions/runs/47624073777 (`workflow_dispatch`,
+  headSha 121d8f82ef99 = đầu nhánh, `conclusion: success`, **20/20 job đạt**: changes, lint, typecheck, build, perf,
+  contract, unit + 2 shard, integration + 5 shard, ml + 3 shard, coverage). Chờ bằng `gh run watch 47624073777
+  --exit-status` (mã thoát 0). Không chạy `run.sh verify` trên máy (R-33b).
+- Độ phủ (job `coverage` cùng lượt, `coverage_gate: đạt`): tổng dòng 99,40 % · nhánh 97,59 %; `apps/api/model_export`
+  99,47 % / 96,88 %, `apps/worker/model_export` 100 % / 100 %. `case_gate: đạt` — `sweep_model_exports` J01, J06.
+- Job `commits` không chạy với dispatch: reviewer chạy `.githooks/commit-msg` trên thông điệp 121d8f82 — mã thoát 0.
+
+### Đối chiếu 5 finding P3 của lượt đầu
+
+| # | ID | Trạng thái | Bằng chứng |
+|---|---|---|---|
+| 1 | RES-04 | **Đã sửa** (phần rò còn lại ghi NO-914) | `jobs.py:121-128` `_delete_objects` bọc từng `delete_prefix`, `except (AppError, OSError)` → `_log.warning("model_export_delete_failed", export_id, error=tên lớp)` rồi đi tiếp. Bắt đúng lớp: `S3Storage._s3_errors` đổi lỗi kết nối/5xx và `DeleteObjects` sót object thành `DEPENDENCY_UNAVAILABLE` (`AppError`); `LocalDiskStorage` qua `disk_errors` (503 hoặc `OSError` gốc). Test mới `test_sweep_model_exports__delete_fails` (Postgres + kho đĩa thật, chỉ `delete_prefix` của lượt đầu bị thay bằng hàm ném 503): lượt quét không hỏng, `failed == 2`, object lượt đầu còn, lượt sau đã xoá, đúng một log cảnh báo. Gốc (không có hàng chờ xoá bền) ghi `NO-914` (P3, chủ M1-01, mở) ở `changes/M1-01.md:240-243` — mã mới, chưa dùng trên `origin/main`. |
+| 2 | TEST-01 | **Đã sửa** | J06 thêm `reclaimed`: `running`, `created_at` 1 giờ trước, `started_at = now` (factory nhận `started_at`); khẳng định vẫn `running` và `result.failed` vẫn `2`. Đột biến "chốt mọi `running`" và "đo từ `created_at`" nay đều làm test đỏ. |
+| 3 | OPS-02 | **Đã sửa** | `settings.py:22-24`: trần đo từ `started_at`, phải lớn hơn `MODEL_EXPORT_TIMEOUT_S` (270 s — khớp `DEFAULT_TIMEOUT_S = 270.0`, `apps/worker/model_export/settings.py:16`) cộng tải gói/ghi kho, hai trần chỉnh cùng nhau. Chữ "300 s" sai đã bỏ. |
+| 4 | PERF-03 | **Đã sửa phần xếp hạng** | `_PRUNE_DONE` (`jobs.py:55-61`) lọc `status = 'done' AND NOT pruned` **trước** `row_number()`, rồi `rn > :keep`. Phần quét không chỉ mục còn lại → Nit #2 dưới. |
+| 5 | DB-05 | **Đã ghi giao kèo** | `changes/M1-01.md:178-180` (mục "Lát M1-i"): bản `done` đã dọn vẫn giữ chỗ `uq_model_exports_fingerprint`; N62 gặp bản `done` cùng vân tay đã dọn phải chuyển `superseded` rồi mới mở lượt mới, không trả bản không còn GLB. N63/N64 chưa nêu → Nit #3. |
+
+### Thứ hạng `_PRUNE_DONE` mới so với bản cũ
+
+Gọi U = dòng `done` chưa dọn, P = dòng `done` đã dọn của một dự án. Bản cũ chọn u ∈ U khi `rank_all(u) > keep`, bản mới khi
+`rank_U(u) > keep`; `rank_all(u) = rank_U(u) + #{p ∈ P mới hơn u}`, nên bản cũ luôn chọn tập **chứa** tập của bản mới, và
+hai bản khác nhau chỉ khi có p ∈ P mới hơn một u nằm trong `keep` bản chưa dọn mới nhất.
+
+Bất biến: mỗi p ∈ P có ≥ `keep` dòng thuộc U mới hơn nó. Khi p bị dọn, nó có ≥ `keep` dòng `done` mới hơn; một dòng U chỉ
+rời U khi chính nó bị dọn — tức khi có ≥ `keep` dòng U mới hơn nữa — nên số dòng U mới hơn p không bao giờ rơi dưới `keep`
+(quy nạp theo thứ tự dọn). Theo `state.py`, `done` không chuyển sang trạng thái nào khác (`supersede` chỉ nhận
+`queued|running`), dòng không bị xoá lẻ, `pruned` không bị gỡ; giao kèo M1-j chỉ đưa dòng **đã dọn** ra khỏi `done`, mà bản
+mới không đếm dòng đã dọn. Lượt về `done` muộn (`created_at` cũ) cũng giữ bất biến. Vậy với `keep` không tăng, mọi u cũ hơn
+một p đều có `rank_U(u) > keep` ở cả hai bản: **hai câu chọn đúng cùng tập dòng**.
+
+Chỉ khác khi người vận hành **tăng** `MODEL_EXPORT_KEEP_DONE` (vd. 5 → 10): bản cũ vẫn đếm 5 dòng đã dọn và dọn tiếp dòng
+còn object ở hạng 6–10 theo `rank_U`; bản mới giữ đủ 10 bản còn object — đúng ý "giữ object của N bản `done` mới nhất"
+hơn. Không phải hồi quy. J06 khẳng định lượt quét thứ hai là no-op (`pruned == 0`) trên đúng tình huống có dòng đã dọn
+nằm cạnh 5 dòng giữ.
+
+### Finding mới
+
+| # | Mức | ID | Mô tả | Vị trí | Đề xuất |
+|---|---|---|---|---|---|
+| 1 | Nit | R-02 | Docstring `_PRUNE_DONE` khẳng định "bản đã dọn luôn cũ hơn 5 bản giữ, nên thứ hạng không đổi" — đúng nhưng chỉ khi `keep` không tăng (xem trên), và chép cứng "5" thay vì `model_export_keep_done`. | `apps/api/model_export/jobs.py:62-64` | "… cũ hơn `keep` bản giữ khi `keep` không tăng; tăng `keep` thì giữ thêm bản còn object". |
+| 2 | Nit | PERF-03 | Sau sửa, cửa sổ chỉ đánh số dòng chưa dọn, nhưng vẫn không có chỉ mục cho `status`/`pruned`: mỗi 5 phút Postgres vẫn đọc mọi dòng `model_exports` (lọc `done AND NOT pruned`, cũng như `_FAIL_STALLED`/`_CLEAN_SUPERSEDED`). Chi phí đọc vẫn tuyến tính theo lịch sử, chỉ phần sắp xếp đã theo việc cần làm. | `apps/api/model_export/jobs.py:44-69` | Khi lát M1-j thêm migration: chỉ mục partial (vd. `(project_id, created_at DESC, id DESC) WHERE status = 'done' AND NOT pruned`, và `(status, updated_at) WHERE status IN ('queued','running','superseded')`). Không chặn. |
+| 3 | Nit | DB-05 | Giao kèo M1-j chỉ nói N62; N63/N64 (đọc trạng thái/tải GLB theo id cũ) gặp bản đã dọn chưa có luật (lượt đầu gợi ý 410/404). | `changes/M1-01.md:178-180` | Thêm nửa câu: N63/N64 trả lỗi rõ cho bản `report_summary.pruned`. |
+| 4 | Nit | RES-04 | `_delete_objects` không bắt `S3Error` 4xx (`AccessDenied`, `NoSuchBucket`) — `_s3_errors` cố ý để lỗi cấu hình nổi lên, nên lỗi đó vẫn dừng vòng xoá và các tiền tố sau thành rác như trước. Hợp lý (cấu hình sai thì mọi lần xoá cùng hỏng, nổi lên để người vận hành thấy) nhưng NO-914 chỉ nói "kho chết". | `apps/api/model_export/jobs.py:126-128`; `changes/M1-01.md:240` | Ghi thêm vào NO-914 rằng lỗi cấu hình kho cố ý không bắt. |
+
+Nit #6–#9 của lượt đầu không đổi (không sửa, như đã chấp nhận). Không P0/P1/P2/P3 mới. NO-930 được dẫn ở NO-914 có trên
+`origin/main` (`changes/FIX-NO811.md:54`); nhánh xếp chồng chưa có tệp đó, sẽ có sau khi rebase lên `main`.
+
+### Điểm
+
+| Miền | Trọng số | Điểm | Tích |
+|---|---|---|---|
+| SEC | 25% | 5 | 1,25 |
+| CON | 15% | 5 | 0,75 |
+| LOG | 15% | 5 | 0,75 |
+| PERF | 10% | 4,5 (Nit mới #2) | 0,45 |
+| RES | 10% | 5 (NO-914 ghi gốc; Nit mới #4) | 0,50 |
+| DB, API | 10% | 5 (Nit mới #3) | 0,50 |
+| TEST | 7% | 5 | 0,35 |
+| OBS, OPS | 5% | 5 | 0,25 |
+| MNT | 3% | 5 (Nit mới #1) | 0,15 |
+
+Tổng: 4,95 / 5
+
+### PHÁN QUYẾT (delta 121d8f82): APPROVE
+
+Cả 5 P3 của lượt đầu được xử lý đúng gốc hoặc ghi nợ có nguyên nhân gốc (NO-914, P3, mở — không chặn theo R-38); thứ hạng
+`_PRUNE_DONE` mới chọn đúng cùng tập dòng với bản cũ dưới máy trạng thái hiện có (khác duy nhất khi tăng `keep`, theo hướng
+đúng hơn); không có lỗi mới mức P3 trở lên. CI xanh 20/20 trên đúng 121d8f82, `coverage_gate` và `case_gate` đạt.
+
+Điều kiện để merge giữ nguyên lượt đầu: PR #201 rồi #202 vào `main` trước; rebase nhánh lên `main`, đổi base PR #204 sang
+`main`, CI của PR xanh trên SHA đầu nhánh mới (gồm job `commits`). Nit không chặn.
+
+Phiên này không sửa mã, không merge, không đổi PR.

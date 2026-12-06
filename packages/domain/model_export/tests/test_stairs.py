@@ -138,3 +138,13 @@ def test_stairs_plan__first_tread_near_base_last_near_top() -> None:
     assert treads[0]["c"][1] > treads[-1]["c"][1]
     assert treads[0]["c"][2] < treads[-1]["c"][2]
     assert treads[0]["angle"] == pytest.approx(-math.pi / 2)
+
+
+def test_stairs_plan__missing_editor_tread_recorded_once() -> None:
+    """Mặc định editor của mặt bậc thiếu trong gói → một bản ghi vật liệu cho cầu thang, không một bản mỗi mặt bậc."""
+    editor = {"defaultStyle": "s", "styles": {"s": {"stairTread": "library:gone"}}}
+    book = RecordBook()
+    plan = stairs_plan([_stair()], LEVEL, UPPER, MaterialResolver({}, {}, editor, "s"), book)
+    treads = [b for b in plan.assemblies[0]["boxes"] if "_Tread" in b["name"]]
+    assert {b["material"] for b in treads} == {"library:gone"}
+    assert [r.kind for r in book.records] == ["material", "stair"]

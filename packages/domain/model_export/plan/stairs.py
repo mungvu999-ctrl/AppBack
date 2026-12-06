@@ -29,6 +29,7 @@ from shapely.geometry import Polygon
 from packages.domain.model_export import defaults
 from packages.domain.model_export.materials import MaterialResolver, Role
 from packages.domain.model_export.records import RecordBook
+from packages.domain.model_export.units import rounded
 
 TREAD_T_M: Final = 0.04
 """Mặt bậc dày 40 mm (giá trị prototype-v2)."""
@@ -145,8 +146,8 @@ class _Flight:
         entry: dict[str, Any] = {
             "name": f"{self.name}_{part}",
             "parent": self.name,
-            "c": _r3(x, y, z),
-            "size": _r3(*size),
+            "c": rounded(x, y, z),
+            "size": rounded(*size),
             "angle": round(self.angle, 6),
             "material": material,
             "props": {"prov_assembly": "default"},
@@ -209,10 +210,7 @@ def _stair(
     """Assembly một vế thẳng: mặt bậc, 2 cốn, kính lan can + tay vịn hai bên; trả kèm đa giác chân thang."""
     fl = _flight(f, rise)
 
-    def mat(role: Role) -> str:
-        """Khoá vật liệu theo vai trò (cầu thang không mang vật liệu trong tài liệu)."""
-        return materials.resolve(None, role, level_id, f["id"], book)
-
+    mat = materials.picker(level_id, f["id"], book)
     hw, length = fl.axes["width"] / 2, fl.axes["length"]
     footprint = Polygon([fl.at(0, -hw), fl.at(length, -hw), fl.at(length, hw), fl.at(0, hw)])
     assembly = {
@@ -237,8 +235,3 @@ def _stair(
         "boxes": _flight_boxes(fl, mat),
     }
     return assembly, footprint
-
-
-def _r3(*xs: float) -> list[float]:
-    """Làm tròn 6 chữ số để plan.json tất định."""
-    return [round(x, 6) for x in xs]

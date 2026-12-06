@@ -126,3 +126,17 @@ def test_floor_helpers() -> None:
     plain = MaterialResolver(PACK, SCENE)
     assert not plain.is_outdoor({"finish": "decking"})
     assert not plain.style_fallback
+
+
+def test_picker__each_role_resolved_once_per_entity() -> None:
+    """Mặc định editor thiếu trong gói: `picker` ghi sổ một lần dù hỏi nhiều lần; thực thể khác ghi riêng."""
+    editor = {"defaultStyle": "s", "styles": {"s": {"stairTread": "library:gone"}}}
+    mr, book = MaterialResolver(PACK, SCENE, editor, "s"), RecordBook()
+    pick = mr.picker("L", "F-1", book)
+    assert [pick("stair_tread") for _ in range(3)] == ["library:gone"] * 3
+    assert pick("metal") == "default:metal"
+    mr.picker("L", "F-2", book)("stair_tread")
+    assert [(r.id, r.status, r.severity) for r in book.records] == [
+        ("F-1", "degraded", "major"),
+        ("F-2", "degraded", "major"),
+    ]

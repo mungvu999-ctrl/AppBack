@@ -103,3 +103,76 @@ thật.
 
 Điều kiện merge: merge đúng `a3fa5409` (squash), hoặc một HEAD mới có CI xanh. Nếu HEAD đổi vì sửa #1–#4, phiên recheck
 đọc delta và lượt CI mới.
+
+## Rà lại delta be0ae683
+
+- Ngày: 2026-12-06 · Reviewer: phiên /merge-review (lượt rà lại) · Commit đầu nhánh mới: `be0ae683bb36`, đúng một
+  commit trên `a3fa5409`: `fix(model_export): N62 returns the inserted row, documents 200 path`, có trailer
+  `Prompt: M1-01`. Cây làm việc sạch. Delta `git diff a3fa5409 be0ae683`: 5 tệp, +54/−15 (`service.py`,
+  `router.py`, `test_routes.py`, `changes/M1-01.md`, `docs/contracts/openapi.json` +10).
+- Cổng: phạm vi fast + CI. Không chạy `verify` trên máy (R-33b). CI `47634734700` trên đúng `be0ae683` mã thoát 0
+  (`gh run watch --exit-status`): 20/20 job `success`. `Commits` `47634734706` đạt, `CodeQL` `47634734683` đạt.
+  (https://github.com/mungvu999-ctrl/AppBack/actions/runs/47634734700)
+- Độ phủ (job `coverage` của run trên): tổng 99,40% dòng · 97,60% nhánh; `apps/api/model_export` 99,74% / 97,92%.
+  `case_gate` đạt: N62 đủ C01 C04–C08 C12–C14 C17 C25 (C16 miễn), N63 và N64 như lượt đầu.
+- openapi: job `typecheck` chạy `python -m apps.api.core.openapi --out /tmp/openapi.json --compare
+  docs/contracts/openapi.json`, bước 8 `đạt`. Vậy bản xuất từ mã khớp đúng tệp đã commit, gồm cả ngả `200` mới.
+  Job `contract`: H1 H3 H4 H5 đạt, `tools.ci.h2` đạt (121 thao tác, 2738 ví dụ, 0 hỏng).
+- `openapi.json` là tệp chỉ người điều phối sửa. Ở đây nó là hệ quả của `responses={200: …}` mà finding #4 yêu cầu, và
+  bước 8 xác nhận nó trùng với bản xuất từ mã. Tôi chấm theo nội dung như lượt đầu.
+
+### Kiểm từng finding
+
+| # lượt đầu | Trạng thái | Bằng chứng |
+|---|---|---|
+| 1 CON-01 | **đóng** | `_INSERT` có `RETURNING id, status, quality, fingerprint, snapshot_revisions, report_summary, created_at, started_at, ended_at, failure_code, glb_bytes` (`service.py:62-63`). Danh sách này trùng đúng tên và thứ tự cột với `_SELECT` (`:51-54`). `_wire` đọc theo tên (`row._asdict()`), nên chỉ cần tên khớp, và tên khớp. `.one()` gọi trước `commit`, bên trong khối `try` (`:155`), nên kết quả đã nạp xong trước khi khoá xact nhả. Lỗi ở `execute`, `.one()`, `on_after_commit` hay `commit` đều rơi vào `except BaseException` → `storage.delete(key)` (`:158-160`). Ngả này có test `test_model_export_start_export__unexpected_error` (500, không còn dòng, không còn object). `start_export` không còn đọc lại `_LIVE` sau commit (`:186-189`). `_LIVE` chỉ còn dùng cho nhánh cache 200 trong khoá. Cửa sổ `NoResultFound` sau commit đã hết. |
+| 2 TEST-02 | **đóng** | `assert sorted(...) == [200, 202]` (`test_routes.py:157`). Khoá là `pg_advisory_xact_lock` (`packages/db/locks.py:13`), mà mỗi câu lệnh trong READ COMMITTED lấy snapshot mới. Vì vậy lượt sau, khi lấy được khoá, luôn thấy dòng lượt trước đã commit. Kết quả là tất định, không chập chờn. CI xanh. |
+| 3 TEST-01 | **đóng** | C01 kiểm `content-type == "model/gltf-binary"`, `cache-control == "private, max-age=600"`, và `content-disposition` bắt đầu bằng `attachment`, có chứa `model.glb` (`:259-262`). Ca `report.json` của lượt `blocked` có object → `(200, b"{}", "application/json")` (`:281-285`). |
+| 4 API-04 | **đóng** | `router.py:30` `responses={200: {"model": ModelExport}}`. `openapi.json` thêm khối `"200"` với `$ref ModelExport`, `description: "OK"`. Bước 8 so bản xuất và tệp commit: đạt. |
+| 5 PERF-04 / CON-03 | **đóng một phần** | `canonical_json` chạy qua `asyncio.to_thread` (`:141`), không còn chặn vòng sự kiện. Hàm thuần (`json.dumps`), `snap.body` thuộc riêng request, nên không có tranh chấp. Phần ghi kho trong khoá được giữ có chủ ý. Lý do ghi ở docstring `start_export` và `changes/M1-01.md`: tách ra thì hai N62 cùng dấu vân sẽ ghi hai snapshot. Lý do đứng được với một nút bấm, nhưng vẫn chưa có số đo cỡ snapshot thật mà lượt đầu đề nghị. Phần dư còn mở ở mức P3 (xem bên dưới). |
+| 6 Nit MNT-02 | mở (không sửa, đúng như tác giả báo) | Vẫn nhập `bake_broker` từ `apps.api.lighting_bake.tests._helpers`. Cần FIX điều phối (R-27). |
+| 7 Nit OPS | **đóng** | `changes/M1-01.md`: "Nâng SHA ngay trong PR này theo giao việc của người điều phối (… tiền lệ #203)". Mục cũng ghi đủ các sửa theo review. |
+
+### Finding của delta
+
+| # | Mức | ID | Mô tả | Vị trí | Đề xuất |
+|---|---|---|---|---|---|
+| 8 | P3 | PERF-04 / CON-03 | Phần dư của #5: N62 vẫn giữ giao dịch, khoá tư vấn và một kết nối pool trong lúc `storage.put` `snapshot.json` (trần 64 MiB). Lý do chống ghi đôi là hợp lệ, nhưng chưa có số đo cỡ body thật. | `apps/api/model_export/service.py:142`, docstring `start_export` | Lấy cỡ `snapshot.json` của dự án lớn nhất từ chuỗi f14 (NO-913) và ghi vào `changes/M1-01.md`. Nếu vượt cỡ MB, chuyển sang khuôn "chèn `queued` → commit → ghi kho" ở lát sau. |
+| 9 | Nit | R-07 / MNT-02 | Danh sách cột trong `RETURNING` của `_INSERT` lặp lại nguyên văn danh sách cột của `_SELECT`. Thêm cột vào `_SELECT` mà quên `_INSERT` thì 202 và 200 sẽ lệch nhau (chỉ có `model_validate` bắt được khi cột bắt buộc). | `apps/api/model_export/service.py:51-63` | Tách `_COLUMNS` dùng chung: `_SELECT = "SELECT " + _COLUMNS + …`, `_INSERT = … + " RETURNING " + _COLUMNS`. |
+
+Không thấy lỗi mới nào khác do delta gây ra:
+- **SEC**: không đổi ranh giới quyền.
+- **LOG**: 202 dựng từ dòng thật, `stale=False`, `counts={}`, `issues=[]` như trước.
+- **CON**: thứ tự `INSERT` → hẹn task → `commit` giữ nguyên, task vẫn gửi sau commit.
+- **TEST**: các phép kiểm mới chặt hơn và không phụ thuộc thời gian thật.
+- Không có `pragma`, `type: ignore`, `noqa`, `skip`/`xfail` mới. Không có nợ mới cần dòng `NO-`: #8 là phần dư P3 của một
+  finding không chặn, gắn với NO-913 đang mở.
+
+### Điểm sau delta
+
+| Miền | Trọng số | Điểm | Tích |
+|---|---|---|---|
+| SEC | 25% | 5 | 1,25 |
+| CON | 15% | 5 (#1 đóng) | 0,75 |
+| LOG | 15% | 5 | 0,75 |
+| PERF | 10% | 4 (P3 #8) | 0,40 |
+| RES | 10% | 5 | 0,50 |
+| DB, API | 10% | 5 (#4 đóng) | 0,50 |
+| TEST | 7% | 5 (#2, #3 đóng) | 0,35 |
+| OBS, OPS | 5% | 5 | 0,25 |
+| MNT | 3% | 5 (Nit #6, #9) | 0,15 |
+
+Tổng: 4,90 / 5
+
+### PHÁN QUYẾT (be0ae683): APPROVE
+
+Không có finding P0, P1 hay P2. Tổng 4,90 ≥ 4,0. Bốn P3 #1–#4 và Nit #7 đã sửa đúng gốc:
+- 202 dựng từ `INSERT … RETURNING` trước commit; lỗi vẫn xoá snapshot.
+- C14 tất định.
+- N64 kiểm header và ca `report.json` của lượt `blocked`.
+- openapi khai ngả 200 và khớp bản xuất ở bước 8.
+
+#5 đóng phần `canonical_json`. Phần ghi kho trong khoá được chấp nhận có lý do, còn thiếu số đo (P3 #8). CI `47634734700`
+xanh 20/20 trên đúng `be0ae683`.
+
+Điều kiện merge: squash đúng `be0ae683`. HEAD đổi nữa thì cần lượt rà lại mới.

@@ -37,4 +37,5 @@ SIGKILL ở 52 % (exit 137) khi một cổng khác chạy cùng máy. CI của P
   tim ngừng, nên sau `training_heartbeat_timeout_s` (300 s) lịch chốt job `failed` `TRAINING_HEARTBEAT_LOST`; lượt thử
   lại sau đó gặp job đã kết thúc và bỏ qua (J06). Thang dài hơn (#8) chỉ cứu được khi DB cũng hỏng (lịch cũng không
   chạy). Gốc: lịch không biết còn `finished` đang chờ. Hướng sửa (cần chủ quyết vì đổi J06): `finished(succeeded)` được
-  ghi đè `TRAINING_HEARTBEAT_LOST` khi `artifacts_purged_at` còn NULL. Chủ: `apps/worker/training_bridge`. Mức P2. Mở.
+  ghi đè `TRAINING_HEARTBEAT_LOST` khi `artifacts_purged_at` còn NULL. Chủ: `apps/worker/training_bridge`. Mức P2.
+  **Đã sửa** (05/12/2026, `changes/FIX-NO811.md`).

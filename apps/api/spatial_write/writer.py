@@ -1,4 +1,4 @@
-"""Lõi ghi lớp không gian một tầng, có kiểm version (B3-03 [2], [6]).
+"""Lõi ghi lớp không gian một tầng, có kiểm version (B3-03 [2], [6]); `clear_layer` xoá sạch lớp khi gỡ bản vẽ (NO-885).
 
 Một lượt ghi phải làm xong bốn việc trong đúng một giao dịch của người gọi: quyết xem
 bản ghi gửi lên còn hợp thời không (W20, C09b), đổi tỉ lệ cho các mục chưa duyệt khi
@@ -44,6 +44,7 @@ from apps.api.spatial_write.settings import get_spatial_write_settings
 from packages.core.clock import Clock
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE, FORBIDDEN, NOT_FOUND, VALIDATION
 from packages.core.errors import MISSING, SYSTEM_PIPELINE, VersionConflictError
+from packages.db.models.auth import User
 from packages.db.models.floors import FloorRow
 from packages.db.models.spatial import FloorChangeLogRow, FloorDocumentRow
 from packages.domain.rules_ai import merge_dimensions
@@ -291,6 +292,47 @@ async def write_layer(
     # ghi dồn, không cần bật lại log gỡ lỗi.
     _log.warning("spatial_write_exhausted_attempts", extra={"floor_pk": floor_pk, "attempts": attempts})
     raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
+
+
+_EMPTY_LAYER: Final = SpatialLayer(walls=(), openings=(), rooms=(), furniture=())
+"""Lớp không thực thể nào (mái mặc định rỗng)."""
+
+_CLEARED: Final = LayerWrite(layer=_EMPTY_LAYER, scale_mm_per_px=None, dimensions=())
+"""Thân của `clear_layer`: lớp rỗng, không kích thước; trục, gốc toạ độ và tỉ lệ giữ nguyên (`None` = giữ)."""
+
+
+async def actor_name(db: AsyncSession, user_id: str) -> str:
+    """Tên người ghi đọc **trong cùng giao dịch** với lượt ghi.
+
+    Nhật ký lưu tên **lúc ghi** (`changed_by_name`), nên đọc nó ở đây chứ không lấy từ token:
+    token chỉ mang `sub` (K05, W18), và một lần đổi tên sau đó không được sửa dòng cũ.
+    """
+    return (await db.execute(select(User.name).where(User.id == user_id))).scalar_one()
+
+
+async def clear_layer(db: AsyncSession, *, floor_pk: int, actor_id: str, clock: Clock) -> WriteResult:
+    """Xoá sạch lớp không gian của tầng do **người** `actor_id` quyết (gỡ bản vẽ, NO-885); **không** `commit`.
+
+    Xoá mọi tường, ô mở, phòng, nội thất, mái và kích thước — kể cả mục đã duyệt hay người vẽ — bằng một lượt ghi thường
+    của `write_layer`: `revision` tăng một, nhật ký `__deleted__` theo trường mang tên người gỡ (W18, W20), id thực thể
+    được trả, dòng đếm về 0. Trục, gốc toạ độ và tỉ lệ (W24) không phải hình học của bản vẽ nên giữ. Không chụp phiên
+    bản: lượt xoá **không hoàn tác được**. Khoá `floors` → `floor_documents FOR UPDATE` (BE-00 §7) trước khi đọc
+    `revision`, nên không lượt ghi nào chen vào và không có 409. Tầng chưa có tài liệu hay lớp đã rỗng →
+    `applied=False`.
+    """
+    await _locked_floor(db, floor_pk)
+    current = await load_document(db, floor_pk, for_update=True)
+    if current is None:
+        return WriteResult(0, _EMPTY_LAYER, applied=False)
+    return await write_layer(
+        db,
+        floor_pk=floor_pk,
+        base_revision=current.revision,
+        body=_CLEARED,
+        actor_id=actor_id,
+        actor_name=await actor_name(db, actor_id),
+        clock=clock,
+    )
 
 
 async def _locked_floor(db: AsyncSession, floor_pk: int) -> FloorRow:

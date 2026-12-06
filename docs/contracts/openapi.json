@@ -2198,6 +2198,22 @@
         "title": "DrawingOut",
         "type": "object"
       },
+      "DrawingRemovalOut": {
+        "additionalProperties": false,
+        "description": "Xem trước lượt gỡ bản vẽ của một tầng (NO-885): số chỗ sửa tay sẽ mất, 0 = gỡ không mất gì của người.\n\nFE hiện \"N chỗ sửa tay sẽ mất\" khi số này > 0 rồi gửi đúng số ấy vào `?manualEditCount=` của lượt gỡ.",
+        "properties": {
+          "manualEditCount": {
+            "minimum": 0.0,
+            "title": "Manualeditcount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "manualEditCount"
+        ],
+        "title": "DrawingRemovalOut",
+        "type": "object"
+      },
       "DrawingSetFileOut": {
         "additionalProperties": false,
         "description": "Một tệp của bộ; `rejectedCode` (mã U-case) chỉ có khi `rejected`, `pageCount` sau N56.",
@@ -13998,8 +14014,71 @@
     },
     "/api/projects/{project_id}/floors/{floor_id}/drawing": {
       "delete": {
-        "description": "Gỡ bản vẽ đang dùng của tầng (BUG-59/60): \"Xoá bản vẽ\" và tầng cũ của \"Gán cho tầng khác\".\n\nCùng khoá `floor.upload` với #5: ai được tải bản vẽ lên tầng thì được gỡ nó; viewer → 403. Idempotent\n(tầng đã trống vẫn 204); huỷ lượt chạy sống của tầng để worker không ghi lại bản vẽ (`remove.py`).",
+        "description": "Gỡ bản vẽ đang dùng của tầng và xoá sạch lớp không gian của nó (BUG-59/60, NO-885) — không hoàn tác được.\n\n\"Xoá bản vẽ\" và tầng cũ của \"Gán cho tầng khác\". Cùng khoá `floor.upload` với #5; viewer → 403. Tầng có chỗ\nsửa tay mà `manualEditCount` (số người dùng đã đồng ý bỏ, vắng = 0) nhỏ hơn số đếm dưới khoá → 409\n`MANUAL_EDITS_UNCONFIRMED` kèm `count`. Idempotent (tầng đã trống vẫn 204); huỷ lượt chạy sống để worker không ghi\nlại bản vẽ (`remove.py`).",
         "operationId": "drawings_remove_drawing_api_projects__project_id__floors__floor_id__drawing_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "floor_id",
+            "required": true,
+            "schema": {
+              "title": "Floor Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manualEditCount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Manualeditcount"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Drawings Remove Drawing",
+        "tags": [
+          "drawings"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/floors/{floor_id}/drawing/removal": {
+      "get": {
+        "description": "Xem trước lượt gỡ bản vẽ của tầng (NO-885): số chỗ sửa tay sẽ mất, để FE hỏi trước khi gọi DELETE.\n\nCùng khoá `floor.upload` với lượt gỡ: chỉ người gỡ được mới cần xem trước; viewer → 403.",
+        "operationId": "drawings_read_removal_api_projects__project_id__floors__floor_id__drawing_removal_get",
         "parameters": [
           {
             "in": "path",
@@ -14021,7 +14100,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawingRemovalOut"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "422": {
@@ -14035,7 +14121,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Drawings Remove Drawing",
+        "summary": "Drawings Read Removal",
         "tags": [
           "drawings"
         ]

@@ -177,3 +177,16 @@ class PipelineRunOut(WireModel):
 
 PipelineRunPage = CursorPage[PipelineRunOut]
 """Response N7b: `{items, nextCursor?}` (W22), lượt mới nhất trước."""
+
+
+MANUAL_EDIT_COUNT_MAX: Final = 2_147_483_647
+"""Trần của `?manualEditCount=` (int32): xa mọi số thực thể một tầng, chặn số khổng lồ ở biên (R-17)."""
+
+
+class DrawingRemovalOut(WireModel):
+    """Xem trước lượt gỡ bản vẽ của một tầng (NO-885): số chỗ sửa tay sẽ mất, 0 = gỡ không mất gì của người.
+
+    FE hiện "N chỗ sửa tay sẽ mất" khi số này > 0 rồi gửi đúng số ấy vào `?manualEditCount=` của lượt gỡ.
+    """
+
+    manual_edit_count: int = Field(ge=0)

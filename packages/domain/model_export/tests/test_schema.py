@@ -100,6 +100,7 @@ def test_validate_plan__ok() -> None:
         (lambda p: p["materials"]["m"]["maps"].update(base=r"C:\x\oak.jpg"), "ngoài gói"),
         (lambda p: p["materials"]["m"]["maps"].update(base=r"a\..\..\x.jpg"), "ngoài gói"),
         (lambda p: p["instances"][0].update(model=""), "ngoài gói"),
+        (lambda p: p["instances"][0].update(model=None), "ngoài gói: None"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, 3]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1]]), "caps"),
         (lambda p: p["prisms"][0].update(caps=[[0, 1, True]]), "caps"),

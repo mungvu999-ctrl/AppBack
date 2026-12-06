@@ -174,6 +174,13 @@ async def _row(maker: Maker, export_id: str) -> dict[str, Any]:
         return dict((await db.execute(sql, {"id": export_id})).mappings().one())
 
 
+async def _status_of(maker: Maker, export_id: str) -> str | None:
+    """`status` của lượt, `None` khi dòng đã mất."""
+    async with maker() as db:
+        found = await db.execute(text("SELECT status FROM model_exports WHERE id = :id"), {"id": export_id})
+        return found.scalar_one_or_none()
+
+
 async def _read(storage: LocalDiskStorage, job: QueuedExport, name: str) -> bytes:
     """Object `name` của lượt."""
     return b"".join([c async for c in storage.open_read(model_export_object(job.project_id, job.export_id, name))])
@@ -245,7 +252,7 @@ async def test_run_model_export__J01_blocked_mit(
     assert await _keys(local_storage, job) == ["CREDITS.txt", "report.json", "snapshot.json"]
     report = json.loads(await _read(local_storage, job, "report.json"))
     assert report["geometry"]["open"] == ["Wall_W-1"]
-    assert report["records"][0]["severity"] == "critical"
+    assert (report["records"][0]["severity"], report["records"][0]["level"]) == ("critical", "L-1")
     assert (await _read(local_storage, job, "CREDITS.txt")).decode().rstrip().endswith(MIT.splitlines()[-1])
 
 
@@ -359,22 +366,64 @@ def _during_build(monkeypatch: pytest.MonkeyPatch, change: Callable[[], Any]) ->
     monkeypatch.setattr(tasks, "load_pack", load_then_change)
 
 
+def _changes(maker: Maker, clock: FakeClock, job: QueuedExport) -> dict[str, Callable[[], Any]]:
+    """Các cách lượt rời `running` khi worker còn dựng: bị thay (N62 mới), bị lịch quét chốt kẹt, dự án bị xoá."""
+
+    async def superseded() -> None:
+        """N62 mới thay lượt này."""
+        async with session_scope(maker) as db:
+            await state.supersede(db, job.project_id, clock)
+
+    async def failed() -> None:
+        """Lịch quét chốt `MODEL_EXPORT_STALLED`."""
+        async with session_scope(maker) as db:
+            await state.fail(db, job.export_id, state.MODEL_EXPORT_STALLED, clock)
+
+    async def deleted() -> None:
+        """Dự án bị xoá, dòng đi theo CASCADE."""
+        async with session_scope(maker) as db:
+            await db.execute(text("DELETE FROM projects WHERE id = :id"), {"id": job.project_id})
+
+    return {"superseded": superseded, "failed": failed, "deleted": deleted}
+
+
+@pytest.mark.parametrize("change", ["superseded", "failed", "deleted"])
 async def test_run_model_export__J05(
     db_sessionmaker: Maker,
     local_storage: LocalDiskStorage,
     fake_clock: FakeClock,
     queue: QueueExport,
     monkeypatch: pytest.MonkeyPatch,
+    change: str,
 ) -> None:
-    """Lượt bị `superseded` giữa chừng → `finish` False: không ghi đè dòng, object của lượt bị xoá."""
+    """Lượt rời `running` giữa lúc dựng → không ghi kho, không `finish`, xoá object của lượt (cả `snapshot.json`)."""
     job = await queue()
+    _during_build(monkeypatch, _changes(db_sessionmaker, fake_clock, job)[change])
 
-    async def supersede() -> None:
-        """N62 mới thay lượt này."""
-        async with session_scope(db_sessionmaker) as db:
-            await state.supersede(db, job.project_id, fake_clock)
+    await _run(db_sessionmaker, local_storage, fake_clock, job)
 
-    _during_build(monkeypatch, supersede)
+    status = {"superseded": "superseded", "failed": "failed", "deleted": None}[change]
+    assert await _status_of(db_sessionmaker, job.export_id) == status
+    assert await _keys(local_storage, job) == []
+
+
+async def test_run_model_export__J05_during_upload(
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    queue: QueueExport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lượt bị thay **trong lúc** ghi kho → `finish` False: không ghi đè dòng, object vừa ghi bị xoá."""
+    job = await queue()
+    real_upload = tasks._upload
+
+    async def upload_then_supersede(*args: Any) -> None:
+        """Ghi kho như thật rồi N62 mới thay lượt."""
+        await real_upload(*args)
+        await _changes(db_sessionmaker, fake_clock, job)["superseded"]()
+
+    monkeypatch.setattr(tasks, "_upload", upload_then_supersede)
     await _run(db_sessionmaker, local_storage, fake_clock, job)
 
     row = await _row(db_sessionmaker, job.export_id)
@@ -389,7 +438,8 @@ async def test_run_model_export__J05_done_elsewhere(
     queue: QueueExport,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Worker khác nhận lại cùng id và `done` trước → `finish` False nhưng không xoá tiền tố dùng chung (NO-903)."""
+    """Worker khác nhận lại cùng id và `done` trước → lượt muộn không ghi đè object của tiền tố dùng chung, không xoá
+    gì (NO-903)."""
     job = await queue()
 
     async def finish_elsewhere() -> None:
@@ -402,6 +452,27 @@ async def test_run_model_export__J05_done_elsewhere(
 
     row = await _row(db_sessionmaker, job.export_id)
     assert (row["status"], row["glb_bytes"]) == ("done", 1)
+    assert await _keys(local_storage, job) == ["snapshot.json"]
+
+
+async def test_run_model_export__J01_prune_fails(
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    queue: QueueExport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dọn cache hỏng (worker khác dọn cùng lúc) sau khi lượt đã chốt → lượt vẫn `done`, object còn nguyên."""
+    job = await queue()
+
+    def broken_prune(*_: object) -> None:
+        """Như `rmtree` của worker khác xoá mất thư mục giữa lúc duyệt."""
+        raise FileNotFoundError
+
+    monkeypatch.setattr(tasks, "prune_cache", broken_prune)
+    await _run(db_sessionmaker, local_storage, fake_clock, job)
+
+    assert (await _row(db_sessionmaker, job.export_id))["status"] == "done"
     assert await _keys(local_storage, job) == ["CREDITS.txt", "model.glb", "report.json", "snapshot.json"]
 
 

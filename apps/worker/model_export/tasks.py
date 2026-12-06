@@ -2,9 +2,10 @@
 
 Luồng: `claim` (`None` = lượt đã xong/bị thay, no-op) → đọc `snapshot.json` → nạp gói theo `versions.pack` →
 `build_plan` + `validate_plan` → tải tệp gói plan dùng → Blender CPU trong tiến trình con có session riêng (không giữ
-`gpu:0`) → kiểm `model.glb` + `geometry.json` → `report.json`/`CREDITS.txt` → ghi kho → `finish`.
-`finish` trả `False` → đọc lại trạng thái: chỉ xoá tiền tố khi lượt đã `superseded|failed` (lượt `done` của worker
-khác nhận lại cùng id dùng chung tiền tố — NO-903). Hỏng → `on_failed` ghi `fail` rồi xoá tiền tố.
+`gpu:0`) → kiểm `model.glb` + `geometry.json` → `report.json`/`CREDITS.txt` → đọc lại trạng thái → ghi kho →
+`finish` → dọn cache gói. Lượt đã rời `running` (trước khi ghi kho, hay `finish` trả `False`): chỉ xoá tiền tố khi
+`superseded|failed`/dòng mất; lượt `done` của worker khác nhận lại cùng id dùng chung tiền tố → không ghi đè, không
+xoá (NO-903). Hỏng → `on_failed` ghi `fail` rồi xoá tiền tố.
 Session ngắn, không giữ khi chạm kho hay chờ Blender.
 """
 
@@ -220,6 +221,19 @@ async def _row_of(sessionmaker: async_sessionmaker[AsyncSession], export_id: str
     return None if found is None else (found.project_id, found.status)
 
 
+async def _still_mine(sessionmaker: async_sessionmaker[AsyncSession], storage: ObjectStorage, job: _Job) -> bool:
+    """Lượt còn `running` → `True`. Khác → `False`: đã `superseded|failed` hay dòng đã mất → xoá tiền tố (không dòng nào
+    dùng); đã `done` (worker khác nhận lại cùng id và xong trước, cùng tiền tố) → giữ nguyên (NO-903)."""
+    row = await _row_of(sessionmaker, job.export_id)
+    status = None if row is None else row[1]
+    if status == "running":
+        return True
+    _log.warning("model_export_finish_skipped", extra={"export_id": job.export_id, "status": status})
+    if status in (None, "superseded", "failed"):
+        await storage.delete_prefix(model_export_prefix(job.project_id, job.export_id))
+    return False
+
+
 async def _settle(
     sessionmaker: async_sessionmaker[AsyncSession],
     storage: ObjectStorage,
@@ -228,8 +242,7 @@ async def _settle(
     report: Mapping[str, Any],
     glb: int,
 ) -> None:
-    """`finish` lượt; `False` mà lượt đã `superseded|failed` → xoá object vừa ghi (không dòng nào dùng). Lượt đã
-    `done` (worker khác xong trước, cùng tiền tố) → giữ nguyên (NO-903)."""
+    """`finish` lượt; `False` (trạng thái đổi giữa lúc ghi kho) → dọn như `_still_mine`."""
     blocked = report["quality"] == "blocked"
     summary = {"counts": report["counts"], "records": report["records"][:SUMMARY_RECORDS]}
     glb_bytes = None if blocked else glb
@@ -237,13 +250,16 @@ async def _settle(
         done = await finish(
             db, job.export_id, clock, quality=report["quality"], report_summary=summary, glb_bytes=glb_bytes
         )
-    if done:
-        return
-    row = await _row_of(sessionmaker, job.export_id)
-    status = None if row is None else row[1]
-    _log.warning("model_export_finish_skipped", extra={"export_id": job.export_id, "status": status})
-    if status in (None, "superseded", "failed"):
-        await storage.delete_prefix(model_export_prefix(job.project_id, job.export_id))
+    if not done:
+        await _still_mine(sessionmaker, storage, job)
+
+
+def _prune(settings: ModelExportWorkerSettings, keep: str) -> None:
+    """Dọn cache gói sau khi lượt đã chốt; hỏng (worker khác dọn cùng lúc) chỉ ghi log — không làm hỏng lượt đã xong."""
+    try:
+        prune_cache(settings.model_export_pack_cache_dir, keep, settings.model_export_pack_cache_max_bytes)
+    except OSError as exc:
+        _log.warning("model_export_prune_failed", extra={"error": type(exc).__name__})
 
 
 async def compile_model_export(
@@ -274,9 +290,11 @@ async def compile_model_export(
         timeout = timeout_s or settings.model_export_timeout_s
         await _spawn(argv(plan_path, pack.root, out), tmp, timeout_s=timeout, export_id=export_id)
         report, glb_bytes = _outputs(plan, pack, out, mit_text, max_bytes, started)
+        if not await _still_mine(sessionmaker, storage, job):
+            return
         await _upload(storage, job, out, report["quality"] == "blocked", max_bytes)
-    prune_cache(settings.model_export_pack_cache_dir, pack.manifest.version, settings.model_export_pack_cache_max_bytes)
     await _settle(sessionmaker, storage, clock, job, report, glb_bytes)
+    _prune(settings, pack.manifest.version)
 
 
 async def fail_model_export(

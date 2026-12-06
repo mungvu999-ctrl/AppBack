@@ -68,10 +68,10 @@ def read_geometry(path: Path) -> dict[str, Any]:
 
 
 def _geometry_record(item: Mapping[str, Any], reason: str) -> Record:
-    """Bản ghi `geometry` của đối tượng `item` (tầng lấy từ `levelId` Blender ghi)."""
+    """Bản ghi `geometry` của đối tượng `item` (tầng lấy từ khoá `level` mà `compile_plan.bpy` ghi)."""
     severity: Severity = "critical" if item.get("kind") in CRITICAL_KINDS else "major"
     rid = item.get("appId") or item["name"]
-    return Record(str(item.get("levelId") or ""), "geometry", rid, "degraded", severity, reason)
+    return Record(str(item.get("level") or ""), "geometry", rid, "degraded", severity, reason)
 
 
 def geometry_records(geometry: Mapping[str, Any]) -> list[Record]:

@@ -66,11 +66,9 @@ def test_read_geometry__rejects(tmp_path: Path, data: bytes | None) -> None:
 
 
 def test_geometry_records__severity_by_kind() -> None:
-    """Tường hở → `critical` (tầng từ `levelId`); hộp cửa suy biến không `appId` → `major`, id = tên đối tượng."""
+    """Tường hở → `critical` (tầng từ `level`); hộp cửa suy biến không `appId` → `major`, id = tên đối tượng."""
     geometry = {
-        "open": [
-            {"name": "Wall_W-1", "appId": "W-1", "kind": "wall", "levelId": "L-1", "boundary": 4, "nonManifold": 2}
-        ],
+        "open": [{"name": "Wall_W-1", "appId": "W-1", "kind": "wall", "level": "L-1", "boundary": 4, "nonManifold": 2}],
         "degenerateObjects": [{"name": "Door_D-1_Leaf", "appId": None, "kind": "assembly-part", "faces": 2}],
     }
 

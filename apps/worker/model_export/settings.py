@@ -14,7 +14,9 @@ __all__ = ["ModelExportWorkerSettings", "get_worker_settings"]
 
 DEFAULT_BLENDER_BIN: Final = "/opt/blender/blender"
 DEFAULT_TIMEOUT_S: Final = 270.0
-"""Dưới soft timeout 300 s của task, để worker tự giết Blender trước Celery."""
+"""Trần một lượt dựng, đặt theo số đo (NO-909: lưới 1 596 hộp mất 17,7 s) chứ không theo Celery: lượt xuất người
+dùng đang chờ, quá 4,5 phút là có lỗi. Dưới xa `TASK_SOFT_TIME_LIMIT_S` 3300, nên worker luôn tự giết Blender trước
+Celery."""
 
 
 class ModelExportWorkerSettings(BaseSettings):

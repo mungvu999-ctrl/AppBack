@@ -68,10 +68,14 @@ def main(argv: list[str]) -> int:
         "records": plan.get("blenderRecords", []),
     }
     if mode == "open":
-        geometry["open"] = [{"name": "Wall_W-1", "appId": "W-1", "kind": "wall", "boundary": 4, "nonManifold": 4}]
+        geometry["open"] = [
+            {"name": "Wall_W-1", "level": "L-1", "appId": "W-1", "kind": "wall", "boundary": 4, "nonManifold": 4}
+        ]
     if mode == "degenerate":
         geometry["degenerate"] = 2
-        geometry["degenerateObjects"] = [{"name": "Door_D-1_Leaf", "appId": None, "kind": "assembly-part", "faces": 2}]
+        geometry["degenerateObjects"] = [
+            {"name": "Door_D-1_Leaf", "level": "L-1", "appId": None, "kind": "assembly-part", "faces": 2}
+        ]
     if mode != "nogeom":
         (out / "geometry.json").write_text(json.dumps(geometry), encoding="utf-8")
     return 0

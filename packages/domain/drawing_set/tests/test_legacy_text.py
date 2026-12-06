@@ -9,10 +9,13 @@ import pytest
 from packages.domain.drawing_set.legacy_text import (
     VNI_PAIRS,
     VNI_SINGLE,
+    collides,
     decode_as,
     decode_legacy,
     detect_encoding,
+    has_unicode_vietnamese,
     is_syllable,
+    same_word,
 )
 
 _PAIRS = [
@@ -151,3 +154,42 @@ def test_decode_as_reads_one_table_without_guessing() -> None:
     assert decode_as("cã", "tcvn3") == "có"
     assert decode_as("Soá", "vni") == "Số"
     assert decode_as("Phòng", "vni") == "Phịng"
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [("Lý", "LÝ", True), ("LÝ", "LÍ", True), ("quý", "QUÍ", True), ("cã", "có", False), ("hoà", "hồ", False)],
+)
+def test_same_word_folds_case_and_y_i(a: str, b: str, *, expected: bool) -> None:
+    """NO-855: chỉ khác hoa/thường hay `ý`/`í` (chính tả cũ/mới) là cùng một chữ; khác dấu hay nguyên âm thì không."""
+    assert same_word(a, b) is expected
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("cã", True),
+        ("Soá", True),
+        ("SÔN", True),
+        ("hoà", True),
+        ("DÙNG", False),
+        ("Lý", False),
+        ("QUÝ", False),
+        ("tường", False),
+        ("cña", False),
+        ("co", False),
+    ],
+)
+def test_collides_needs_two_different_valid_readings(word: str, *, expected: bool) -> None:
+    """NO-855: va chạm = âm tiết hợp lệ khi đọc thẳng và khi giải TCVN3/VNI ra từ khác (`cã`/có, `Soá`/Số, `SÔN`/SƠN,
+    `hoà`/hồ). Giải ra chính nó (`DÙNG`, `tường`), chỉ khác hoa/thường, `y`/`i` (`Lý`, `QUÝ`), đọc thẳng không hợp
+    lệ (`cña`) hay chữ ASCII thì không."""
+    assert collides(word) is expected
+
+
+def test_has_unicode_vietnamese_sees_letters_8bit_fonts_cannot_write() -> None:
+    """`ư đ ộ` (NFC) chỉ Unicode viết được; `à ô ý` cũng là ký tự Latin-1 nên không tính."""
+    assert has_unicode_vietnamese("tường")
+    assert has_unicode_vietnamese("đ")
+    assert has_unicode_vietnamese("ộ")
+    assert not has_unicode_vietnamese("Hoà Lý tôi")

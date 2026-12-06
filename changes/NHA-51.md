@@ -39,10 +39,12 @@ Phạm vi kiểm: fast + CI — CI của PR.
 - NO-855 — Từ mà cả cách đọc thẳng lẫn cách đọc TCVN3/VNI đều là âm tiết hợp lệ vẫn lọt dưới phông đổi tên: `Cã` (Có),
   `Sè` (Số) TCVN3; `Soá` (Số), `Toái` (Tối), `Moãi` (Mỗi) VNI (cùng lớp với NO-741). Nguyên nhân gốc: luật chính tả
   không phân biệt âm tiết có nghĩa với âm tiết hợp lệ mà không dùng; cần danh sách âm tiết thật hay tần suất đo trên bộ
-  PDF thật (NO-640). Tên phông `.Vn*`/`VNI*` vẫn bắt khi không đổi tên. Chủ: `pdf_text.py`. P3. Mở.
+  PDF thật (NO-640). Tên phông `.Vn*`/`VNI*` vẫn bắt khi không đổi tên. Chủ: `pdf_text.py`. P3. Đã sửa
+  (`changes/FIX-NO855.md`: bảng tần suất đo trên DXF thật).
 - NO-856 — (chuyển từ NO-744, gốc NO-743) bigram có thể bắt qua ranh giới hai từ khi kerning hẹp dưới ngưỡng PDFium
-  chèn khoảng trắng (`Cửa âm` → `aâ`). Nguyên nhân gốc: chưa đo, chưa có PDF thật (NO-640). Chủ: `pdf_text.py`. P3. Mở.
+  chèn khoảng trắng (`Cửa âm` → `aâ`). Nguyên nhân gốc: chưa đo, chưa có PDF thật (NO-640). Chủ: `pdf_text.py`. P3. Mở —
+  chặn bởi NO-640 (`changes/FIX-NO855.md`).
 - NO-857 — Giới hạn của luật theo từ: (a) đơn vị/ký hiệu dính chữ mà cách đọc TCVN3 tình cờ là âm tiết bị bỏ trang về
   OCR (`N·m` → nãm, `t·m` → tãm; hướng an toàn, không lọt chữ sai); (b) từ không có chữ ASCII nào (`ë` = ở TCVN3 đứng
   riêng) không xét theo từ, chỉ tính vào ngưỡng 1 % như trước. Nguyên nhân gốc: cần bộ PDF thật để biết tần suất
-  (NO-640). Chủ: `pdf_text.py`. P3. Mở.
+  (NO-640). Chủ: `pdf_text.py`. P3. Mở — chặn bởi NO-640 (`changes/FIX-NO855.md`).

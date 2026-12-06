@@ -24,7 +24,15 @@ from typing import Final
 
 import pypdfium2.raw as pdfium_c  # type: ignore[import-untyped]  # ctypes sinh tự động, không stub
 
-from packages.domain.drawing_set.legacy_text import TCVN3, TCVN3_UPPER_ONLY, decode_as, is_syllable
+from packages.domain.drawing_set.legacy_collisions import LEGACY_PREFERRED
+from packages.domain.drawing_set.legacy_text import (
+    TCVN3,
+    TCVN3_UPPER_ONLY,
+    collides,
+    decode_as,
+    has_unicode_vietnamese,
+    is_syllable,
+)
 from packages.ml_contracts.artifacts import MAX_TEXTS, BoxPx, TextPx
 from packages.vision.preprocess.pdf import PDF_LOCK, _open_document, _open_page, _page_size_pt
 from packages.vision.preprocess.pdf_vector import Affine, _display_transform
@@ -65,7 +73,8 @@ Unicode (NO-691): không có vần `aa ae ea ee`, dấu của `ao au eo` luôn �
 `ơ` bằng `ô` nên `ớ ỡ` = `ôù ôõ` (`Lôùp` = Lớp), `ý ỹ` = `yù yõ` (`Kyù` = Ký); tiếng Việt Unicode không có vần
 `ôu ôo yu yo` (vần `uyu` đặt dấu ở `y`: `khuỷu`) nên hai cặp này không va chữ thật (NO-770). Bỏ có chủ ý `o` + `à á ã`
 (`hoà`, `toán`), `u` + `à á â` (`quà`, `quân`), `i` (`giùm`, `già`, `giây`): VNI ghi `ồ ố ỗ` bằng đúng các cặp đó nên
-chữ VNI chỉ gồm chúng còn lọt khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741, NO-855)."""
+chữ VNI chỉ gồm chúng lọt luật này khi cách đọc Unicode cũng là âm tiết hợp lệ (`Soá`, `Toái`; NO-741) — bảng
+`LEGACY_PREFERRED` của `_legacy_word` bắt lại phần có tần suất (`Soá`), còn `Toái` giữ (NO-855)."""
 _WORD: Final = re.compile(rf"(?:[^\W\d_]|[{re.escape(''.join(TCVN3) + ''.join(TCVN3_UPPER_ONLY))}])+")
 """Một từ để xét âm tiết: chữ cái hay mã bảng TCVN3 liền nhau (`· ¼ ½ ¾ µ ®`, dấu nhân cũng là chữ TCVN3)."""
 _DIAMETER: Final = re.compile(r"[Øø](?=\d)")
@@ -149,13 +158,17 @@ def _has_legacy_text(runs: list[Run]) -> bool:
     return any(not "".join(text).isascii() and _legacy_font(obj) for obj, text, _ in runs)
 
 
-def _legacy_word(word: str) -> bool:
-    """Từ đọc thẳng không phải âm tiết Việt nhưng đọc theo TCVN3 hay VNI thì phải (NHA-51: NO-740, NO-744).
+def _legacy_word(word: str, *, collisions: bool) -> bool:
+    """Từ là chữ mã 8-bit cũ theo luật âm tiết (NHA-51: NO-740, NO-744) hay bảng va chạm (NO-855).
 
-    Bắt `cña` (của), `ngoÑo` (ngoẹo), `M·` (Mã), `tèt` (tốt: `è` trước phụ âm tắc sai thanh); chữ nước ngoài không
-    ra âm tiết Việt ở bảng nào (`Häfele`, `Müller`, `naïve`, `DISEÑO`, `kN·m`) thì giữ, chỉ tính vào `_JUNK_RATIO`.
-    Hai cách đọc đều hợp lệ (`Cã` = Có TCVN3, `Soá` = Số VNI) thì luật chính tả không quyết được: giữ (NO-855).
+    Đọc thẳng không phải âm tiết Việt mà đọc theo TCVN3 hay VNI thì phải: `cña` (của), `ngoÑo` (ngoẹo), `M·` (Mã),
+    `tèt` (tốt); chữ nước ngoài không ra âm tiết Việt ở bảng nào (`Häfele`, `Müller`, `naïve`, `kN·m`) thì giữ.
+    Hai cách đọc đều hợp lệ (`Cã` = Có, `Soá` = Số) thì luật chính tả không quyết được: `collisions` bật thì tra
+    `LEGACY_PREFERRED` (tần suất đo trên chữ CAD thật, `tools/legacy_collisions.py`); ngoài bảng thì giữ (`toái`).
+    Chỉ khi đúng cách viết hoa/thường đang gặp va chạm (`collides`): `DÙNG` đọc TCVN3 vẫn là chính nó, giữ.
     """
+    if collisions and word.lower() in LEGACY_PREFERRED and collides(word):
+        return True
     return not is_syllable(word) and any(is_syllable(decode_as(word, encoding)) for encoding in ("tcvn3", "vni"))
 
 
@@ -170,6 +183,8 @@ def _bad_line(text: list[str]) -> bool:
 
     Ba luật, không ngưỡng số: cặp `_VNI_MARKS` (`Taàng`; NO-691), glyph không ánh xạ dính chữ cái (NO-641) và
     `_legacy_word` (`PHOØNG`, `nhµ`, `Ñaát`). Hai đầu dòng đệm khoảng trắng để ký tự đầu/cuối có láng giềng.
+    Dòng đã có chữ chỉ Unicode viết được (`ư`, `đ`, `ộ`…) thì là chữ Unicode thật: không tra bảng va chạm (NO-855;
+    số đo theo chuỗi ở `changes/FIX-NO855.md`, đo theo trang còn nợ NO-892).
     """
     padded = [" ", *text, " "]
     if any(
@@ -177,7 +192,8 @@ def _bad_line(text: list[str]) -> bool:
         for prev, char, nxt in zip(padded, padded[1:], padded[2:], strict=False)
     ):
         return True
-    return any(map(_legacy_word, _words(text)))
+    collisions = not has_unicode_vietnamese(unicodedata.normalize("NFC", "".join(text)))
+    return any(_legacy_word(word, collisions=collisions) for word in _words(text))
 
 
 def _usable(runs: list[Run]) -> bool:

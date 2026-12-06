@@ -257,9 +257,36 @@ def is_syllable(word: str) -> bool:
     )
 
 
+def has_unicode_vietnamese(text: str) -> bool:
+    """`text` có chữ Việt mà chỉ Unicode viết được (`ă đ ơ ư ĩ ũ`, U+1EA0+): phông 8-bit cũ không bao giờ ra chúng."""
+    return _UNI_VN.search(text) is not None
+
+
 def decode_as(text: str, encoding: Literal["vni", "tcvn3"]) -> str:
     """`text` đọc theo đúng bảng mã `encoding`, không đoán (người gọi tự quyết bảng nào hợp lý)."""
     return _DECODERS[encoding](text)[0]
+
+
+def same_word(a: str, b: str) -> bool:
+    """Hai cách viết của cùng một chữ: chỉ khác hoa/thường hay biến thể `y`/`i` (`Lý` ~ `LÝ` ~ `LÍ`), NFC hay NFD.
+
+    `decode_as` chỉ đổi ký tự ngoài ASCII, nên `y` → `i` ở đây chỉ đến từ `ý` → `í` (chính tả cũ/mới của cùng từ).
+    """
+    a_fold, b_fold = (_nfc(unicodedata.normalize("NFD", w.lower()).replace("y", "i")) for w in (a, b))
+    return a_fold == b_fold
+
+
+def collides(word: str) -> bool:
+    """`word` (đúng chữ hoa/thường như đã gặp) là âm tiết hợp lệ khi đọc thẳng **và** khi giải TCVN3 hay VNI ra một
+    âm tiết khác (`Cã` = Có, `Soá` = Số; NO-855): luật chính tả không tự quyết được chiều đọc.
+
+    Giải ra chính nó (`DÙNG` theo TCVN3) hay chỉ khác hoa/thường, `y`/`i` (`Lý` → `LÝ`, `QUÝ` → `QUÍ`) thì không
+    tính — giữ chữ thẳng vẫn ra đúng từ.
+    """
+    if word.isascii() or not is_syllable(word):
+        return False
+    decoded = (decode_as(word, encoding) for encoding in ("tcvn3", "vni"))
+    return any(is_syllable(d) and not same_word(d, word) for d in decoded)
 
 
 def _junk(text: str) -> bool:

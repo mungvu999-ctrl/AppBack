@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Final, TypedDict
 
+SCHEMA_VERSION: Final = 1
+"""Phiên bản lược đồ `plan.json` mà bộ dựng sinh và `validate_plan` nhận."""
 REQUIRED: Final = (
     "schemaVersion",
     "units",
@@ -97,7 +99,7 @@ def validate_plan(plan: Mapping[str, Any]) -> None:
     missing = [k for k in REQUIRED if k not in plan]
     if missing:
         raise ValueError(f"plan thiếu khoá: {', '.join(missing)}")
-    if plan["schemaVersion"] != 1:
+    if plan["schemaVersion"] != SCHEMA_VERSION:
         raise ValueError(f"schemaVersion {plan['schemaVersion']} không hỗ trợ")
     _check_materials(plan)
     for a in plan["assemblies"]:

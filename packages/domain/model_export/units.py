@@ -42,6 +42,11 @@ def polygons_of(geom: Any) -> list[Polygon]:
     return [g for g in getattr(geom, "geoms", []) if isinstance(g, Polygon) and not g.is_empty]
 
 
+def room_polygons(rooms: list[dict[str, Any]]) -> list[Polygon]:
+    """Đa giác mét của các phòng có đường bao ≥ 3 điểm (dùng để dò phía phòng); phòng suy biến bị bỏ qua."""
+    return [Polygon([to_m(p) for p in r["outline"]]) for r in rooms if len(r.get("outline") or ()) >= 3]
+
+
 def solid(geom: BaseGeometry) -> BaseGeometry:
     """Chỉ giữ các mảnh đa giác ≥ `SLIVER_AREA_M2` (bỏ đường/điểm/mảnh vụn sau phép boolean); một mảnh → `Polygon`,
     còn lại → `MultiPolygon` (rỗng khi không còn mảnh nào)."""

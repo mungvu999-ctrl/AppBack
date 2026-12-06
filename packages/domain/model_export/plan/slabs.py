@@ -5,6 +5,7 @@ Mọi phép boolean ở 2D (shapely, lưới `GRID`); Blender chỉ đùn. Khôn
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,7 +51,7 @@ def slab_plan(
     level_id: str,
     height_m: float,
     book: RecordBook,
-    floor_holes: list[BaseGeometry],
+    floor_holes: Sequence[BaseGeometry],
 ) -> SlabPlan:
     """Sàn kết cấu = hợp phòng và chân tường; trần mỗi phòng = phòng - chân tường; hoàn thiện = trần - `floor_holes`.
 

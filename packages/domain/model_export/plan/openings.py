@@ -20,7 +20,7 @@ from packages.domain.model_export import defaults
 from packages.domain.model_export.materials import MaterialResolver, Role
 from packages.domain.model_export.plan.walls import WallPlan
 from packages.domain.model_export.records import RecordBook, Severity
-from packages.domain.model_export.units import rounded, to_m
+from packages.domain.model_export.units import room_polygons, rounded
 
 Mat = Callable[[Role], str]
 """Hàm tra khoá vật liệu theo vai trò của một ô mở (`MaterialResolver.picker`)."""
@@ -65,7 +65,7 @@ def openings_plan(
     toạ độ (không kẹp) và ghi `degraded major`.
     """
     walls = {p["id"]: p for p in wall_plan.pieces}
-    room_polys = [Polygon([to_m(p) for p in r["outline"]]) for r in rooms if len(r.get("outline") or ()) >= 3]
+    room_polys = room_polygons(rooms)
     cutters: list[dict[str, Any]] = []
     assemblies: list[dict[str, Any]] = []
     for o in openings:

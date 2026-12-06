@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Final
 
 PREFIX: Final = "m1-01"
-EXECUTOR_SHA: Final = "ed404d4632f1af5e440779fe6e176e441c1365cdd257c4f131085768099a9f7b"
+EXECUTOR_SHA: Final = "087dcd89d09c100670827d9944edaae149f939e757ac67a8bb14c06a348e6837"
 """sha256 (xuống dòng LF) của `apps/worker/model_export/compile_plan.bpy`."""
 
 

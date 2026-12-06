@@ -150,7 +150,7 @@ def _fan_cutters(
         targets = [n for n in names if n == c["target"] or n.startswith(c["target"] + "_")]
         if not targets:
             book.add(level, kinds[c["appId"]], c["appId"], "degraded", "major", "tường chủ không dựng được, bỏ ô mở")
-        out.extend({**c, "target": t} for t in targets)
+        out.extend({**c, "target": t, "level": level} for t in targets)
     return out
 
 

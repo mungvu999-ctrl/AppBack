@@ -6,11 +6,15 @@ với cha; `parent` chỉ để nhóm. `angle` quay quanh Z (radian). Lăng tr�
 mặt trên/dưới, chỉ số vào đỉnh các `rings` nối liền (Delaunay ràng buộc, không tam giác diện tích 0; worker đảo chiều
 cho mặt dưới). `boxes[].pitch` (radian, tuỳ chọn) nghiêng hộp quanh trục rộng của chính nó, dương = đầu +X nâng lên
 (cốn thang, kính lan can, tay vịn). Hộp và pivot có thể mang dict `props` (extras glTF).
+
+Tên lăng trụ duy nhất trong một tầng (id tài liệu có thể trùng giữa các tầng); hộp khoét mang `level` và `target` =
+tên lăng trụ của chính tầng đó, bộ thực thi tra theo cặp `(level, name)`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import PurePosixPath
 from typing import Any, Final, TypedDict
 
 SCHEMA_VERSION: Final = 1
@@ -86,16 +90,62 @@ def _check_materials(plan: Mapping[str, Any]) -> None:
 
 
 def _check_cutters(plan: Mapping[str, Any]) -> None:
-    """Mỗi cutter trỏ tới một lăng trụ có thật — sai → `ValueError`."""
-    names = {p["name"] for p in plan["prisms"]}
+    """Tên lăng trụ không trùng trong một tầng; mỗi cutter trỏ tới lăng trụ có thật cùng tầng — sai → `ValueError`."""
+    names: set[tuple[str, str]] = set()
+    for p in plan["prisms"]:
+        key = (p["level"], p["name"])
+        if key in names:
+            raise ValueError(f"prism trùng tên trong tầng {key[0]}: {key[1]}")
+        names.add(key)
     for c in plan["cutters"]:
-        if c["target"] not in names:
-            raise ValueError(f"cutter {c.get('appId')} trỏ tới prism không có: {c['target']}")
+        if (c.get("level"), c["target"]) not in names:
+            raise ValueError(f"cutter {c.get('appId')} trỏ tới prism không có ở tầng {c.get('level')}: {c['target']}")
+
+
+def _check_levels(plan: Mapping[str, Any]) -> None:
+    """Lăng trụ/hộp khoét/assembly/instance thuộc tầng có trong `levels`; lăng trụ `z1 > z0` — sai → `ValueError`."""
+    levels = {lv["id"] for lv in plan["levels"]}
+    for section in ("prisms", "cutters", "assemblies", "instances"):
+        for item in plan[section]:
+            if item.get("level") not in levels:
+                raise ValueError(f"{section} {item.get('name', item.get('appId'))}: tầng lạ {item.get('level')}")
+    for p in plan["prisms"]:
+        if not p["z1"] > p["z0"]:
+            raise ValueError(f"{p['name']}: z1 {p['z1']} không lớn hơn z0 {p['z0']}")
+
+
+def _check_boxes(plan: Mapping[str, Any]) -> None:
+    """Hộp của assembly và hộp khoét có mọi cạnh > 0; `parent` của hộp là gốc assembly hay một pivot — sai →
+    `ValueError` (Blender không báo lỗi khi khoét bằng hộp lộn trong)."""
+    for c in plan["cutters"]:
+        if min(c["box"]["size"]) <= 0:
+            raise ValueError(f"cutter {c.get('appId')}: kích thước hộp ≤ 0")
+    for a in plan["assemblies"]:
+        parents = {a["name"], *(pv["name"] for pv in a.get("pivots", []))}
+        for b in a.get("boxes", []):
+            if min(b["size"]) <= 0:
+                raise ValueError(f"{b['name']}: kích thước hộp ≤ 0")
+            if b["parent"] not in parents:
+                raise ValueError(f"{b['name']}: parent lạ {b['parent']}")
+
+
+def _check_paths(plan: Mapping[str, Any]) -> None:
+    """Đường ảnh vật liệu và mẫu là đường tương đối trong gói (không tuyệt đối, không `..`) — sai → `ValueError`."""
+    rels = [m for spec in plan["materials"].values() for m in (spec.get("maps") or {}).values() if m]
+    rels += [i["model"] for i in plan["instances"]]
+    for rel in rels:
+        parts = PurePosixPath(rel.replace("\\", "/")).parts
+        if not parts or parts[0] == "/" or ".." in parts or ":" in parts[0]:
+            raise ValueError(f"đường ngoài gói: {rel}")
 
 
 def validate_plan(plan: Mapping[str, Any]) -> None:
-    """`ValueError` khi thiếu khoá, sai `schemaVersion`, vật liệu thiếu trường hay bị trỏ tới mà không có, `pitch`/
-    `props`/`caps` sai dạng, hoặc cutter trỏ tới lăng trụ không có. Worker gọi trước khi giao cho Blender."""
+    """`ValueError` khi kế hoạch phá một bất biến mà bộ thực thi Blender dựa vào. Worker gọi trước khi giao Blender.
+
+    Kiểm: đủ khoá, `schemaVersion`; vật liệu đủ trường và mọi chỗ trỏ tới đều có; `pitch`/`props`/`caps` đúng dạng;
+    tên lăng trụ không trùng trong tầng, hộp khoét trỏ lăng trụ cùng tầng; tầng có thật, `z1 > z0`; hộp kích thước
+    dương, `parent` hợp lệ; đường ảnh/mẫu nằm trong gói.
+    """
     missing = [k for k in REQUIRED if k not in plan]
     if missing:
         raise ValueError(f"plan thiếu khoá: {', '.join(missing)}")
@@ -107,4 +157,7 @@ def validate_plan(plan: Mapping[str, Any]) -> None:
             _check_item(item)
     for p in plan["prisms"]:
         _check_caps(p)
+    _check_levels(plan)
     _check_cutters(plan)
+    _check_boxes(plan)
+    _check_paths(plan)

@@ -143,6 +143,7 @@ def test_build_plan__input_order_independent() -> None:
     a = build_plan(build_snapshot("p", floors, VERSIONS), PACK)
     b = build_plan(build_snapshot("p", list(reversed(floors)), VERSIONS), PACK)
     assert a == b
+    validate_plan(a)  # hai tầng dùng chung id W-1…, R-1: tên chỉ cần duy nhất trong tầng
     assert quality_of(a["records"]) == "degraded"  # library:missing ceiling ref
 
 
@@ -186,7 +187,7 @@ def test_fan_cutters__split_wall_parts_and_lost_host() -> None:
     book = RecordBook()
     cutters = [{"target": "Wall_W-1", "appId": "D"}, {"target": "Wall_X", "appId": "E"}]
     out = _fan_cutters(cutters, prisms, openings, "L", book)
-    assert [c["target"] for c in out] == ["Wall_W-1", "Wall_W-1_1"]
+    assert [(c["target"], c["level"]) for c in out] == [("Wall_W-1", "L"), ("Wall_W-1_1", "L")]
     assert [(r["kind"], r["id"], r["status"], r["severity"], r["reason"]) for r in book.to_dicts()] == [
         ("window", "E", "degraded", "major", "tường chủ không dựng được, bỏ ô mở")
     ]

@@ -21,8 +21,8 @@ from datetime import timedelta
 from typing import Final
 
 from apps.api.auth.settings import AuthSettings
-from apps.api.core.ratelimit import retry_after
 from packages.core.error_codes import RATE_LIMITED
+from packages.core.errors import MAX_LOCKOUT_RETRY_AFTER
 from packages.messaging.redis import AsyncRedis, redis_errors
 
 _log: Final = logging.getLogger(__name__)
@@ -38,13 +38,17 @@ LOCK_REASONS: Final = {EMAIL_LIMITED: "email_soft_limit", JUST_LOCKED: "email_ip
 # Trả {mã, ttl}: 0 = cho thử, 1 = đang khoá, 2 = email chạm hạn mức mềm, 3 = vừa đặt khoá.
 # Nguyên khối trong Lua: kiểm `lock` và `INCR` rời nhau thì một loạt request song song đúng
 # lúc khoá hết hạn cùng lọt qua trước khi lượt đầu kịp đặt lại khoá.
+# `ttl` của khoá là thời gian **thật** tới lượt được thử (NO-873): hết `lock` mà bộ đếm còn
+# (luôn > trần khi đã khoá) thì lượt kế lại bị khoá, nên chờ tới max(TTL lock, TTL fail).
 _ADMIT: Final = """
-if redis.call('EXISTS', KEYS[1]) == 1 then return {1, redis.call('TTL', KEYS[1])} end
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return {1, math.max(redis.call('TTL', KEYS[1]), redis.call('TTL', KEYS[2]))}
+end
 local fails = redis.call('INCR', KEYS[2])
 if fails == 1 then redis.call('EXPIRE', KEYS[2], ARGV[1]) end
 if fails > tonumber(ARGV[2]) then
   redis.call('SET', KEYS[1], '1', 'EX', ARGV[3])
-  return {3, tonumber(ARGV[3])}
+  return {3, math.max(tonumber(ARGV[3]), redis.call('TTL', KEYS[2]))}
 end
 local email_fails = tonumber(redis.call('GET', KEYS[3]) or '0')
 local known = redis.call('EXISTS', KEYS[4])
@@ -116,7 +120,17 @@ async def admit(client: AsyncRedis, settings: AuthSettings, k: str, ip: str) -> 
         # mềm theo email (đã bị hạn mức theo IP chặn trần); lượt đập vào khoá đang có thì không log.
         # Chỉ `email_key` (HMAC), không bao giờ email thô (K11).
         _log.warning("login_throttled", extra={"emailKey": k, "reason": LOCK_REASONS[int(verdict)]})
-    raise RATE_LIMITED.error(retry_after=retry_after(int(ttl)))
+    raise RATE_LIMITED.error(retry_after=lockout_retry_after(int(ttl)), lockout=True)
+
+
+def lockout_retry_after(ttl_s: int) -> int:
+    """`Retry-After` của 429 khoá đăng nhập: thời gian thật còn khoá, trong [1, `MAX_LOCKOUT_RETRY_AFTER`].
+
+    Không kẹp 10 s như hạn mức thường (W9, NO-873): khoá kéo tới hết cửa sổ đếm (900 s) và
+    đăng nhập là POST không idempotent nên FE không tự thử lại theo số này — nó dùng để đếm
+    ngược. TTL âm (khoá vừa hết hạn giữa hai lệnh) → 1.
+    """
+    return max(1, min(ttl_s, MAX_LOCKOUT_RETRY_AFTER))
 
 
 async def record_failure(client: AsyncRedis, settings: AuthSettings, k: str) -> None:

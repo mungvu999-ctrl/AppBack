@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.api.auth import passwords
 from apps.api.auth.cookies import REFRESH_COOKIE, STREAM_COOKIE
 from apps.api.auth.emails import email_key
+from apps.api.auth.login_guard import lockout_retry_after
 from apps.api.auth.passwords import hash_slot, needs_rehash
 from apps.api.auth.settings import get_auth_settings, reset_auth_settings_cache
 from apps.api.auth.tests.support import (
@@ -30,6 +31,7 @@ from apps.api.auth.tests.support import (
     wait_until,
 )
 from apps.api.core.app import create_app
+from packages.core.errors import MAX_LOCKOUT_RETRY_AFTER
 from packages.core.logging import JsonFormatter
 from packages.core.settings import get_core_settings
 from packages.db.models.auth import User
@@ -277,6 +279,7 @@ async def test_sixth_attempt_is_locked_until_the_counter_expires(
     locked = await login(auth_client, user.email, TEST_PASSWORD)
     assert locked.status_code == 429
     assert locked.json()["code"] == "RATE_LIMITED"
+    assert 1 <= _retry_after(locked) <= 4  # trần là cửa sổ đếm 4 s, không phải khoá 1 s
     lock_key, fail_key = f"auth:login:lock:{k}:{LOCAL_IP}", f"auth:login:fail:{k}:{LOCAL_IP}"
     await wait_until(lambda: _lock_gone(safe_client, lock_key))
     assert await safe_client.exists(fail_key)
@@ -285,6 +288,51 @@ async def test_sixth_attempt_is_locked_until_the_counter_expires(
     await wait_until(lambda: _lock_gone(safe_client, lock_key))
     assert (await login(auth_client, user.email, TEST_PASSWORD)).status_code == 204
     assert not await safe_client.exists(fail_key)
+
+
+def _retry_after(response: httpx.Response) -> int:
+    """`Retry-After` của một 429 (giây nguyên)."""
+    assert response.status_code == 429
+    return int(response.headers["Retry-After"])
+
+
+async def test_lock_retry_after_is_the_real_wait(
+    auth_client: httpx.AsyncClient, db_session: AsyncSession, safe_client: AsyncRedis
+) -> None:
+    """NO-873: hạn thật (900 s/60 s) → `Retry-After` là thời gian tới hết bộ đếm, không kẹp 10 s.
+
+    Cả lượt vừa đặt khoá lẫn lượt đập vào khoá đang có đều báo TTL của bộ đếm sai (lâu hơn khoá
+    60 s), vì hết khoá mà bộ đếm còn thì lượt kế lại bị khoá.
+    """
+    settings = get_auth_settings()
+    user = await make_user(db_session)
+    fail_key = f"auth:login:fail:{email_key(user.email)}:{LOCAL_IP}"
+    for _ in range(settings.login_failure_limit):
+        await login(auth_client, user.email, WRONG_PASSWORD)
+    just_locked = _retry_after(await login(auth_client, user.email, TEST_PASSWORD))
+    still_locked = _retry_after(await login(auth_client, user.email, TEST_PASSWORD))
+    counter_ttl = await safe_client.ttl(fail_key)
+    for wait in (just_locked, still_locked):
+        assert settings.login_lock_s < wait <= settings.login_failure_window_s
+        assert abs(wait - counter_ttl) <= 1
+
+
+async def test_lock_retry_after_when_the_lock_outlives_the_counter(
+    auth_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Khoá dài hơn phần còn lại của cửa sổ đếm → `Retry-After` theo khoá (vế còn lại của max)."""
+    _raise_limits(monkeypatch, LOGIN_LOCK_S=120, LOGIN_FAILURE_WINDOW_S=30)
+    user = await make_user(db_session)
+    for _ in range(get_auth_settings().login_failure_limit):
+        await login(auth_client, user.email, WRONG_PASSWORD)
+    assert 119 <= _retry_after(await login(auth_client, user.email, TEST_PASSWORD)) <= 120
+    assert 119 <= _retry_after(await login(auth_client, user.email, TEST_PASSWORD)) <= 120
+
+
+@pytest.mark.parametrize(("ttl", "expected"), [(-2, 1), (0, 1), (11, 11), (900, 900), (10**6, MAX_LOCKOUT_RETRY_AFTER)])
+def test_lockout_retry_after_bounds(ttl: int, expected: int) -> None:
+    """TTL âm/0 → 1; giữ nguyên trên 10 s; kẹp ở trần khoá của lõi khi cấu hình đẩy quá."""
+    assert lockout_retry_after(ttl) == expected
 
 
 async def test_email_soft_limit_admits_only_known_addresses(
@@ -299,7 +347,8 @@ async def test_email_soft_limit_admits_only_known_addresses(
                 assert (await login(attacker, user.email, WRONG_PASSWORD)).status_code == 401
         async with client_from(auth_app, "10.0.2.1") as stranger:
             blocked = await login(stranger, user.email, TEST_PASSWORD)
-        assert blocked.status_code == 429
+        # Chờ tới hết cửa sổ đếm theo email (900 s), không phải 10 s của W9 (NO-873).
+        assert 10 < _retry_after(blocked) <= get_auth_settings().login_email_failure_window_s
         assert (await login(known, user.email, TEST_PASSWORD)).status_code == 204
 
 

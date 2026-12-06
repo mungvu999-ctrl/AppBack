@@ -112,3 +112,71 @@ Nếu chỉ thêm dòng nợ (tài liệu), phiên recheck chỉ cần xem diff 
 delta và lượt CI mới.
 
 Phiên này không sửa mã, không merge, không đổi PR.
+
+## Rà lại delta 59fb3865 (2026-12-06)
+
+Phạm vi: `git diff 880a9801 59fb3865` — 2 commit (`c802c0c6 fix(model_export): tolerate concurrent prune while sizing the
+cache`, `59fb3865 fix(model_export): level key, prune after finish, re-read before upload`), 9 tệp, +136/−37 (mã sản phẩm:
+`tasks.py` +31/−13, `pack.py` ±7, `report.py` ±2, `settings.py` +3/−1; còn lại test và `changes/M1-01.md`). Commit đầu
+nhánh: 59fb38650693. Không chạy cổng trên máy (R-33b).
+
+- CI: https://github.com/mungvu999-ctrl/AppBack/actions/runs/47622812035 (`workflow_dispatch`, headSha 59fb38650693 = đầu
+  nhánh), reviewer chờ bằng `gh run watch 47622812035 --exit-status` (mã thoát 0): `conclusion: success`, **20/20 job đạt**.
+  Job `coverage`: `coverage_gate: đạt` — tổng dòng 99,40 % · nhánh 97,59 %; `apps/worker/model_export` 100 % / 100 %.
+  `case_gate: đạt` — `run_model_export` J01, J02, J03, J05, J06 đủ.
+- Job `commits` không chạy với dispatch: reviewer chạy `.githooks/commit-msg` trên thông điệp c802c0c6 và 59fb3865 — cả
+  hai mã thoát 0, trailer `Prompt: M1-01` đúng.
+- Điều kiện dừng sớm: không `pragma`/`noqa`/`skip`/`xfail` mới (chỉ còn `# type: ignore[attr-defined]` có mã ở
+  `test_smoke.py:85`, đã xét ở trên), không chạm tệp cấm.
+
+| # | Trạng thái | Ghi chú |
+|---|---|---|
+| 1 (P2, khoá tầng `levelId`/`level`) | Đã sửa đúng gốc | `_geometry_record` đọc `item.get("level")`, khớp `info = {"name", "level": obj.get("levelId"), …}` ở `compile_plan.bpy:369` (đã đối chiếu trên 59fb3865). `fake_blender.py` giờ ghi `level` cho `open`/`degenerateObjects` đúng hình `.bpy`; `test_geometry_records__severity_by_kind` dùng `level`; `J01_blocked_mit` khẳng định `(severity, level) == ("critical", "L-1")` qua đường worker đầy đủ — lệch tên sẽ đỏ test. |
+| 2 (P2, `prune_cache` trước `_settle`, không bọc) | Đã sửa đúng gốc | `_prune` chạy **sau** `_settle` và bắt `OSError` → `model_export_prune_failed` (chỉ tên lớp lỗi, không đường dẫn); lượt đã chốt không thể bị `on_failed` xoá vì dọn cache. Gốc ở `_dir_bytes` (CON-06 review M1-g) cũng sửa: `os.walk` bỏ qua thư mục biến mất (onerror mặc định), `os.stat` `FileNotFoundError` bị nuốt từng tệp, `.part` vẫn bỏ. Test `J01_prune_fails` (prune ném `FileNotFoundError` → `done`, đủ 4 object); `test_prune_cache__drops_other_versions_over_cap` vẫn phủ symlink gãy. |
+| 3 (P3 CON-02, lượt muộn ghi đè object của lượt `done`) | Đã sửa (thu hẹp khe) | `_still_mine` đọc lại trạng thái **trước** `_upload`; không còn `running` → không ghi kho, không `finish`; `superseded|failed`/dòng mất → xoá tiền tố, `done` → giữ nguyên. `J05_done_elsewhere` nay khẳng định tiền tố chỉ còn `snapshot.json` (lượt muộn không ghi gì). Khe còn lại xem Nit mới #1. |
+| 4 (P3 TEST-01, `_settle` thiếu ngả `failed`/dòng mất) | Đã sửa đúng | `J05` tham số hoá `superseded`/`failed` (`state.fail(..., MODEL_EXPORT_STALLED)`)/`deleted` (xoá dự án, CASCADE), khẳng định trạng thái dòng và tiền tố rỗng (cả `snapshot.json`). Ngả `finish` False của `_settle` (trạng thái đổi **giữa lúc** ghi kho) có `J05_during_upload`. Bốn ngả của `_still_mine` (`running`, `None`, `superseded|failed`, `done`) đều có test thật trên Postgres. |
+| 5 (P3 OPS-02, docstring trần 270 s) | Đã sửa đúng | Docstring nêu căn cứ thật: đo NO-909 (17,7 s cho 1 596 hộp) và SLA người dùng chờ; đối chiếu `TASK_SOFT_TIME_LIMIT_S` 3300 (`packages/messaging/settings.py:53`, `deploy/compose/base.yml:19`) — đúng. |
+| 6 (P3 R-07) | Giữ NO-911 | Không đổi. |
+| 7–11 (Nit) | Không sửa | Như dự kiến; không chặn. |
+
+Kiểm lỗi mới do delta:
+
+- Thứ tự `_still_mine` → `_upload` → `_settle` → `_prune`: `return` sớm nằm trong `TemporaryDirectory` nên thư mục tạm
+  vẫn được dọn; nhánh `return` bỏ qua `_prune` (lượt sau dọn) — vô hại. `_settle` gọi lại `_still_mine` khi `finish` trả
+  `False`: vì `_FINISH` là `UPDATE … WHERE status = 'running'`, `False` nghĩa là đã rời `running`, nên ngả `True` ở đây chỉ
+  xảy ra khi một lần nhận lại (`claim` nhận cả `running`) chen giữa — khi đó không xoá gì, đúng.
+- Lượt rời `running` trước khi ghi kho trả về bình thường (không ném) → không đi `on_failed`, không ghi `fail` chồng lên
+  `superseded`/`done` — đúng.
+- `_dir_bytes`: `os.stat` theo symlink như `is_file()` cũ; không đổi ngữ nghĩa cho cache do worker tự ghi.
+- Docstring tiếng Việt đủ cho mọi hàm mới (`_still_mine`, `_prune`, `_status_of`, `_changes` và ba hàm con,
+  `upload_then_supersede`, `broken_prune`) — R-01.
+
+Finding mới:
+
+| # | Mức | ID | Mô tả | Vị trí | Đề xuất |
+|---|---|---|---|---|---|
+| 1 | Nit | CON-02 | Khe CON-02 thu từ "thời gian chạy Blender" xuống "thời gian ghi kho", chưa đóng hẳn: `claim` nhận cả `running` (`state.py:33-36`), nên khi Celery giao lại cùng id cho worker thứ hai, cả hai cùng thấy `running` ở `_still_mine` và một lượt có thể ghi đè object ngay sau khi lượt kia `finish`. Tên `_still_mine` vì thế nói quá: `running` không chứng minh lượt là của worker này. Cần hai lượt chồng nhau cùng id **và** khớp đúng khe ghi kho; nội dung cùng nguồn (cùng ảnh chụp, cùng gói) — không mất dữ liệu người dùng. | `apps/worker/model_export/tasks.py:224-234`, `:293-295` | Không cần sửa ở lát này. Muốn đóng hẳn: mã lượt nhận (`attempt`/token) trong `claim` + `finish … WHERE attempt = :a`, hoặc ghi vào tiền tố theo lượt nhận rồi trỏ dòng tới đó. Có thể gộp vào ghi chú của NO-903. |
+| 2 | Nit | LOG-02 | `os.walk` mặc định `onerror=None` nuốt cả `PermissionError` khi đọc thư mục, không chỉ thư mục biến mất → `_dir_bytes` đếm thiếu, cache có thể vượt trần mà không có log. Cache do chính worker ghi nên khó xảy ra. | `apps/worker/model_export/pack.py:140` | Truyền `onerror` bỏ qua riêng `FileNotFoundError`, còn lại ghi log/ném. |
+
+Điểm sau delta:
+
+| Miền | Trọng số | Điểm | Tích |
+|---|---|---|---|
+| SEC | 25% | 5 | 1,25 |
+| CON | 15% | 5 (Nit mới #1) | 0,75 |
+| LOG | 15% | 5 (Nit #8, #9, Nit mới #2) | 0,75 |
+| PERF | 10% | 5 (Nit #7) | 0,50 |
+| RES | 10% | 5 | 0,50 |
+| DB, API | 10% | 5 | 0,50 |
+| TEST | 7% | 5 | 0,35 |
+| OBS, OPS | 5% | 5 | 0,25 |
+| MNT | 3% | 4 (P3 #6 = NO-911; Nit #10, #11) | 0,12 |
+
+Tổng: 4,97 / 5
+
+**Kết luận: giữ APPROVE, điểm 4,97/5.** Hai P2 và ba P3 (#3, #4, #5) đều đã sửa đúng gốc, có test khẳng định; delta không
+gây P0–P3 mới (hai Nit mới không chặn); CI 20/20 xanh trên đúng 59fb3865, `apps/worker/model_export` phủ 100 % / 100 %.
+Còn mở: P3 #6 (NO-911, đã chấp nhận), Nit #7–#11 và Nit mới #1–#2. Điều kiện merge còn lại: PR #201 vào `main` trước, đổi
+base PR #202 sang `main` và để CI của PR (gồm job `commits`) xanh trên SHA đầu nhánh.
+
+Phiên rà lại này không sửa mã, không merge, không đổi PR.

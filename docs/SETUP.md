@@ -239,7 +239,8 @@ bash tools/f14/chuoi.sh down --yes                                        # dock
 | `F14_LIMITS` | `tools/f14/qa-limits.override.example.yml` | `tools/f14/chuoi.sh` |
 | `F14_AI_STYLE=1` | tắt; bật thì thêm `ai-style.override.example.yml`, cần `$F14_DIR/.ai-style.env` (khoá AI, không commit) | `tools/f14/chuoi.sh` |
 | `F14_DC` | — thay hẳn lệnh compose, để thử không phá huỷ (`F14_DC=echo`) | `tools/f14/chuoi.sh` |
-| cố định | `POSTGRES_HOST_PORT=15432 WEB_HTTP_PORT=18081 PUBLIC_BASE_URL=http://localhost:18080 IMAGE_TAG=f14 ML_BACKEND=fake`; compose `-p f14 -f deploy/compose/ci.yml -f <F14_LIMITS> --env-file deploy/compose/env.example --profile ml` | `tools/f14/chuoi.sh` |
+| `F14_WEB_ORIGIN=1` | tắt: `PUBLIC_BASE_URL=http://localhost:18080` (Vite `pnpm dev:be`), `run` chạy trên dev server với `E2E_DEV_SERVER=1` và dừng nếu dev server chưa chạy. Bật: `PUBLIC_BASE_URL=http://localhost:18081`, `run` kiểm chính ảnh `web` (có CSP). Đổi cách thì chạy lại pha `up`; `run` so `PUBLIC_BASE_URL` của api đang chạy và dừng khi lệch thay vì để đăng nhập 403 | `tools/f14/chuoi.sh` |
+| cố định | `POSTGRES_HOST_PORT=15432 WEB_HTTP_PORT=18081 IMAGE_TAG=f14 ML_BACKEND=fake`; compose `-p f14 -f deploy/compose/ci.yml -f <F14_LIMITS> --env-file deploy/compose/env.example --profile ml` | `tools/f14/chuoi.sh` |
 
 Mặc định `BE`/`FE` hết trỏ vào đường Orca cũ trên `C:`. Chạy từ worktree phụ thì secrets nằm ở checkout chính: đặt
 `F14_DIR=/f/App/AppBack/backend/dieu-phoi/chay/F-14` để dùng lại `.secrets.env` (và `web-ctx-*` không phình trong worktree).
@@ -256,7 +257,7 @@ FE=/f/App/AppFront F14_DIR=/f/App/AppBack/backend/dieu-phoi/chay/F-14 \
 | Cổng | Là gì | Dùng khi |
 |---|---|---|
 | 18081 | container `web` (nginx + bản dựng FE tĩnh); `$BASE` của script, nơi `/api` thật sự nằm | chỉ xem, không sửa FE |
-| 18080 | `PUBLIC_BASE_URL`, tức origin trình duyệt phải dùng — chính là Vite dev của `pnpm dev:be` | đang sửa FE |
+| 18080 | `PUBLIC_BASE_URL` mặc định, tức origin trình duyệt phải dùng — chính là Vite dev của `pnpm dev:be` (`F14_WEB_ORIGIN=1` chuyển origin sang 18081) | đang sửa FE |
 
 Nghĩa là `WEB_HTTP_PORT=18081` **cố ý** nhường 18080 cho dev server. Mở bằng `127.0.0.1` thay `localhost` thì
 `POST /api/auth/*` trả 403 `ORIGIN_MISMATCH` (mục 7 #9).

@@ -1,5 +1,10 @@
 # AppBack — hướng dẫn cho worker
 
+**Tài liệu nội bộ không nằm trong git** (repo public): `changes/`, `docs/reviews/`,
+`docs/RULE-CODE.md`, `docs/SETUP.md` chỉ có ở **thư mục chính** của repo — dòng đầu của
+`git worktree list` (máy này: `F:\App\AppBack`). Làm trong worktree thì đọc và ghi chúng
+ở thư mục chính: worktree không có, và file ghi vào worktree mất khi xoá worktree.
+
 **Đọc trước khi viết một dòng mã, theo đúng thứ tự:**
 0. `docs/RULE-CODE.md` — luật viết mã bắt buộc cho mọi phiên (docstring mỗi hàm, không
    trùng lặp, phủ hết case, tối ưu ngay lúc viết). `docs/RULE.md` là bảng chấm review sau đó.
@@ -68,15 +73,16 @@ phối giao FIX cho đúng chủ (K27).
 
 ## Trước lượt verify đầu tiên
 
-Tạo `changes/<mã prompt>.md` (3–10 dòng) — các cổng có điều kiện đọc file
-này để biết bước nào "không áp dụng" (BE-00 §13.2, §12).
+Tạo `changes/<mã prompt>.md` (3–10 dòng) ở thư mục chính — báo cáo của phiên, không
+commit. Cổng không đọc file này nữa: bước 6/7/8 thiếu file điều kiện thì `hỏng`.
 
 ## Nợ và merge (`docs/RULE-CODE.md` §6)
 
 - Nợ phát hiện trong phiên → một dòng `NO-<nnn>` ở mục "Nợ và việc chưa làm" của
   `changes/<mã prompt>.md` trước khi báo xong (R-34). Không còn sổ nợ tập trung:
   `DEBT.md` đã bỏ 18/10/2026 (`6b2e4d52`); mã kế tiếp =
-  `git grep -ohE 'NO-[0-9]+' -- changes/ | sort -t- -k2 -n | tail -1` cộng một.
+  `grep -ohE 'NO-[0-9]+' "$(git worktree list | head -1 | cut -d' ' -f1)"/changes/*.md | sort -t- -k2 -n | tail -1`
+  cộng một (`changes/` không trong git nên `git grep` không thấy).
 - Xong task mà còn nợ mở → giao sub-agent tìm nguyên nhân gốc và sửa (R-35).
 - Vào `main` **chỉ** qua nhánh + phiên review riêng: `/merge-review` (skill ở
   `.claude/skills/merge-review/`). Phán quyết lưu ở `docs/reviews/`. Không `APPROVE`
@@ -95,8 +101,8 @@ này để biết bước nào "không áp dụng" (BE-00 §13.2, §12).
 ## Báo cáo trạng thái cổng (E.10)
 
 Bảng chỉ in trạng thái lấy từ **mã thoát thật**: `đạt`, `hỏng`, `chưa chạy`
-(bước sau một bước hỏng), `không áp dụng` (thiếu file điều kiện của prompt
-chưa hợp nhất). **Cấm** báo "đạt" cho bước chưa chạy (K25).
+(bước sau một bước hỏng). Thiếu file điều kiện là `hỏng`, không phải
+`không áp dụng`. **Cấm** báo "đạt" cho bước chưa chạy (K25).
 
 ## Case, coverage, migration
 

@@ -1,4 +1,4 @@
-"""tools/charter.py — dòng hợp đồng ghép từ `openapi.json` và `cases.toml`; `merged_prompts` đọc `changes/`."""
+"""tools/charter.py — dòng hợp đồng ghép từ `openapi.json` và `cases.toml`."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.charter import BindRow, load_bind_rows, merged_prompts
+from tools.charter import BindRow, load_bind_rows
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -82,14 +82,3 @@ def test_operation_id_sai_khuôn_ném_valueerror(tmp_path: Path, operation_id: s
     repo = _repo(tmp_path, {"/api/x": {"post": {"operationId": operation_id}}})
     with pytest.raises(ValueError, match="operationId sai khuôn"):
         load_bind_rows(repo)
-
-
-def test_merged_prompts_đọc_changes(tmp_path: Path) -> None:
-    (tmp_path / "changes").mkdir()
-    (tmp_path / "changes" / "B0-01.md").write_text("x", encoding="utf-8")
-    (tmp_path / "changes" / "B1-01.md").write_text("x", encoding="utf-8")
-    assert merged_prompts(tmp_path) == {"B0-01", "B1-01"}
-
-
-def test_merged_prompts_thiếu_thư_mục_trả_rỗng(tmp_path: Path) -> None:
-    assert merged_prompts(tmp_path) == set()

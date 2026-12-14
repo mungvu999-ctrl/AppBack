@@ -12,13 +12,16 @@
 #   F14_LIMITS  tệp override hạn mức (mặc định: qa-limits.override.example.yml cạnh script)
 #   F14_AI_STYLE=1  thêm ai-style.override.example.yml; cần $F14_DIR/.ai-style.env (khoá AI, KHÔNG commit)
 #   F14_DC    thay hẳn lệnh compose (dùng để thử không phá huỷ, ví dụ F14_DC=echo)
+#   ML_BACKEND  mặc định onnx (mô hình thật); chỉ đặt fake khi cố ý
+#   F14_MODELS  thư mục trọng số thật cho pha seed (mặc định: <BE>/../AppModels/models; thiếu det.onnx thì dùng stub)
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BE=${BE:-$(cd "$HERE/../.." && pwd)}
 FE=${FE:-$BE/../AppFront}
 D=${F14_DIR:-$BE/backend/dieu-phoi/chay/F-14}
 LIMITS=${F14_LIMITS:-$HERE/qa-limits.override.example.yml}
-export POSTGRES_HOST_PORT=15432 WEB_HTTP_PORT=18081 PUBLIC_BASE_URL=http://localhost:18080 IMAGE_TAG=f14 ML_BACKEND=fake
+export POSTGRES_HOST_PORT=15432 WEB_HTTP_PORT=18081 PUBLIC_BASE_URL=http://localhost:18080 IMAGE_TAG=f14 ML_BACKEND=${ML_BACKEND:-onnx}
+MODELS=${F14_MODELS:-$BE/../AppModels/models}
 export F14_DIR=$D   # ai-style.override.example.yml đọc biến này
 if [ -n "${F14_DC:-}" ]; then
   DC=$F14_DC
@@ -73,6 +76,8 @@ phase_seed() {
   step "N26 bản thứ hai"
   TOK=$(token); [ -n "$TOK" ] || die "không lấy được access token"
   W=$D/second.onnx
+  if [ -f "$MODELS/det.onnx" ]; then W=$MODELS/det.onnx; else
+  echo "(không thấy $MODELS/det.onnx — dùng mô hình stub, đánh giá dưới onnx sẽ hỏng)"
   $DC exec -T ml python -c "
 import sys
 try:
@@ -82,6 +87,7 @@ try:
 except ImportError:
     sys.stdout.buffer.write(bytes([8,7])+b'\x00'*64)
 " > $W
+  fi
   SUM=$(sha256sum $W | cut -d' ' -f1)
   printf '{"checksumSha256":"%s","family":"openingAndFurnitureDetection","label":"e2e-%s","weightsFormat":"onnx"}' "$SUM" "$(date -u +%m%d%H%M)" > $D/meta.json
   curl -s -w '\nHTTP %{http_code}\n' -H "Origin: $ORIGIN" -H "Authorization: Bearer $TOK" \

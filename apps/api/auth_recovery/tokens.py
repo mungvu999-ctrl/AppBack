@@ -114,10 +114,19 @@ async def issue_token(db: AsyncSession, *, user_id: str, purpose: TokenPurpose, 
 async def _try_insert(
     db: AsyncSession, *, user_id: str, purpose: TokenPurpose, clock: Clock, now: datetime
 ) -> OneTimeToken | None:
-    """Vô hiệu token cũ (idempotent) rồi thử chèn; `None` nếu thua cuộc đua `ACTIVE_UNIQUE`."""
+    """Vô hiệu token cũ (idempotent) rồi thử chèn; `None` nếu thua cuộc đua `ACTIVE_UNIQUE`.
+
+    Điều kiện vô hiệu khớp đúng `_ACTIVE_WHERE` của index, không xét hạn: token hết hạn mà chưa dùng
+    vẫn giữ chỗ trong `ACTIVE_UNIQUE`, bỏ sót nó thì cả hai lượt chèn đều thua và ném lỗi.
+    """
     await db.execute(
         update(OneTimeToken)
-        .where(OneTimeToken.user_id == user_id, OneTimeToken.purpose == purpose, active_clause(now))
+        .where(
+            OneTimeToken.user_id == user_id,
+            OneTimeToken.purpose == purpose,
+            OneTimeToken.used_at.is_(None),
+            OneTimeToken.superseded_at.is_(None),
+        )
         .values(superseded_at=now)
     )
     candidate = _new_token_row(user_id=user_id, purpose=purpose, clock=clock, now=now)

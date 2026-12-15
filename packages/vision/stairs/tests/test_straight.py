@@ -66,6 +66,21 @@ def test_find_stairs__two_flights_merge_into_one_stairwell(kernel_wells: list[St
     assert w.merged == 1
 
 
+def test_find_stairs__tile_rows_beside_the_flights_stay_out_of_the_well() -> None:
+    """Ba nét gạch 300 mm của phòng vệ sinh sát thang (không có nét dọc nên luật lưới gạch không bắt) không gộp vào ô
+    thang bước 270 mm: ô chỉ gồm hai vế, cạnh dài vẫn dọc đường đi. Hai vế cùng bước thì vẫn gộp."""
+    g = _page(900, 900)
+    for k in range(9):
+        y = 200 + k * PITCH_PX
+        cv2.line(g, (200, y), (200 + TREAD_PX, y), 0, 2)
+        cv2.line(g, (200 + TREAD_PX + 20, y), (200 + 2 * TREAD_PX + 20, y), 0, 2)
+    tile_x = 200 + 2 * TREAD_PX + 40
+    _treads(g, tile_x, 230, [int(300 / MM)] * 2, int(1650 / MM))
+    wells = sorted(find_stairs(g, MM), key=lambda w: -w.n_treads)
+    assert [(w.n_treads, w.n_flights, w.kind) for w in wells] == [(18, 2, "stair"), (3, 1, "steps")]
+    assert wells[0].box[2] < tile_x
+
+
 def test_find_stairs__bgr_input_matches_gray(kernel_page: NDArray[np.uint8], kernel_wells: list[Stairwell]) -> None:
     """Ảnh BGR cho đúng kết quả của ảnh xám."""
     bgr = np.asarray(cv2.cvtColor(kernel_page, cv2.COLOR_GRAY2BGR), dtype=np.uint8)

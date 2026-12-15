@@ -6,7 +6,8 @@ Một vế thang trên mặt bằng = dãy nét bậc song song, cách đều 22
 2. Nét cách nhau một bước (200-350 mm) và chồng ≥ 60 % thì liên kết; thành phần ≥ 3 nét, bước trung vị 220-330 mm,
    ≥ 70 % khe trong ±20 % là một vế.
 3. Hai vế vuông góc chồng > 50 % hộp nhỏ là lưới gạch lát: bỏ cả hai. Ô thang lớn hơn 4,5 x 9 m bị bỏ (ngói, hoa văn).
-4. Vế cách nhau < 700 mm gộp thành một ô thang.
+4. Vế cách nhau < 700 mm và cùng bước bậc (lệch ≤ 6 %) gộp thành một ô thang: các vế của một thang có bước bằng
+   nhau, còn lưới gạch 300 mm của phòng vệ sinh sát thang thì không (STAIR-GOING).
 
 Đo dev của nhân (89 mặt bằng, kind = stair, lưới 4°): P 0,49 / R 0,57 thô theo nhãn, ~0,66 / ~0,93 sau khi xem bằng
 mắt; nhầm chính là bảng khung tên, mảng ngói/gạch nhỏ, dải kích thước sát thang; bậc rẽ quạt chỉ thấy phần thẳng.
@@ -56,6 +57,9 @@ TILE_ANGLE_DEG: Final = 60.0
 """Hai vế lệch hướng hơn mức này và chồng hộp > 50 % là lưới gạch lát."""
 MERGE_MM: Final = 700.0
 """Vế cách nhau dưới mức này là cùng một ô thang."""
+SAME_GOING: Final = 0.06
+"""Bước bậc của hai vế cùng một thang lệch nhau tối đa chừng này: bước 270 mm ở 12,7 mm/px là 21 px, trung vị các
+khe sai ±0,5 px mỗi vế (±2,4 %). Gạch 300 mm cạnh bậc 270 mm lệch 11 %."""
 WELL_MAX_MM: Final = (4500.0, 9000.0)
 """Cạnh ngắn / cạnh dài lớn nhất của ô thang; lớn hơn là hoa văn sàn hay mái."""
 
@@ -81,7 +85,9 @@ def find_stairs(gray: NDArray[np.uint8], mm_per_px: float) -> list[Stairwell]:
     check_scale(mm_per_px)
     flights = _drop_tiles(_flights(as_gray(gray), mm_per_px))
     gap_px = MERGE_MM / mm_per_px
-    clusters = merge_pairs([[f] for f in flights], lambda a, b: _box_gap(_bbox(a), _bbox(b)) < gap_px, operator.add)
+    clusters = merge_pairs(
+        [[f] for f in flights], lambda a, b: _box_gap(_bbox(a), _bbox(b)) < gap_px and _same_going(a, b), operator.add
+    )
     return [w for g in clusters if (w := _stairwell(g, mm_per_px)) is not None]
 
 
@@ -191,6 +197,12 @@ def _box_gap(a: Box, b: Box) -> float:
     dx = max(0.0, max(a[0], b[0]) - min(a[2], b[2]))
     dy = max(0.0, max(a[1], b[1]) - min(a[3], b[3]))
     return max(dx, dy)
+
+
+def _same_going(a: list[_Flight], b: list[_Flight]) -> bool:
+    """Hai nhóm vế cùng bước bậc: so vế nhiều bậc nhất của mỗi nhóm (bước của nó quyết `pitch_mm` của ô thang)."""
+    pa, pb = (max(group, key=lambda f: f.n_treads).pitch_mm for group in (a, b))
+    return abs(pa - pb) <= SAME_GOING * min(pa, pb)
 
 
 def _stairwell(group: list[_Flight], mm_per_px: float) -> Stairwell | None:

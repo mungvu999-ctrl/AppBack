@@ -161,12 +161,27 @@ def test_match_room_label_ocr_misreads(text: str, expected: RoomLabel | None) ->
         ("XAY THO", None),
         ("TAP", None),
         ("MAY GIAT", None),
+        ("CHO MAY GIAT", None),
+        ("GIẬT CẤP", None),
+        ("TRẦN GIẬT CẤP 50", None),
+        ("SÂN GIẬT CẤP", None),
+        ("SÂN GIẶT PHƠI", RoomLabel("loggia", "lô gia")),
+        ("SÂN THƯỢNG GIẶT PHƠI", RoomLabel("loggia", "lô gia")),
+        ("SÂN GIẶT", RoomLabel("loggia", "lô gia")),
+        ("GIẶT, PHƠI", RoomLabel("loggia", "lô gia")),
+        (unicodedata.normalize("NFD", "GIẶT + PHƠI"), RoomLabel("loggia", "lô gia")),
+        ("GIAT PHO", RoomLabel("loggia", "lô gia")),
+        ("SANH PHƠI", RoomLabel("loggia", "lô gia")),
+        ("HANGSAT", None),
+        ("P. ĐA NĂNG", RoomLabel("other", "phòng đa năng")),
+        ("ĐÀ NẴNG, VIỆT NAM", None),
         ("Cauthang2bac6=2h1chstgy", None),
         ("'", None),
     ],
 )
 def test_match_room_label_house_rooms(text: str, expected: RoomLabel | None) -> None:
-    """Phòng nhà ở ngoài chín công năng giữ tên thật; chữ đúng ("sanh", "giat") thắng cụm gần đúng của lô gia."""
+    """Phòng nhà ở ngoài chín công năng giữ tên thật; chữ đúng ("sanh", "giat") thắng cụm sai 2 của lô gia; ghi chú
+    giật cấp, máy giặt không thành phòng và chỗ giặt phơi ngoài trời vẫn là lô gia."""
     assert match_room_label(text) == expected
 
 

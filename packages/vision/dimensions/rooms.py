@@ -106,9 +106,13 @@ _PREFIXES: Final = frozenset({"p", "ph", "phong"})
 _FUZZY_WORDS: Final = frozenset({"ngu", "bep", "khach", "master", "sanh"})
 """Chữ một từ được khớp gần đúng: ít gần chữ thường của bản vẽ. Khoá khác chỉ khớp nguyên: "tam" gần "tim"
 (tim tường), "thang" gần "thong" (thông thuỷ) và "tang" (tầng), "kho" gần "khu"."""
-_NOT_LABELS: Final = frozenset({"phong khac", "phong chua ro ten", "may giat"})
-"""Không phải nhãn: tên do `name_rooms` sinh cho `other` (nay và trước: "phòng khác" gần "phong khach" một ký tự),
-chữ ghi trên máy giặt."""
+_NOT_LABELS: Final = frozenset({"phong khac", "phong chua ro ten", "da nang"})
+"""Không phải nhãn: tên do `name_rooms` sinh cho `other` (nay và trước: "phòng khác" gần "phong khach" một ký tự), và
+thành phố Đà Nẵng ở khung tên (phòng đa năng phải có tiền tố phòng/P)."""
+_NOTE_PHRASES: Final = ("giat cap", "may giat")
+"""Ghi chú có chữ "giat" mà không phải phòng giặt: giật cấp (sàn, trần, sân), máy giặt. Bỏ ở mọi vị trí trong nhãn."""
+_DRYING_JOINT: Final = re.compile(r"\s*[+&,]\s*(?=ph[oơ]i\b)", re.IGNORECASE)
+"""Dấu ghép trong "giặt, phơi", "giặt + phơi": một nhãn lô gia, không phải hai phòng."""
 _COMBINING_MARKS: Final = re.compile(f"[{chr(0x0300)}-{chr(0x036F)}]")  # U+0300-U+036F như FE (gateway.ts:995)
 _SEPARATORS: Final = re.compile(r"[._:/\-]")
 _SPACES: Final = re.compile(r"\s+")
@@ -191,11 +195,23 @@ def _other_name(key: str) -> str | None:
     return None
 
 
+def _close_usages(squashed: str, limit: int) -> set[RoomUsage]:
+    """Công năng của các khoá ≥ 5 chữ cách cụm `squashed` (≥ 4 chữ) tối đa 1, hay `limit` khi cả hai ≥ 7 chữ."""
+    if len(squashed) < 4:
+        return set()
+    return {
+        usage
+        for k, usage in _USAGE_BY_SQUASHED_KEY.items()
+        if len(k) >= 5 and _distance(squashed, k) <= (limit if min(len(squashed), len(k)) >= 7 else 1)
+    }
+
+
 def _fuzzy_usage(key: str) -> RoomUsage | None:
     """Công năng của khoá không khớp nguyên, lần lượt:
 
-    1. khoá nhiều chữ là đầu của nhãn ("phong ngu master", "phong con gai"), rồi chữ đầu là nguyên một khoá: chữ đọc
-       đúng thắng cụm gần đúng ("sanh noi" là sảnh, không phải "san phoi" sai 2; "giat kho" không phải "giat phoi");
+    1. khoá nhiều chữ là đầu của nhãn ("phong ngu master", "phong con gai"); sân có chữ giặt là chỗ phơi ngoài trời;
+       chữ đầu là nguyên một khoá và cả cụm không cách khoá nào 1 chữ ("sanh noi" là sảnh dù gần "san phoi" 2 chữ,
+       nhưng "giat pho" vẫn là "giat phoi");
     2. bỏ tiền tố `phong`/`p`/`ph` (cả khi sai 1 chữ), cả cụm còn lại khớp nguyên hay gần đúng một khoá duy nhất:
        sai 1, sai 2 khi cả hai >= 7 chữ ("tehsinh" không là "vesinh"); hai công năng cùng gần → bỏ bước này
        ("ten sinh" gần cả "ve sinh" lẫn "tien sanh");
@@ -205,21 +221,18 @@ def _fuzzy_usage(key: str) -> RoomUsage | None:
     for usage, keys in _KEYS.items():
         if any(" " in k and words[: len(k.split())] == k.split() for k in keys):
             return usage
-    if _KEY_SPACED.get(words[0]) == words[0]:
+    if words[0] == "san" and "giat" in words:
+        return "loggia"
+    if _KEY_SPACED.get(words[0]) == words[0] and not _close_usages("".join(words), 1):
         return _USAGE_BY_SQUASHED_KEY[words[0]]
     if len(words) > 1 and (words[0] in _PREFIXES or _distance(words[0], "phong") <= 1):
         words = words[1:]
     squashed = "".join(words)
     if squashed in _USAGE_BY_SQUASHED_KEY:
         return _USAGE_BY_SQUASHED_KEY[squashed]
-    if len(squashed) >= 4:
-        close = {
-            usage
-            for k, usage in _USAGE_BY_SQUASHED_KEY.items()
-            if len(k) >= 5 and _distance(squashed, k) <= (2 if min(len(squashed), len(k)) >= 7 else 1)
-        }
-        if len(close) == 1:
-            return close.pop()
+    close = _close_usages(squashed, 2)
+    if len(close) == 1:
+        return close.pop()
     for word in words:
         for k, usage in _USAGE_BY_SQUASHED_KEY.items():
             if " " not in _KEY_SPACED[k] and _near(word, k):
@@ -240,10 +253,12 @@ def match_room_label(text: str) -> RoomLabel | None:
     folded = text.casefold()
     if any(word in folded for word in _TITLE_WORDS):
         return None
-    for part in _PARTS.split(text):
+    for part in _PARTS.split(_DRYING_JOINT.sub(" ", unicodedata.normalize("NFC", text))):
         base, ordinal = _split_ordinal(_GLUED_NUMBER.sub(" ", part))
         key = _key_of(base)
         if not key or key in _NOT_LABELS or len(key.split()) > _TITLE_MAX_WORDS:
+            continue
+        if any(phrase in key for phrase in _NOTE_PHRASES):
             continue
         usage = _USAGE_BY_SQUASHED_KEY.get(key.replace(" ", "")) or _english_usage(key)
         other = _other_name(key) if usage is None else None

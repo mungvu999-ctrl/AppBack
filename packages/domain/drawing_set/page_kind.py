@@ -15,6 +15,7 @@ Khác kernel có chủ ý:
  * Ảnh không nét theo trục (phối cảnh) mà không có tên hình: `other`.
 """
 
+import itertools
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -110,6 +111,15 @@ def _levels_vertical(texts: Sequence[OcrText], height: float) -> bool:
     if len(values) < LEVELS_MIN_DISTINCT or values[-1] - values[0] < LEVELS_MIN_RANGE_M:
         return False
     return _span([m.y for m in marks], height) >= LEVELS_MIN_SPREAD
+
+
+def _height_ordered(texts: Sequence[OcrText]) -> bool:
+    """Cốt xếp đúng theo chiều cao trên trang (cốt cao hơn nằm gần mép trên hơn), như mọi hình đứng thật.
+
+    Mặt bằng mái cũng ghi nhiều cốt cách xa nhau (nóc, mép mái, mái hiên) nhưng rải theo vị trí mái, không theo
+    chiều cao: một cặp ngược thứ tự là đủ để biết đó không phải chồng cốt (ROOF-HIP)."""
+    marks = sorted(levels_from_texts(texts), key=lambda mark: mark.y)
+    return all(upper.value_m >= lower.value_m for upper, lower in itertools.pairwise(marks))
 
 
 def _plan_objects(geo: PageGeometry) -> _Cue | None:
@@ -217,9 +227,11 @@ def classify_page(
     """
     geo = geometry or PageGeometry()
     stacked = _levels_vertical(texts, size[1])
-    cue = _content_cue(texts, size, geo, stacked)
     title = picked if picked is not None else pick_title(texts, size)
     info = parse_title(title.text) if title.text else None
+    if stacked and info is not None and info.kind == "roof" and not _height_ordered(texts):
+        stacked = False  # cốt nóc, cốt mép mái của mặt bằng mái: không phải dấu hiệu hình đứng, không đè tên
+    cue = _content_cue(texts, size, geo, stacked)
     # tên chưa được khung tên xác nhận mà trang ngắn nói "bìa/mục lục": "TRANG BÌA" bị `pick_title` sửa gần thành "TẦNG"
     if info is None or (title.confidence < CONF_TITLE_CONFIRMED and _is_cover(texts)):
         return _content_only(texts, geo, cue)

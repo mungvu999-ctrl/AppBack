@@ -43,6 +43,32 @@ def test_steepest_reading_wins_within_a_source() -> None:
     assert pitch.slope.text == "i=45%"
 
 
+def test_roof_note_carries_the_pitch() -> None:
+    """Ghi chú có từ mái kèm số độ là độ dốc mái (OCR sót nhãn `i = 25°`); nhiều trị số thì lấy cái dốc nhất."""
+    (pitch,) = read_roof({"r0": _texts("MAI HIEN NGOI TRUOC, DOC 25°")}, []).pitches
+    assert (pitch.source, pitch.slope.text, pitch.slope.notation) == ("roofPlan", "25°", "degree")
+    (steep,) = read_roof({}, [_section(("Mái ngói dốc 25°, sê nô i = 2%", 200.0))]).pitches
+    assert (steep.source, steep.slope.text) == ("section", "25°")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "polycarbonate, dốc 2% ra trước",
+        "RAM DỐC 10%",
+        "MÁI NGÓI, DỐC 1:12",
+        "MÁI ĐUA 90°",
+        "MÁI NGÓI XÁM ĐEN",
+        "MÁI BTCT, GÓC 135°",
+        "MÁI NGÓI CHỊU NHIỆT 60°C",
+        "MÁI DỐC 125%",
+    ],
+)
+def test_note_without_a_roof_slope_is_not_a_pitch(line: str) -> None:
+    """Ghi chú không có từ mái, tỉ số `a:b` của ram, góc từ 85° hay ghi chú không có trị số: không phải độ dốc mái."""
+    assert read_roof({"r0": _texts(line)}, []).pitches == ()
+
+
 def test_clear_reading_beats_an_ambiguous_one() -> None:
     """Dạng `a:b` nhập nhằng chỉ được dùng khi nguồn đó không có trị số nào rõ, kể cả khi nó dốc hơn."""
     (pitch,) = read_roof({"r0": _texts("1:1", "i=30%")}, []).pitches

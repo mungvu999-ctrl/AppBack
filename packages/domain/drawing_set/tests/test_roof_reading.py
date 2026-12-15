@@ -52,7 +52,17 @@ def test_roof_note_carries_the_pitch() -> None:
 
 
 @pytest.mark.parametrize(
-    "line", ["polycarbonate, dốc 2% ra trước", "RAM DỐC 10%", "MÁI NGÓI, DỐC 1:12", "MÁI ĐUA 90°", "MÁI NGÓI XÁM ĐEN"]
+    "line",
+    [
+        "polycarbonate, dốc 2% ra trước",
+        "RAM DỐC 10%",
+        "MÁI NGÓI, DỐC 1:12",
+        "MÁI ĐUA 90°",
+        "MÁI NGÓI XÁM ĐEN",
+        "MÁI BTCT, GÓC 135°",
+        "MÁI NGÓI CHỊU NHIỆT 60°C",
+        "MÁI DỐC 125%",
+    ],
 )
 def test_note_without_a_roof_slope_is_not_a_pitch(line: str) -> None:
     """Ghi chú không có từ mái, tỉ số `a:b` của ram, góc từ 85° hay ghi chú không có trị số: không phải độ dốc mái."""

@@ -28,7 +28,8 @@ _MATERIALS: Final[tuple[tuple[Material, re.Pattern[str]], ...]] = (
 )
 _ROOF_WORD: Final = re.compile(r"\b(?:MAI|NGOI|ROOF(?:ING)?)\b")
 # Chỉ độ và phần trăm: `1:12` trong ghi chú thường là dốc của ram, không phải mái.
-_NOTED_SLOPE: Final = re.compile(r"\d{1,2}(?:[.,]\d{1,2})?\s*[%°º]")
+# Biên hai đầu: "GÓC 135°" không phải 35°, "60°C" không phải 60°.
+_NOTED_SLOPE: Final = re.compile(r"(?<![\d.,])\d{1,2}(?:[.,]\d{1,2})?\s*[%°º](?!\w)")
 _DRAIN: Final = re.compile(r"\bDRAINS?\b|\bSCUPPERS?\b")
 _DRAIN_ROLES: Final = frozenset({"parapet", "gutter"})
 _SOURCES: Final[tuple[RoofSource, ...]] = ("roofPlan", "section")  # thứ tự trả về: hình mái trước

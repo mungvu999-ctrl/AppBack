@@ -95,6 +95,22 @@ def test_misread_note_title_is_overridden_by_level_stack(vid: str) -> None:
         assert got.confidence < 0.7
 
 
+def test_roof_plan_with_scattered_levels_keeps_its_title() -> None:
+    """Mặt bằng mái ghi cốt nóc, mép mái rải theo vị trí mái (không theo chiều cao): vẫn là mái, đủ chắc để làm
+    nguồn mái (>= 0,8). Cốt xếp đúng chiều cao dưới tên "mái" thì vẫn là hình đứng như cũ."""
+    title = line("MAT BANG MAI", 800, 1000, 1200, 1040)
+    marks = [
+        line("+3.450", 600, 150, 660, 180),
+        line("+9.866", 900, 420, 960, 450),
+        line("+6.900", 1100, 760, 1160, 790),
+        line("+2.550", 500, 900, 560, 930),
+    ]
+    got = classify_page([title, *filler(30), *marks], SIZE)
+    assert (got.kind, got.confidence, got.reason) == ("roof", 0.85, "TITLE_WEAK_AGREE")
+    stacked = classify_page([title, *filler(30), *stack("+9.866", "+6.900", "+3.450", "+0.000")], SIZE)
+    assert (stacked.kind, stacked.reason) == ("elevation", "TITLE_OVERRIDDEN_BY_LEVELS")
+
+
 def test_titled_section_with_level_stack_is_confident() -> None:
     """Có tên "MẶT CẮT" và chồng cốt cao: mặt cắt, độ tin 0,92 (đủ để cảnh báo)."""
     got = classify_page(

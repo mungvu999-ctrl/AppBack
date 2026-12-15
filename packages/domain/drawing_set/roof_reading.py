@@ -1,8 +1,10 @@
 """Đọc chữ mái của cả bộ (NHA-05b, thiết kế §2.C Câu 6): độ dốc, vật liệu và chữ thoát nước.
 
 Nguồn là chữ OCR của các hình mặt bằng mái và các mặt cắt. Mỗi nguồn cho nhiều nhất một trị số dốc; hai nguồn lệch nhau
-là việc của lớp trên (`building`, luật M-03). Chưa đọc cốt đỉnh mái hay cốt parapet: muốn ghép từ khoá với con số phải
-biết vị trí trên hình, và chưa có bộ thật nào để đo cách ghép (nợ ghi ở `changes/NHA-05b.md`).
+là việc của lớp trên (`building`, luật M-03). Trị số dốc là cả dòng chữ (`i=30%`), hoặc số độ / phần trăm nằm trong một
+ghi chú có từ mái ("MÁI HIÊN NGÓI TRƯỚC, DỐC 25°", ROOF-HIP): OCR hay sót nhãn `i = 25°` nhỏ. Chưa đọc cốt đỉnh mái
+hay cốt parapet: muốn ghép từ khoá với con số phải biết vị trí trên hình, và chưa có bộ thật nào để đo cách ghép (nợ
+ghi ở `changes/NHA-05b.md`).
 """
 
 import re
@@ -24,6 +26,9 @@ _MATERIALS: Final[tuple[tuple[Material, re.Pattern[str]], ...]] = (
     ("metal", re.compile(r"\b(?:MAI|LOP) TON\b|\bMETAL ROOF(?:ING)?\b")),
     ("shingle", re.compile(r"\bSHINGLES?\b")),
 )
+_ROOF_WORD: Final = re.compile(r"\b(?:MAI|NGOI|ROOF(?:ING)?)\b")
+# Chỉ độ và phần trăm: `1:12` trong ghi chú thường là dốc của ram, không phải mái.
+_NOTED_SLOPE: Final = re.compile(r"\d{1,2}(?:[.,]\d{1,2})?\s*[%°º]")
 _DRAIN: Final = re.compile(r"\bDRAINS?\b|\bSCUPPERS?\b")
 _DRAIN_ROLES: Final = frozenset({"parapet", "gutter"})
 _SOURCES: Final[tuple[RoofSource, ...]] = ("roofPlan", "section")  # thứ tự trả về: hình mái trước
@@ -62,6 +67,16 @@ def _rank(slope: Slope) -> tuple[bool, float]:
     return (not slope.ambiguous, slope.rise_over_run)
 
 
+def _slope(text: str, folded: str) -> Slope | None:
+    """Trị số dốc của một dòng chữ: cả dòng là độ dốc (`parse_slope`), hoặc ghi chú có từ mái kèm số độ / phần trăm
+    (lấy trị số dốc nhất). Ghi chú không có từ mái ("polycarbonate, dốc 2% ra trước", "ram dốc 10%") không tính."""
+    whole = parse_slope(text)
+    if whole is not None or _ROOF_WORD.search(folded) is None:
+        return whole
+    noted = [slope for found in _NOTED_SLOPE.finditer(text) if (slope := parse_slope(found[0])) is not None]
+    return max(noted, key=_rank, default=None)
+
+
 def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[SectionView]) -> RoofReading:
     """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt.
 
@@ -77,12 +92,12 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
     drains = False
     for source, view_ids, texts in pages:
         for item in texts:
-            slope = parse_slope(item.text)
+            folded = fold(item.text)
+            slope = _slope(item.text, folded)
             if slope is not None and source == "section" and slope.ambiguous:
                 slope = None  # `1:2`, `1:5` trên mặt cắt thường là tỉ lệ của chi tiết
             if slope is not None and (source not in best or _rank(slope) > _rank(best[source].slope)):
                 best[source] = PitchRead(slope, source, view_ids)
-            folded = fold(item.text)
             name = next((name for name, pattern in _MATERIALS if pattern.search(folded)), None)
             if material is None and name is not None:
                 material = MaterialRead(name, source, view_ids)

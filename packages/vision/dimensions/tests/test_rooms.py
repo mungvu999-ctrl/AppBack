@@ -142,6 +142,34 @@ def test_match_room_label_ocr_misreads(text: str, expected: RoomLabel | None) ->
     assert match_room_label(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Chữ OCR thật của tám bộ bản vẽ nhà ở (F:/App/AppBack/changes/KIEM-8-CAN, 15/12/2026).
+        ("PHONG THO", RoomLabel("other", "phòng thờ")),
+        ("PHONG THO'", RoomLabel("other", "phòng thờ")),
+        ("P. THU' GIAN", RoomLabel("other", "phòng thư giãn")),
+        ("P. CHOI / GYM", RoomLabel("other", "phòng chơi")),
+        ("THU VIEN", RoomLabel("other", "thư viện")),
+        ("P. LAM VIEC 2", RoomLabel("other", "phòng làm việc 2")),
+        ("SANH NOI", RoomLabel("corridor", "hành lang")),
+        ("GIAT - KHO", RoomLabel("utility", "phòng kỹ thuật")),
+        ("P. GIAT", RoomLabel("utility", "phòng kỹ thuật")),
+        ("SINH HOAT GIA DINH", RoomLabel("livingRoom", "phòng khách")),
+        ("SINH HO CHUNG", RoomLabel("livingRoom", "phòng khách")),
+        ("P. GIUP VIEC", RoomLabel("bedroom", "phòng ngủ")),
+        ("XAY THO", None),
+        ("TAP", None),
+        ("MAY GIAT", None),
+        ("Cauthang2bac6=2h1chstgy", None),
+        ("'", None),
+    ],
+)
+def test_match_room_label_house_rooms(text: str, expected: RoomLabel | None) -> None:
+    """Phòng nhà ở ngoài chín công năng giữ tên thật; chữ đúng ("sanh", "giat") thắng cụm gần đúng của lô gia."""
+    assert match_room_label(text) == expected
+
+
 def test_every_dictionary_key_matches_its_usage() -> None:
     """Mọi khoá trong từ điển khớp về đúng công năng và tên chuẩn."""
     for usage, keys in _KEYS.items():

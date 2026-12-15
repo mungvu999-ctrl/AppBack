@@ -1,8 +1,8 @@
 """Nhãn phòng OCR → công năng (`usage`) và tên có dấu, gương `roomNameKey` của FE.
 
 Tên chỉ lấy từ `ROOM_USAGE_NAMES` (bộ tên `registry.ts:418-427` mà RoomLabelReview chuẩn hoá
-về), không bao giờ chép chữ OCR (BE-00 §10, khối [7]). Nhãn không nhận ra → `None`, người
-gọi lùi về `other` qua `name_rooms` (K8).
+về) hay `_OTHER_NAMES` (phòng ngoài chín công năng), không bao giờ chép chữ OCR (BE-00 §10,
+khối [7]). Nhãn không nhận ra → `None`, người gọi lùi về `other` qua `name_rooms` (K8).
 
 OCR đọc bản vẽ căn hộ VN ra chữ không dấu và sai vài ký tự ("PHONG NCU", "LOGOA", "TEN SANH"),
 nhãn ghép ("Phòng khách + Bếp ăn") và số dính chữ ("WC02"). Bench căn hộ 27/10/2026: khớp nguyên
@@ -38,16 +38,32 @@ ROOM_USAGE_NAMES: Final[Mapping[RoomUsage, str]] = MappingProxyType(
 
 _KEYS: Final[Mapping[RoomUsage, tuple[str, ...]]] = MappingProxyType(
     {
-        "livingRoom": ("phong khach", "p khach", "pk", "khach", "sinh hoat chung", "phong sinh hoat"),
-        "bedroom": ("phong ngu", "p ngu", "pn", "ngu", "phong con", "master"),
+        "livingRoom": ("phong khach", "p khach", "pk", "khach", "sinh hoat chung", "sinh hoat", "phong sinh hoat"),
+        "bedroom": ("phong ngu", "p ngu", "pn", "ngu", "phong con", "master", "giup viec"),
         "kitchen": ("bep", "nha bep", "phong bep", "bep an", "phong an"),
         "bathroom": ("ve sinh", "wc", "vs", "toilet", "tam", "phong tam", "p tam"),
         "corridor": ("hanh lang", "sanh", "loi di", "tien sanh"),
         "stairwell": ("cau thang", "thang bo", "buong thang", "thang"),
-        "utility": ("ky thuat", "phong ky thuat", "kho", "gen", "thay do", "phong thay do"),
+        "utility": ("ky thuat", "phong ky thuat", "kho", "gen", "thay do", "phong thay do", "giat"),
         "loggia": ("lo gia", "loggia", "ban cong", "loggu", "san phoi", "giat phoi"),
     }
 )
+_OTHER_NAMES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "tho": "phòng thờ",
+        "lam viec": "phòng làm việc",
+        "thu vien": "thư viện",
+        "giai tri": "phòng giải trí",
+        "thu gian": "phòng thư giãn",
+        "da nang": "phòng đa năng",
+        "gym": "phòng tập",
+        "tap": "phòng tập",
+        "tra": "phòng trà",
+        "choi": "phòng chơi",
+    }
+)
+"""Phòng trong nhà không thuộc công năng nào → `other` mang tên thật. Không nhận ra thì `build_rooms` đoán theo đồ đạc
+và hình dáng: phòng thờ giáp mặt ngoài thành lô gia, và lô gia không có mái (`assembly.roofed_rooms`)."""
 _EN_NAMES: Final[tuple[tuple[str, RoomUsage], ...]] = (
     ("master bedroom", "bedroom"),
     ("bedroom", "bedroom"),
@@ -90,8 +106,9 @@ _PREFIXES: Final = frozenset({"p", "ph", "phong"})
 _FUZZY_WORDS: Final = frozenset({"ngu", "bep", "khach", "master", "sanh"})
 """Chữ một từ được khớp gần đúng: ít gần chữ thường của bản vẽ. Khoá khác chỉ khớp nguyên: "tam" gần "tim"
 (tim tường), "thang" gần "thong" (thông thuỷ) và "tang" (tầng), "kho" gần "khu"."""
-_NOT_LABELS: Final = frozenset({"phong khac", "phong chua ro ten"})
-"""Tên do `name_rooms` sinh cho `other` (nay và trước: "phòng khác" gần "phong khach" một ký tự), không phải nhãn."""
+_NOT_LABELS: Final = frozenset({"phong khac", "phong chua ro ten", "may giat"})
+"""Không phải nhãn: tên do `name_rooms` sinh cho `other` (nay và trước: "phòng khác" gần "phong khach" một ký tự),
+chữ ghi trên máy giặt."""
 _COMBINING_MARKS: Final = re.compile(f"[{chr(0x0300)}-{chr(0x036F)}]")  # U+0300-U+036F như FE (gateway.ts:995)
 _SEPARATORS: Final = re.compile(r"[._:/\-]")
 _SPACES: Final = re.compile(r"\s+")
@@ -161,10 +178,24 @@ def _english_usage(key: str) -> RoomUsage | None:
     return None
 
 
+def _other_name(key: str) -> str | None:
+    """Tên trong `_OTHER_NAMES` đứng đầu nhãn, sau tiền tố `phong`/`p`. Chỉ khớp nguyên từ, không gần đúng ("tho" gần
+    "tam"); tên một chữ bắt buộc có tiền tố ("xay tho", "tap ket" là ghi chú)."""
+    words = key.replace("'", "").split()  # OCR đọc dấu móc của ơ, ư thành nháy: "PHONG THO'"
+    prefixed = bool(words) and words[0] in _PREFIXES
+    rest = words[1:] if prefixed else words
+    for name_key, name in _OTHER_NAMES.items():
+        size = len(name_key.split())
+        if rest[:size] == name_key.split() and (prefixed or size > 1):
+            return name
+    return None
+
+
 def _fuzzy_usage(key: str) -> RoomUsage | None:
     """Công năng của khoá không khớp nguyên, lần lượt:
 
-    1. khoá nhiều chữ là đầu của nhãn ("phong ngu master", "phong con gai");
+    1. khoá nhiều chữ là đầu của nhãn ("phong ngu master", "phong con gai"), rồi chữ đầu là nguyên một khoá: chữ đọc
+       đúng thắng cụm gần đúng ("sanh noi" là sảnh, không phải "san phoi" sai 2; "giat kho" không phải "giat phoi");
     2. bỏ tiền tố `phong`/`p`/`ph` (cả khi sai 1 chữ), cả cụm còn lại khớp nguyên hay gần đúng một khoá duy nhất:
        sai 1, sai 2 khi cả hai >= 7 chữ ("tehsinh" không là "vesinh"); hai công năng cùng gần → bỏ bước này
        ("ten sinh" gần cả "ve sinh" lẫn "tien sanh");
@@ -174,6 +205,8 @@ def _fuzzy_usage(key: str) -> RoomUsage | None:
     for usage, keys in _KEYS.items():
         if any(" " in k and words[: len(k.split())] == k.split() for k in keys):
             return usage
+    if _KEY_SPACED.get(words[0]) == words[0]:
+        return _USAGE_BY_SQUASHED_KEY[words[0]]
     if len(words) > 1 and (words[0] in _PREFIXES or _distance(words[0], "phong") <= 1):
         words = words[1:]
     squashed = "".join(words)
@@ -198,10 +231,10 @@ def _fuzzy_usage(key: str) -> RoomUsage | None:
 def match_room_label(text: str) -> RoomLabel | None:
     """Nhãn phòng của chuỗi OCR, hoặc `None` khi không nhận ra.
 
-    Mỗi phần của nhãn ghép (tách ở `+ & ,`) lần lượt: khớp nguyên khoá hay khoá bỏ hết khoảng trắng, rồi khớp gần
-    đúng (`_fuzzy_usage`); khoá tiếng Anh nguyên từ (`_english_usage`) xét trước khớp gần đúng. Dòng tiêu đề bản vẽ
-    (`_TITLE_WORDS`, > `_TITLE_MAX_WORDS` từ) → `None`. Số thứ tự cuối của phần khớp được giữ vào tên
-    (`PHONG NGU 1` → `phòng ngủ 1`).
+    Mỗi phần của nhãn ghép (tách ở `+ & ,`) lần lượt: khớp nguyên khoá hay khoá bỏ hết khoảng trắng, khoá tiếng
+    Anh nguyên từ (`_english_usage`), phòng ngoài chín công năng (`_other_name`), rồi khớp gần đúng (`_fuzzy_usage`).
+    Dòng tiêu đề bản vẽ (`_TITLE_WORDS`, > `_TITLE_MAX_WORDS` từ) → `None`. Số thứ tự cuối của phần khớp được giữ
+    vào tên (`PHONG NGU 1` → `phòng ngủ 1`).
     Hàm thuần, kết quả nhớ đệm: trang lớn lặp lại nhiều chữ giống nhau (số kích thước, tên phòng).
     """
     folded = text.casefold()
@@ -212,9 +245,11 @@ def match_room_label(text: str) -> RoomLabel | None:
         key = _key_of(base)
         if not key or key in _NOT_LABELS or len(key.split()) > _TITLE_MAX_WORDS:
             continue
-        usage = _USAGE_BY_SQUASHED_KEY.get(key.replace(" ", "")) or _english_usage(key) or _fuzzy_usage(key)
+        usage = _USAGE_BY_SQUASHED_KEY.get(key.replace(" ", "")) or _english_usage(key)
+        other = _other_name(key) if usage is None else None
+        usage = usage or ("other" if other else _fuzzy_usage(key))
         if usage is not None:
-            name = ROOM_USAGE_NAMES[usage]
+            name = other or ROOM_USAGE_NAMES[usage]
             return RoomLabel(usage, name if ordinal is None else f"{name} {ordinal}")
     return None
 

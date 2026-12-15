@@ -8,6 +8,7 @@ chỉ hai chỗ thay bộ tách bằng một `WallSegmenter` dựng tay (mặt n
 
 import asyncio
 import logging
+from typing import Any
 
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]  # onnxruntime 1.30 không có py.typed
@@ -18,8 +19,8 @@ from apps.ml.runtime.settings import MlSettings
 from apps.ml.runtime.tasks_util import InferContext
 from apps.ml.walls import step as step_module
 from apps.ml.walls import tasks as tasks_module
-from apps.ml.walls.step import CLASSIC_CONFIDENCE_CAP, segment_page, to_wall_px
-from apps.ml.walls.tasks import MODEL_VERSION_FAMILY_MISMATCH, _prepare
+from apps.ml.walls.step import CLASSIC_CONFIDENCE_CAP, WallsStepOutput, segment_page, to_wall_px
+from apps.ml.walls.tasks import MODEL_VERSION_FAMILY_MISMATCH, _prepare, _segment
 from apps.ml.walls.tests.helpers import classic_ref, infer_payload, put_sync, storage_ref
 from apps.ml.walls.tests.onnx_fixtures import make_threshold_segformer
 from packages.messaging.tasks import PermanentError
@@ -244,38 +245,26 @@ def vector_context(monkeypatch: pytest.MonkeyPatch, storage: LocalDiskStorage) -
     monkeypatch.setattr(tasks_module, "infer_context", lambda: context)
 
 
-def test_prepare_reads_the_page_vectors(local_storage: LocalDiskStorage, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`vectors_key` có object hợp lệ → `prepare` trả đúng nét đã ghi (bước tiền xử lý → bước tường)."""
+def test_segment_ignores_the_page_vectors(local_storage: LocalDiskStorage, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trang PDF vector (`vectors_key` hợp lệ, mặt nạ xác nhận nét): tường vẫn từ mặt nạ (WALLS-VEC-OFF)."""
     vector_context(monkeypatch, local_storage)
+    use_segmenter(monkeypatch, frame_mask())
+    seen: list[WallsStepOutput] = []
+    real = step_module.segment_page
+
+    def spy(*args: Any, **kwargs: Any) -> WallsStepOutput:
+        seen.append(real(*args, **kwargs))
+        return seen[-1]
+
+    monkeypatch.setattr(tasks_module, "segment_page", spy)
     payload = infer_payload(width=FRAME_SIDE, height=FRAME_SIDE, with_vectors=True)
     assert payload.vectors_key is not None
     put_sync(local_storage, payload.vectors_key, frame_vectors().to_json(), "application/json")
-    session, vectors = asyncio.run(_prepare(payload))
+    session = asyncio.run(_prepare(payload))
     assert session is None
-    assert vectors is not None
-    assert np.array_equal(vectors.segments, frame_vectors().segments)
-    assert vectors.thickness_px == (5.0, 20.0)
-
-
-@pytest.mark.parametrize("stored", [None, b"{", b"x" * 64], ids=["missing", "corrupt", "too_large"])
-def test_prepare_ignores_unusable_vectors(
-    local_storage: LocalDiskStorage,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    stored: bytes | None,
-) -> None:
-    """`vectors.json` thiếu, hỏng hay quá trần → `None` và một cảnh báo không mang khoá; bước không hỏng."""
-    vector_context(monkeypatch, local_storage)
-    monkeypatch.setattr(tasks_module, "VECTORS_MAX_BYTES", 32)
-    caplog.set_level(logging.WARNING, logger="apps.ml.walls.tasks")
-    payload = infer_payload(width=FRAME_SIDE, height=FRAME_SIDE, with_vectors=True)
-    assert payload.vectors_key is not None
-    if stored is not None:
-        put_sync(local_storage, payload.vectors_key, stored, "application/json")
-    assert asyncio.run(_prepare(payload)) == (None, None)
-    (record,) = [item for item in caplog.records if item.message == "walls_vectors_unusable"]
-    assert record.__dict__["run_id"] == payload.run_id
-    assert payload.vectors_key not in record.getMessage()
+    written = _segment(frame_page(), payload, session)
+    assert seen[0].walls_from == "mask"
+    assert walls_from_json(written.artifacts["walls.json"]).walls
 
 
 def _segments(*ends: tuple[tuple[float, float], tuple[float, float]]) -> tuple[WallSegment, ...]:

@@ -449,6 +449,62 @@ def test_pdf_page_texts_caps_runs_and_chars(monkeypatch: pytest.MonkeyPatch) -> 
     assert _texts(ops) is None
 
 
+_GLYPH_EM = 0.667
+"""Bề rộng chung của A B E K P S V X Y trong Helvetica (phần cỡ chữ): xếp được từng glyph mà không cần bảng phông."""
+
+
+def _glyph_ops(line: str, *, x: float = 50, y: float = 700, size: float = 10, up: bool = False) -> bytes:
+    """`line` viết mỗi glyph một đối tượng chữ như PDF in từ trình duyệt; dấu cách là khe; `up` = xoay 90° đọc lên."""
+    ops, along = [], 0.0
+    for char in line:
+        if char != " ":
+            at = (f"0 1 -1 0 {x} {y + along}" if up else f"1 0 0 1 {x + along} {y}") + " Tm"
+            ops.append(f"BT /F2 {size} Tf {at} ({char}) Tj ET\n")
+        along += size * (_GLYPH_EM if char != " " else 0.278)
+    return "".join(ops).encode()
+
+
+@pytest.mark.parametrize("up", [False, True])
+def test_pdf_page_texts_joins_one_glyph_objects_into_lines(up: bool) -> None:
+    """Mỗi glyph một đối tượng: cùng dòng thì ghép lại, khe thành dấu cách; dòng khác (hay cột khác) không dính vào."""
+    texts = _texts(_glyph_ops("BEP VA", up=up) + _glyph_ops("KE", x=250, y=500, up=up))
+    assert texts is not None
+    assert [item.text for item in texts] == ["BEP VA", "KE"]
+    wide, high = (texts[0].box.x_max - texts[0].box.x_min, texts[0].box.y_max - texts[0].box.y_min)
+    assert (high > 2 * wide) if up else (wide > 2 * high)
+
+
+def test_pdf_page_texts_keeps_objects_apart_when_the_page_is_not_fragmented() -> None:
+    """Trang CAD ghi mỗi nhãn một đối tượng: hai nhãn sát nhau vẫn là hai chuỗi, kể cả khi có vài nhãn một ký tự."""
+    labels = b"BT /F2 10 Tf 50 700 Td (BEP) Tj ET\nBT /F2 10 Tf 71 700 Td (KE) Tj ET\n"
+    texts = _texts(labels + b"BT /F2 10 Tf 300 300 Td (A) Tj ET\n")
+    assert texts is not None
+    assert [item.text for item in texts] == ["BEP", "KE", "A"]
+
+
+def test_pdf_page_texts_splits_an_overlong_joined_line_between_words() -> None:
+    """Dòng ghép quá 64 ký tự được cắt ở dấu cách thay vì bị bỏ; một từ quá dài thì cắt ở glyph, không mất chữ."""
+    line = " ".join(["BEPKE"] * 14)
+    texts = _texts(_glyph_ops(line, size=4))
+    assert texts is not None
+    assert len(texts) == 2
+    assert all(len(item.text) <= 64 for item in texts)
+    assert " ".join(item.text for item in texts) == line
+    word = _texts(_glyph_ops("A" * 70, size=4))
+    assert word is not None
+    assert "".join(item.text for item in word) == "A" * 70
+
+
+def test_lines_read_a_space_only_object_as_a_word_gap() -> None:
+    """Đối tượng chỉ có khoảng trắng (không hộp) không thành dòng riêng, mà là dấu cách trước glyph kế dù khe ~0."""
+    glyphs: list[pdf_text.Run] = [
+        (1, ["A"], (0.0, 0.0, 6.0, 10.0)),
+        (2, [" "], None),
+        (3, ["B"], (6.5, 0.0, 12.5, 10.0)),
+    ]
+    assert pdf_text._lines(glyphs) == [(1, list("A B"), (0.0, 0.0, 12.5, 10.0))]
+
+
 def test_pdf_page_texts_errors_follow_render_path() -> None:
     """Không phải PDF → `FILE_TYPE_MISMATCH`; trang ngoài khoảng → `VALIDATION` (cùng mã với `render_pdf_page`)."""
     with pytest.raises(VisionError, match="FILE_TYPE_MISMATCH"):

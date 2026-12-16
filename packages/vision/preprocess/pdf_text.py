@@ -45,6 +45,8 @@ type Box = tuple[float, float, float, float]
 """Hộp `(trái, dưới, phải, trên)` theo toạ độ trang PDF."""
 type Run = tuple[int, list[str], Box | None]
 """Một đối tượng chữ đang gom: `(địa chỉ đối tượng, ký tự, hộp của ký tự không trắng)`."""
+type Piece = tuple[int, list[str], Box, bool]
+"""Một mảnh của dòng `_lines` đang gom: `(đối tượng, ký tự, hộp, có dấu cách trước)`."""
 
 _MAX_CHARS: Final = 200_000
 """Trần số ký tự một trang (K13, tính cả ký tự PDFium tự chèn): bản vẽ thật cỡ 10³-10⁴, tệp ác ý có thể khai hàng
@@ -77,6 +79,20 @@ chữ VNI chỉ gồm chúng lọt luật này khi cách đọc Unicode cũng l�
 `LEGACY_PREFERRED` của `_legacy_word` bắt lại phần có tần suất (`Soá`), còn `Toái` giữ (NO-855)."""
 _WORD: Final = re.compile(rf"(?:[^\W\d_]|[{re.escape(''.join(TCVN3) + ''.join(TCVN3_UPPER_ONLY))}])+")
 """Một từ để xét âm tiết: chữ cái hay mã bảng TCVN3 liền nhau (`· ¼ ½ ¾ µ ®`, dấu nhân cũng là chữ TCVN3)."""
+_PDFIUM_HYPHEN: Final = 0x02
+"""PDFium trả mã 2 cho dấu `-` mà nó đoán là gạch nối cuối dòng (`KT-` rồi `02` ở đối tượng sau): vẫn là `-` thật
+trên trang, không phải glyph không ánh xạ."""
+_LINE_ALIGN: Final = 0.2
+"""Hai mảnh chữ cùng dòng khi đỉnh và đáy (cạnh trái/phải của chữ dọc) lệch nhau không quá 0,2 cỡ chữ."""
+_LINE_OVERLAP: Final = 0.25
+"""Mảnh sau được chờm lên mảnh trước tới 0,25 cỡ chữ: kerning của cặp glyph (`P.`, `TY`, `ưở`) kéo hộp lỏng chờm
+nhau ~0,05-0,2 cỡ chữ."""
+_LINE_GAP: Final = 0.6
+"""Khe tối đa giữa hai mảnh của một dòng: hơn một dấu cách (~0,25-0,3 cỡ chữ), kém hai ký tự."""
+_WORD_GAP: Final = 0.1
+"""Khe hơn 0,1 cỡ chữ là dấu cách giữa hai từ; glyph trong một từ có hộp lỏng chạm nhau (khe ~0)."""
+_LINE_MAX_CHARS: Final = 64
+"""Trần độ dài một chuỗi `TextPx` (bộ OCR cũng bỏ chuỗi dài hơn)."""
 _DIAMETER: Final = re.compile(r"[Øø](?=\d)")
 """Ký hiệu đường kính trước chữ số (`2xØ12`, `%%c` của CAD) là chỗ cắt từ, không phải `ỉ` TCVN3 (NO-742)."""
 
@@ -114,6 +130,7 @@ def _chars(textpage: ctypes.c_void_p, count: int) -> Iterator[tuple[int, str, Bo
         if not obj or pdfium_c.FPDFTextObj_GetTextRenderMode(handle) == pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE:
             continue
         code = pdfium_c.FPDFText_GetUnicode(textpage, index)
+        code = ord("-") if code == _PDFIUM_HYPHEN else code
         mapped = code < 0x110000 and not pdfium_c.FPDFText_HasUnicodeMapError(textpage, index)
         pdfium_c.FPDFText_GetLooseCharBox(textpage, index, ctypes.byref(rect))
         yield obj, chr(code) if mapped else "\N{REPLACEMENT CHARACTER}", (rect.left, rect.bottom, rect.right, rect.top)
@@ -137,6 +154,74 @@ def _runs(chars: Iterator[tuple[int, str, Box]]) -> list[Run]:
         if not char.isspace():
             runs[-1] = (obj, text, _union(run_box, box))
     return runs
+
+
+def _next_on_line(box: Box, other: Box) -> float | None:
+    """Khe từ `box` tới `other` theo chiều đọc, tính bằng phần cỡ chữ, khi `other` đi tiếp ngay sau `box` trên cùng
+    dòng (ngang, hay dọc của chữ xoay 90°); không phải → `None`.
+
+    Cùng dòng: hai mép ngang (cột: hai mép dọc) lệch ≤ `_LINE_ALIGN` cỡ chữ; đi tiếp: khe trong
+    `[-_LINE_OVERLAP, _LINE_GAP]` cỡ chữ.
+    """
+    for axis in (0, 1):
+        cross = 1 - axis
+        size = max(box[cross + 2] - box[cross], other[cross + 2] - other[cross])
+        skew = max(abs(box[cross] - other[cross]), abs(box[cross + 2] - other[cross + 2]))
+        if size <= 0 or skew > _LINE_ALIGN * size:
+            continue
+        # Chữ ngang đọc trái → phải; chữ dọc đọc lên (xoay 90°) hay xuống (xoay 270°).
+        gaps = [other[0] - box[2]] if axis == 0 else [other[1] - box[3], box[1] - other[3]]
+        gap = max((g for g in gaps if -_LINE_OVERLAP * size <= g <= _LINE_GAP * size), default=None)
+        if gap is not None:
+            return gap / size
+    return None
+
+
+def _lines(runs: list[Run]) -> list[Run]:
+    """Ghép các đối tượng chữ liền nhau (theo thứ tự luồng nội dung) của cùng một dòng thành một dòng như OCR đọc.
+
+    Trình in PDF từ trình duyệt/SVG và nhiều phần mềm CAD ghi **mỗi glyph hay mỗi mảnh chữ một đối tượng** (`H` `Ồ`
+    `S` `Ơ`): để riêng thì luật âm tiết thấy `sâ`, `ÊN` (mảnh của `sân`, `TIÊN`) là chữ mã cũ và bỏ cả trang, và bộ
+    đọc tên hình chỉ thấy từng ký tự. Khe lớn hơn `_WORD_GAP` cỡ chữ là dấu cách; dòng không dài quá trần 64 ký tự
+    của `TextPx` (cắt thành nhiều dòng thay vì bị bỏ cả dòng).
+
+    Chỉ ghép trên trang **vụn** (ít nhất nửa số đối tượng chữ chỉ có một ký tự): trang CAD ghi mỗi nhãn một đối
+    tượng giữ nguyên từng nhãn một dòng (`i=2%` sát `+3.600` vẫn là hai chuỗi cho bộ đọc cốt/độ dốc).
+    """
+    sizes = [sum(not char.isspace() for char in text) for _, text, box in runs if box is not None]
+    if 2 * sizes.count(1) < len(sizes):
+        return runs
+    groups: list[list[Piece]] = []
+    space = False
+    for obj, text, box in runs:
+        if box is None:  # đối tượng chỉ có khoảng trắng: dấu cách trước mảnh kế
+            space = True
+            continue
+        gap = _next_on_line(groups[-1][-1][2], box) if groups else None
+        if gap is None:
+            groups.append([(obj, text, box, False)])
+        else:
+            groups[-1].append((obj, text, box, space or gap > _WORD_GAP))
+            if len(_joined(groups[-1]).strip()) > _LINE_MAX_CHARS:
+                # Quá trần: dòng mới bắt đầu từ từ cuối cùng (không cắt giữa từ), hay từ mảnh này nếu cả dòng một từ.
+                cut = max((i for i, piece in enumerate(groups[-1]) if piece[3]), default=len(groups[-1]) - 1)
+                head, (first, *rest) = groups[-1][:cut], groups[-1][cut:]
+                groups[-1:] = [head, [(first[0], first[1], first[2], False), *rest]]
+        space = False
+    return [(group[0][0], list(_joined(group)), _box(group)) for group in groups]
+
+
+def _joined(group: list[Piece]) -> str:
+    """Chữ của một dòng đã gom: các mảnh nối nhau, dấu cách trước mảnh đánh dấu, khoảng trắng liền nhau gộp một."""
+    return " ".join("".join((" " if spaced else "") + "".join(text) for _, text, _, spaced in group).split())
+
+
+def _box(group: list[Piece]) -> Box:
+    """Hộp bao các mảnh của một dòng đã gom."""
+    box = group[0][2]
+    for _, _, other, _ in group[1:]:
+        box = _union(box, other)
+    return box
 
 
 def _legacy_font(obj: int) -> bool:
@@ -255,6 +340,7 @@ def pdf_page_texts(data: bytes, page_index: int, width_px: int, height_px: int) 
     if runs is None:
         _log.warning("pdf_text_too_many_chars", extra={"page": page_index, "count": count})
         return None
+    runs = _lines(runs)
     if legacy or not _usable(runs):
         return None
     scale, size = (width_px / width_pt, height_px / height_pt), (width_px, height_px)

@@ -45,8 +45,24 @@ def test_one_reading_per_source_roof_plan_first() -> None:
     assert [(p.source, p.slope.text) for p in reading.pitches] == [("roofPlan", "30°"), ("section", "35°")]
 
 
-def test_steepest_reading_wins_within_a_source() -> None:
-    """Mái dốc có sê nô ghi `i=2%`: lấy trị số dốc nhất của nguồn đó."""
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (("i = 30°", "i = 49°", "i = 30°"), "i = 30°"),  # hồi nhà 49° chỉ ghi một lần
+        (("i = 30°", "i = 49°"), "i = 49°"),  # hoà số lần: dốc nhất
+        (("i = 72°", "i = 72°", "i = 2%"), "i = 2%"),  # mặt Mansard không phải độ dốc mái
+        (("i = 2%", "i = 2%", "i = 3°"), "i = 2%"),  # chỉ có dốc thoát nước: cũng lấy trị số ghi nhiều nhất
+        (("i = 72°",), None),
+    ],
+)
+def test_main_roof_slope_is_the_one_written_most(lines: tuple[str, ...], expected: str | None) -> None:
+    """Mỗi mặt mái mang một nhãn, nên trị số lặp nhiều nhất là của mái chính; trên 60° bị bỏ."""
+    pitches = read_roof({"r0": _texts(*lines)}, []).pitches
+    assert [pitch.slope.text for pitch in pitches] == ([] if expected is None else [expected])
+
+
+def test_roof_slope_beats_repeated_drain_falls() -> None:
+    """Mái dốc có sê nô ghi `i=2%` nhiều lần: vẫn lấy độ dốc mái."""
     (pitch,) = read_roof({"r0": _texts("i=2%", "i=45%", "i=2%")}, []).pitches
     assert pitch.slope.text == "i=45%"
 

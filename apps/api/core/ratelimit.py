@@ -125,21 +125,34 @@ def rate_limit(
         """Đếm một lượt; vượt hạn mức → 429, Redis hỏng → theo `on_error`."""
         quota, window = _quota(limit, "limit"), _quota(window_s, "window_s")
         bucket = await key(request)
-        try:
-            count, ttl = await _call(request, store, f"rl:{name}:{bucket}", window)
-        except Exception as exc:  # phân loại ngay dưới: lỗi lệnh được ném lại nguyên trạng
-            app_error = translate_redis_error(exc)
-            if app_error is None:
-                raise
-            if on_error == "closed":
-                raise app_error from exc
-            _log.warning("rate_limit_open", extra={"limit_name": name, "error": repr(exc)})
-            return
-        # TTL âm = khoá không còn hạn (vừa hết giữa INCR và TTL): coi như không khoá.
-        if count > quota and ttl >= 0:
-            raise RATE_LIMITED.error(retry_after=retry_after(ttl))
+        wait = await over_quota(request, name, bucket, quota=quota, window_s=window, store=store, on_error=on_error)
+        if wait is not None:
+            raise RATE_LIMITED.error(retry_after=wait)
 
     return dependency
+
+
+async def over_quota(
+    request: Request, name: str, bucket: str, *, quota: int, window_s: int, store: Store, on_error: OnError
+) -> int | None:
+    """Đếm một lượt vào bộ đếm `rl:{name}:{bucket}`; vượt `quota` → số giây `Retry-After`, còn lại `None`.
+
+    Lõi chung của `rate_limit` và của route cần khoá chỉ biết sau khi đọc thân (N8 đếm theo tài khoản,
+    SEC-14) — route tự quyết làm gì khi vượt (N8 vẫn 204, chỉ không gửi thư). Redis hỏng: `closed` ném
+    lỗi đã dịch (503), `open` ghi log rồi coi như không vượt.
+    """
+    try:
+        count, ttl = await _call(request, store, f"rl:{name}:{bucket}", window_s)
+    except Exception as exc:  # phân loại ngay dưới: lỗi lệnh được ném lại nguyên trạng
+        app_error = translate_redis_error(exc)
+        if app_error is None:
+            raise
+        if on_error == "closed":
+            raise app_error from exc
+        _log.warning("rate_limit_open", extra={"limit_name": name, "error": repr(exc)})
+        return None
+    # TTL âm = khoá không còn hạn (vừa hết giữa INCR và TTL): coi như không khoá.
+    return retry_after(ttl) if count > quota and ttl >= 0 else None
 
 
 async def _call(request: Request, store: Store, redis_key: str, window_s: int) -> tuple[int, int]:

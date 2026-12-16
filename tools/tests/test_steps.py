@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-import pytest
-
 from tools.lint_migrations import MERGE_REVISION_RE
 from tools.verify.steps import (
     STATUS_FAIL,
@@ -26,28 +24,14 @@ def test_verify_name_chuẩn_hoá() -> None:
     assert normalize_verify_name("B0-01_worktree") == "b0-01_worktree"
 
 
-def test_gate_status_thiếu_file_chưa_hợp_nhất_là_không_áp_dụng(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import tools.verify.steps as steps_mod
-
-    monkeypatch.setattr(steps_mod, "REPO_ROOT", tmp_path)
-    status = _gate_status(tmp_path / "khong-co.py", "B0-03")
-    assert status == STATUS_NA
-
-
-def test_gate_status_thiếu_file_đã_hợp_nhất_là_hỏng(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "changes").mkdir()
-    (tmp_path / "changes" / "B0-03.md").write_text("x", encoding="utf-8")
-    import tools.verify.steps as steps_mod
-
-    monkeypatch.setattr(steps_mod, "REPO_ROOT", tmp_path)
-    status = _gate_status(tmp_path / "khong-co.py", "B0-03")
-    assert status == STATUS_FAIL
+def test_gate_status_thiếu_file_là_hỏng(tmp_path: Path) -> None:
+    assert _gate_status(tmp_path / "khong-co.py") == STATUS_FAIL
 
 
 def test_gate_status_có_file_chạy_thật(tmp_path: Path) -> None:
     f = tmp_path / "co.py"
     f.write_text("", encoding="utf-8")
-    assert _gate_status(f, "B0-03") is None
+    assert _gate_status(f) is None
 
 
 def test_merge_name_pattern() -> None:

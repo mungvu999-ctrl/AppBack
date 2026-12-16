@@ -177,6 +177,24 @@ def test_two_views_of_one_storey_raise_no_false_stacking() -> None:
     assert not {"T-01", "T-03"} & set(codes(propose_building(views)))
 
 
+def test_two_targeted_plans_on_one_level_overlap() -> None:
+    """BUG-67: hai mặt bằng đã gán vào hai tầng (đích khác nhau, T-04) mà cùng cốt ±0 → T-01 lỗi chồng lấn cả chiều cao
+    tầng dưới (N60 chặn tới khi người duyệt nhập cốt); cặp đã đúng chồng tầng thì không báo."""
+    views = [
+        _view("a", "MẶT BẰNG TẦNG 1", "±0.000", position=0),
+        _view("b", "MẶT BẰNG TẦNG 1", "±0.000", position=1),
+    ]
+    proposal = propose_building(views, targeted={"a", "b"})
+    ((refs, values),) = hits(proposal, "T-01")
+    height = next(level.height_mm for level in proposal.levels if level.level_ref == refs[0])
+    assert height is not None
+    assert (set(refs), values) == ({"a", "b"}, (-int(height.value),))
+    assert [hit.level for hit in proposal.violations if hit.code == "T-01"] == ["error"]
+    assert "T-01" not in codes(propose_building(views, targeted={"a"}))  # một hình chưa có đích: chưa biết hai tầng
+    stacked = _stack("±0.000", "+3.300")
+    assert "T-01" not in codes(propose_building(stacked, _SECTIONS, order_known=True, targeted={"f0", "f1"}))
+
+
 def test_duplicate_view_ids_are_rejected() -> None:
     """Hai hình trùng mã: lỗi của nơi gọi, ném như `solve_house`."""
     with pytest.raises(ValueError, match="floor_id"):
@@ -312,6 +330,20 @@ def test_mixed_units_ask_the_reviewer() -> None:
     proposal = propose_building([_view("a", "MẶT BẰNG TẦNG 1", "±0.000", "+3.300", "10'-6\"")])
     assert proposal.unit_system.confidence <= 0.5
     assert [hit.values for hit in proposal.violations if hit.code == "T-06"] == [(2, 1)]
+
+
+def test_stored_set_units_override_the_plan_count() -> None:
+    """NO-702: bằng chứng hệ đơn vị đếm một lần cho cả bộ (`units`) quyết hệ đơn vị, T-06 và việc lọc `1,500`, không
+    đếm lại trên mặt bằng: chữ mặt bằng toàn cốt mét mà bộ là imperial thì `3,300` không còn là cốt; vắng thì đếm như
+    cũ."""
+    views = _stack("±0.000", "3,300")
+    counted = propose_building(views, order_known=True)
+    assert (counted.unit_system.value, [floor.elevation_mm for floor in counted.floors]) == ("metric", [0, 3300])
+    imperial = propose_building(views, order_known=True, units=(0, 2))
+    assert (imperial.unit_system.value, imperial.unit_system.confidence) == ("imperial", 0.9)
+    assert [floor.elevation_mm for floor in imperial.floors][1] != 3300
+    assert hits(imperial, "T-06") == []
+    assert hits(propose_building(views, order_known=True, units=(2, 1)), "T-06") == [((), (2, 1))]
 
 
 def test_no_unit_evidence_defaults_to_metric_and_asks() -> None:
@@ -496,6 +528,30 @@ def test_material_alone_means_a_sloped_roof_by_convention() -> None:
         ("gable", "convention", 0.4, ()),
         (30.0, "convention", 0.4, ()),
     )
+
+
+def test_hip_lines_on_the_roof_plan_decide_the_form() -> None:
+    """Hình mái có nét hip: dạng `hip` nguồn `roofPlan` nên M-18 không hỏi nữa; `i=2%` cạnh đó là sê nô, độ dốc theo
+    quy ước của ngói và T-07 vẫn hỏi nó. Có trị số mái dốc thì dùng trị số đó."""
+    roofs = [_view("r0", _ROOF_PLAN, "MÁI NGÓI", "i=2%")]
+    proposal = propose_building(_stack(*_TWO), roofs=roofs, order_known=True, hip_views=["r0"])
+    (roof,) = proposal.roofs
+    assert _measured(roof.form) == ("hip", "roofPlan", 0.6, ("r0",))
+    assert _measured(roof.pitch_deg) == (30.0, "convention", 0.4, ())
+    assert roof.overhang_mm.value == 300
+    assert not hits(proposal, "M-18")
+    assert (("f1",), ("roofPitchDeg", "convention")) in hits(proposal, "T-07")
+    read = propose_building(_stack(*_TWO), roofs=[_view("r0", _ROOF_PLAN, "25°")], order_known=True, hip_views=["r0"])
+    assert (read.roofs[0].form.value, _measured(read.roofs[0].pitch_deg)) == ("hip", (25.0, "roofPlan", 0.8, ("r0",)))
+    bare = propose_building(_stack(*_TWO), roofs=[_view("r0", _ROOF_PLAN)], order_known=True, hip_views=["r0"])
+    assert (bare.roofs[0].form.value, _measured(bare.roofs[0].pitch_deg)) == ("hip", (30.0, "default", 0.3, ()))
+
+
+def test_hip_lines_do_not_slope_the_roof_of_a_tum() -> None:
+    """Tum không ghi độ dốc vẫn nhận mái bằng: nét hip của bộ thường thuộc mái bên dưới tum."""
+    views = [*_stack(*_TWO), _view("t0", "MẶT BẰNG TUM", "+6.600", position=2)]
+    proposal = propose_building(views, roofs=[_view("r0", _ROOF_PLAN)], order_known=True, hip_views=["r0"])
+    assert [roof.form.value for roof in proposal.roofs] == ["flat", "flat"]
 
 
 def test_pitch_below_the_material_minimum_is_hinted() -> None:

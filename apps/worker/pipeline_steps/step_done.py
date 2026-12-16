@@ -18,6 +18,7 @@ from apps.api.drawings.drawings import current_drawing
 from apps.api.drawings.runs import RunRow, lock_run, record_step
 from apps.api.project_settings.read import read_settings
 from apps.worker.pipeline_build.artifacts import input_key, layer_key
+from apps.worker.pipeline_orchestrate.dispatch import is_multistorey
 from apps.worker.pipeline_orchestrate.keys import run_prefix
 from apps.worker.pipeline_orchestrate.pins import RunPins, load_pins, record_used, set_step_requeue
 from apps.worker.pipeline_orchestrate.section import finish_section_run, is_section_run
@@ -100,6 +101,7 @@ async def queue_build(db: AsyncSession, run: RunRow, *, clock: Clock) -> bool:
         page_key=ctx.drawing.page_key,
         px_per_paper_mm=ctx.drawing.px_per_paper_mm,
         detect_furniture=settings.detect_furniture,
+        detect_stairs=await is_multistorey(db, run.floor_pk),
     )
     on_after_commit(db, lambda: send_task(BUILD_TASK, payload))
     return True

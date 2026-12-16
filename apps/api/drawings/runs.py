@@ -375,6 +375,9 @@ def _apply(run: PipelineRunRow, *, step: str, status: str, error_code: str | Non
     """
     before = (run.status, run.current_step, run.progress_percent, run.error_code, run.started_at, run.ended_at)
     index = _STEP_INDEX[step]
+    if status != "running":
+        # Mốc xong/hỏng của bước (QA-11). Gán dict mới: JSONB không theo dõi sửa tại chỗ.
+        run.step_ended_at = {**(run.step_ended_at or {}), step: clock.now().isoformat()}
     if status == "running":
         run.status = "running"
         run.started_at = run.started_at or clock.now()

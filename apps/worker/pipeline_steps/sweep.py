@@ -29,7 +29,7 @@ from sqlalchemy import ARRAY, Text, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawings.runs import RunRow, lock_run, publish_progress_after_commit, record_step, send_start_after_commit
-from apps.worker.pipeline_orchestrate.dispatch import INFER_TASKS, queue_infer
+from apps.worker.pipeline_orchestrate.dispatch import INFER_TASKS, is_multistorey, queue_infer
 from apps.worker.pipeline_orchestrate.pins import RunPins, load_pins, set_step_requeue
 from apps.worker.pipeline_steps.errors import PIPELINE_RESULT_INVALID, PIPELINE_STEP_TIMEOUT
 from apps.worker.pipeline_steps.settings import StepsSettings, get_steps_settings
@@ -139,6 +139,7 @@ async def _resend(db: AsyncSession, run: RunRow, pins: RunPins, clock: Clock) ->
         px_per_paper_mm=None,
         # UX41 B1: khoá cố định theo lượt; trang không có nét PDF thì object vắng và bước tường lùi về mặt nạ.
         vectors_key=f"{ctx.run_prefix}{PAGE_VECTORS_STEP}/{PAGE_VECTORS_NAME}",
+        detect_stairs=await is_multistorey(db, run.floor_pk),
     )
     return True
 

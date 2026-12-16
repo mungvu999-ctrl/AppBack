@@ -6,8 +6,9 @@ chọn. Lựa chọn của người duyệt ghi theo **nguồn** chứ không th
 không trỏ nhầm. Mô hình là pydantic vì đây là hình dạng sẽ lưu JSONB (`drawing_sets.building`, NHA-06).
 
 Mái (NHA-05b): mỗi tầng được che một `RoofSpec`, từng trường kèm nguồn và độ tin, suy theo thứ tự của thiết kế §2.C
-Câu 6 từ chữ mà `roof_reading` đọc được; hai nguồn độ dốc lệch nhau cũng thành `Conflict`. Chỉ đề xuất, không dựng
-hình. Chưa nối API hay DB; kết quả không lưu ở đâu.
+Câu 6 từ chữ mà `roof_reading` đọc được; hai nguồn độ dốc lệch nhau cũng thành `Conflict`. Hình mái có nét hip
+(`machine.roofLines`, NHA-13) thì dạng là `hip` thay cho "hai mái theo quy ước" (ROOF-HIP, khép NO-672). Chỉ đề xuất,
+không dựng hình. Chưa nối API hay DB; kết quả không lưu ở đâu.
 """
 
 import itertools
@@ -235,11 +236,16 @@ def _thousands(text: str) -> bool:
     return _THOUSANDS.fullmatch("".join(text.split())) is not None
 
 
-def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit | None]:
-    """Hệ đơn vị của cả bộ từ chữ: đếm chữ feet-inch và cốt mét. Lẫn hai hệ hoặc không có gì thì kèm vi phạm T-06.
+type UnitCounts = tuple[int, int]
+"""`(số cốt mét, số chữ feet-inch)` đếm trên chữ của một bộ: bằng chứng của hai hệ đơn vị (`count_units`)."""
+
+
+def count_units(pages: Sequence[Sequence[OcrText]]) -> UnitCounts:
+    """Đếm bằng chứng hệ đơn vị trên chữ của mọi hình: chữ feet-inch và cốt mét.
 
     Feet trần (`1'`) không tính là feet-inch; cốt không dấu dạng `d,ddd` (`1,500`, `1, 500`) không tính là cốt mét
-    vì có thể là số hàng nghìn của bản vẽ Mỹ (NHA-16, NHA-17). Hoà số lượng thì giữ mét.
+    vì có thể là số hàng nghìn của bản vẽ Mỹ (NHA-16, NHA-17). Đếm **một lần cho cả bộ** lúc phân tích
+    (`set_analysis.solve_set`, lưu ở `drawing_sets.units_*`) để màn loại hình và khối ngôi nhà dùng chung (NO-702).
     """
     metric = imperial = 0
     for texts in pages:
@@ -247,6 +253,13 @@ def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit 
         imperial += sum(_BARE_FEET.fullmatch(item.text.strip()) is None for item in feet)
         marks = levels_from_texts([item for item in texts if item not in feet])
         metric += sum(not _thousands(mark.text) for mark in marks)
+    return metric, imperial
+
+
+def unit_system(counts: UnitCounts) -> tuple[Measured, RuleHit | None]:
+    """Hệ đơn vị từ số bằng chứng `(mét, feet-inch)`: lẫn hai hệ hoặc không có gì thì kèm vi phạm T-06; hoà thì giữ
+    mét."""
+    metric, imperial = counts
     hit = t06_units(metric, imperial)
     confidence = _UNIT_SURE if hit is None else _UNIT_MIXED if metric or imperial else _UNIT_UNKNOWN
     value = "imperial" if imperial > metric else "metric"
@@ -255,13 +268,13 @@ def _unit_system(pages: Sequence[Sequence[OcrText]]) -> tuple[Measured, RuleHit 
 
 def level_texts[T: OcrText](pages: Sequence[Sequence[T]], unit: Measured | None = None) -> list[Sequence[T]]:
     """Chữ của từng hình để đọc cốt: bộ imperial bỏ chữ `d,ddd` không dấu, vì ở đó đó là số hàng nghìn chứ không phải
-    cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt. `unit`: hệ đã quyết trên chính `pages` (người gọi đã
-    có thì truyền vào để khỏi đếm lại); vắng thì tính bằng `_unit_system`.
+    cốt 1,5 m (NHA-17); bộ hệ mét trả nguyên, `3,600` vẫn là cốt. `unit`: hệ đã quyết của bộ (người gọi đã có thì
+    truyền vào để khỏi đếm lại, NO-702); vắng thì đếm trên chính `pages`.
 
     Lọc ở nơi đã thấy cả bộ (`propose_building`, `set_analysis.solve_set`), không ở `levels.py`: đọc một hình riêng lẻ
     không biết hệ đơn vị, và bản vẽ Việt Nam viết cốt dấu phẩy thập phân.
     """
-    if (unit or _unit_system(pages)[0]).value != "imperial":
+    if (unit or unit_system(count_units(pages))[0]).value != "imperial":
         return list(pages)
     return [tuple(item for item in texts if not _thousands(item.text)) for texts in pages]
 
@@ -302,16 +315,37 @@ def _pitch(
     return effective(conflict), conflict, [clash] if split is None else [clash, split]
 
 
+def _sloped_pitch(reading: RoofReading) -> Measured:
+    """Độ dốc của mái dốc khi chữ không ghi: quy ước của vật liệu đọc được, không có vật liệu thì 30° mặc định."""
+    if reading.material is not None:
+        return _assumed(_PITCH_BY_MATERIAL[reading.material.material], "convention")
+    return _assumed(_SLOPED_PITCH_DEG, "default")
+
+
 def _form_and_pitch(
-    read: Measured | None, reading: RoofReading, terraces: Sequence[str], *, tum: bool, imperial: bool
+    read: Measured | None,
+    reading: RoofReading,
+    terraces: Sequence[str],
+    *,
+    tum: bool,
+    imperial: bool,
+    hip: Measured | None = None,
 ) -> tuple[Measured, Measured]:
     """Dạng và độ dốc của mái theo thứ tự suy luận của thiết kế §2.C Câu 6.
 
+    `hip` (hình mái có nét hip) thắng mọi suy luận dạng bên dưới: nét là bằng chứng trực tiếp của mái bốn mái, còn
+    `i=2%` cạnh nó chỉ là dốc của sê nô. Độ dốc khi đó là trị số mái dốc đọc được, không có thì `_sloped_pitch`. Riêng
+    tum không ghi độ dốc vẫn là mái bằng: nét hip của bộ thường thuộc mái bên dưới tum.
     Độ dốc đọc được: dưới 5 % là mái bằng (nguồn của chính trị số đó, độ tin của dạng không quá mức đoán), từ 5 %
     là mái dốc mà dạng chưa đọc được nên lấy hai mái theo quy ước. Không có trị số: hình sân thượng → bằng; tum →
     bằng mặc định; có chữ vật liệu → dốc theo quy ước của vật liệu; bộ feet-inch → hai mái, 30°; còn lại mái bằng
     mặc định.
     """
+    if hip is not None:
+        if read is not None and float(read.value) >= FLAT_MAX_DEG:
+            return hip, read
+        if not tum:
+            return hip, _sloped_pitch(reading)
     if read is not None:
         if float(read.value) < FLAT_MAX_DEG:
             # Dốc thoát nước chỉ chứng minh có một sàn mái bằng, không loại trừ phần mái dốc khác của nhà (NO-612).
@@ -322,9 +356,7 @@ def _form_and_pitch(
         return seen, _assumed(0.0, "default")
     if tum or (reading.material is None and not imperial):
         return _assumed("flat", "default"), _assumed(0.0, "default")
-    if reading.material is not None:
-        return _assumed("gable", "convention"), _assumed(_PITCH_BY_MATERIAL[reading.material.material], "convention")
-    return _assumed("gable", "convention"), _assumed(_SLOPED_PITCH_DEG, "default")
+    return _assumed("gable", "convention"), _sloped_pitch(reading)
 
 
 def _roof_storeys(
@@ -401,6 +433,7 @@ def _roofs(
     picked: Mapping[str, Source],
     edits: Mapping[str, Mapping[str, float | str]],
     skipped: Collection[str],
+    hip_views: Sequence[str] = (),
 ) -> tuple[list[RoofSpec], list[Conflict], list[RuleHit]]:
     """Mái đề xuất (thiết kế §2.C Câu 3 và Câu 6), mâu thuẫn độ dốc và vi phạm nhóm M kiểm lúc đề xuất.
 
@@ -409,6 +442,7 @@ def _roofs(
     xuyên qua tum) và M-06 ghi rõ `sloped`. Diềm nằm ở đỉnh tường của tầng (`_wall_top`). Dạng hay độ dốc là giả định
     thì hỏi: M-18 khi bộ có hình mặt bằng mái, ngược lại T-07.
 
+    `hip_views`: hình mái có nét hip → dạng `hip`, nguồn `roofPlan`, độ tin mức đoán (luật nét chưa có đáp án để đo).
     `edits`: hình → trường `RoofSpec` người duyệt đã nhập (thay giá trị máy, nguồn `reviewer`; nhập độ dốc thì mâu
     thuẫn độ dốc của mái đó hết). `skipped`: hình mà người duyệt chọn "không dựng mái" — không có mái, không hỏi gì.
     shortcut: mọi mái của đợt đầu dùng chung dạng, độ dốc và vật liệu của máy; mái nhiều cấp là NHA-11. Người duyệt đổi
@@ -421,7 +455,8 @@ def _roofs(
     ref, label = covered[0].floor_id, covered[0].storey_label
     rooftop = label in TUM_LABELS
     read, conflict, hits = _pitch(ref, reading, picked.get(f"pitchDeg:{ref}"))
-    form, pitch = _form_and_pitch(read, reading, terraces, tum=rooftop, imperial=imperial)
+    hip = Measured(value="hip", confidence=_GUESS, source="roofPlan", view_ids=tuple(hip_views)) if hip_views else None
+    form, pitch = _form_and_pitch(read, reading, terraces, tum=rooftop, imperial=imperial, hip=hip)
     unclear = next((r.slope.text for r in reading.pitches if r.slope.ambiguous and r.source == pitch.source), None)
     if "pitch_deg" in edits.get(ref, {}):
         conflict, hits, unclear = None, [], None
@@ -479,6 +514,9 @@ def propose_building(
     roof_edits: Mapping[str, Mapping[str, float | str]] | None = None,
     skip_roofs: Collection[str] = (),
     existing: Mapping[str, int] | None = None,
+    units: UnitCounts | None = None,
+    targeted: Collection[str] = (),
+    hip_views: Sequence[str] = (),
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
@@ -494,6 +532,11 @@ def propose_building(
     phải thấy ngay ở T-01. Số đã nhập thì trường đó hết mâu thuẫn và hết câu hỏi "giá trị giả định".
     `existing` = hình → cốt đang lưu của tầng có sẵn mà hình được gán (NHA-32): cốt đang hiệu lực lệch quá dung sai
     thì T-05 kèm dấu `existingFloor`; máy không đổi cốt tầng đó.
+    `units` = bằng chứng hệ đơn vị đã đếm một lần cho cả bộ lúc phân tích (NO-702): hệ đơn vị, T-06 và việc lọc
+    `1,500` theo đúng quyết định của màn loại hình; vắng (bộ phân tích trước NHA-50) thì đếm trên mặt bằng + mặt cắt.
+    `targeted` = mặt bằng người duyệt đã gán đích tầng: đích khác nhau (T-04) nên hai hình trong đó cùng cốt là hai tầng
+    chồng lên nhau → T-01 (BUG-67); hình chưa có đích có thể là hai bản của một tầng nên không xét.
+    `hip_views` = mã các hình trong `roofs` mà nét vector cho gợi ý `hip` (`machine.roofLines.hint`): dạng mái là `hip`.
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn; cốt lệch tầng có sẵn), T-06, T-07 và M-02, M-03,
     M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
@@ -501,8 +544,8 @@ def propose_building(
         ValueError: hai hình trùng `floor_id` (từ `solve_house`).
     """
     original = [*(view.texts for view in views), *(section.texts for section in sections)]
-    unit_system, unit_hit = _unit_system(original)
-    pages = level_texts(original, unit_system)
+    unit, unit_hit = unit_system(count_units(original) if units is None else units)
+    pages = level_texts(original, unit)
     views = [replace(view, texts=texts) for view, texts in zip(views, pages[: len(views)], strict=True)]
     sections = [replace(section, texts=texts) for section, texts in zip(sections, pages[len(views) :], strict=True)]
     floors = solve_house(views, order_known=order_known, sections=sections, storey_nos=storey_nos).floors
@@ -515,6 +558,7 @@ def propose_building(
     hits: list[RuleHit] = []
     current: dict[str, LevelSpec] = {}
     storeys: dict[int, tuple[str, int, int]] = {}  # số tầng → hình đại diện, cốt, chiều cao đang hiệu lực
+    placed: list[tuple[str, int, int]] = []  # mọi mặt bằng có cốt và chiều cao, kể cả tầng trùng số/không số
     for floor in floors:
         ref = floor.floor_id
         typed_level, typed_height = typed.get(ref, (None, None))
@@ -537,8 +581,10 @@ def propose_building(
                 if conflict.chosen_source is None and (clash := t05_sources(ref, values)) is not None:
                     hits.append(clash)
         current[ref] = LevelSpec(level_ref=ref, elevation_mm=level, height_mm=height)
-        if floor.storey_no is not None and level is not None and height is not None:
-            storeys.setdefault(floor.storey_no, (ref, int(level.value), int(height.value)))
+        if level is not None and height is not None:
+            placed.append((ref, int(level.value), int(height.value)))
+            if floor.storey_no is not None:
+                storeys.setdefault(floor.storey_no, placed[-1])
         stored = (existing or {}).get(ref)
         if stored is not None and level is not None and (moved := t05_existing_floor(ref, int(level.value), stored)):
             hits.append(moved)
@@ -549,6 +595,12 @@ def propose_building(
             hits.append(tall)
         if number + 1 in storeys:
             hits.extend(t01_stack([storeys[number], storeys[number + 1]]))
+    # BUG-67: hai tầng đích cùng cốt (máy đoán trùng số tầng, hay cùng "theo quy ước" ±0) mà cặp liền số ở trên không
+    # thấy (mỗi số tầng chỉ một hình đại diện) → vẫn là T-01 chồng lấn.
+    paired = {frozenset((storeys[n][0], storeys[n + 1][0])) for n in storeys if n + 1 in storeys}
+    for lower, upper in itertools.combinations([spot for spot in placed if spot[0] in targeted], 2):
+        if lower[1] == upper[1] and frozenset((lower[0], upper[0])) not in paired:
+            hits.extend(t01_stack([lower, upper]))
     plans = len(
         {
             floor.storey_no
@@ -560,10 +612,18 @@ def propose_building(
         if hit is not None:
             hits.append(hit)
     reading = read_roof({view.floor_id: view.texts for view in roofs}, sections)
-    imperial = unit_system.value == "imperial"
+    imperial = unit.value == "imperial"
     edits = roof_edits or {}
     specs, roof_conflicts, roof_hits = _roofs(
-        floors, storeys, reading, current, imperial=imperial, picked=picked, edits=edits, skipped=skip_roofs
+        floors,
+        storeys,
+        reading,
+        current,
+        imperial=imperial,
+        picked=picked,
+        edits=edits,
+        skipped=skip_roofs,
+        hip_views=hip_views,
     )
     roofed = {spec.level_ref for spec in specs}
     for ref, fields in edits.items():  # hình đã mất khỏi bộ thì `decisions.blockers` chặn, không báo ở đây
@@ -571,7 +631,7 @@ def propose_building(
         if lost and (orphan := m20_orphan_roof(ref, list(fields))) is not None:
             roof_hits.append(orphan)
     return BuildingProposal(
-        unit_system=unit_system,
+        unit_system=unit,
         floors=floors,
         levels=tuple(current.values()),
         roofs=tuple(specs),

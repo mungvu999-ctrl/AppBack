@@ -1,4 +1,4 @@
-"""Đọc `floor_change_log` để dựng thân 409 `VERSION_CONFLICT` (W20, B3-03 [6]).
+"""Đọc `floor_change_log`: thân 409 `VERSION_CONFLICT` (W20, B3-03 [6]), bia mộ, số chỗ sửa tay (NO-885).
 
 FE cần biết **hiện trạng** của từng trường người khác đã đổi, không cần lịch sử: mỗi
 `(entity_id, field)` chỉ một mục, mang giá trị mới nhất. `DISTINCT ON` làm việc ấy bằng
@@ -13,12 +13,14 @@ Module nhập được trong ngữ cảnh worker (BE-00 §7): không `fastapi`, 
 `apps.api.core`.
 """
 
-from typing import Any, cast
+from typing import Any, Final, cast
 
-from sqlalchemy import Row, select
+from sqlalchemy import ColumnElement, DateTime, Row, case, func, literal, select
+from sqlalchemy import cast as cast_sql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.core.errors import MISSING, SYSTEM_PIPELINE, RemoteFieldChange, VersionEntityType
+from packages.db.models.drawings import UploadRow
 from packages.db.models.spatial import FloorChangeLogRow
 from packages.domain.rules_ai import Removed
 from packages.domain.spatial import DELETED, Point, Segment, vertex_id
@@ -84,8 +86,10 @@ def _change(row: Row[Any]) -> RemoteFieldChange:
 async def human_removals(db: AsyncSession, *, floor_pk: int) -> Removed:
     """Tường/phòng người đã xoá kèm hình học cuối — "bia mộ" để lượt pipeline không dựng lại (H2 Phase 0).
 
-    Hai truy vấn, không N+1. Một: dòng **mới nhất** mỗi id tường/phòng (`DISTINCT ON
-    (entity_id)`), giữ id mà dòng đó là `__deleted__` do người ghi — xoá rồi ghi lại cùng id
+    Bia mộ hết hạn khi tầng gỡ bản vẽ (`since_drawing_removal`): lượt gỡ xoá sạch lớp dưới tên người gỡ (NO-885), nên
+    không có mốc này thì mọi tường của bản vẽ cũ thành bia mộ và tải lại cùng bản vẽ ra tầng trống; bia mộ cũ hơn cũng
+    chỉ nói về hình học của bản vẽ đã gỡ. Hai truy vấn, không N+1. Một: dòng **mới nhất** mỗi id tường/phòng
+    (`DISTINCT ON (entity_id)`), giữ id mà dòng đó là `__deleted__` do người ghi — xoá rồi ghi lại cùng id
     thì dòng mới nhất không còn là `__deleted__`. Hai: giá trị mới nhất của `x`/`y` hai đầu
     tường và `outline` của phòng (index `(floor_pk, entity_id, field, revision)`). Lịch gộp
     chỉ xoá dòng đã bị dòng mới hơn cùng `(entity_id, field)` che, nên cả hai còn sau gộp.
@@ -98,7 +102,11 @@ async def human_removals(db: AsyncSession, *, floor_pk: int) -> Removed:
             FloorChangeLogRow.field,
             FloorChangeLogRow.changed_by,
         )
-        .where(FloorChangeLogRow.floor_pk == floor_pk, FloorChangeLogRow.entity_type.in_(("wall", "room")))
+        .where(
+            FloorChangeLogRow.floor_pk == floor_pk,
+            FloorChangeLogRow.entity_type.in_(("wall", "room")),
+            since_drawing_removal(floor_pk),
+        )
         .distinct(FloorChangeLogRow.entity_id)
         .order_by(FloorChangeLogRow.entity_id, FloorChangeLogRow.revision.desc(), FloorChangeLogRow.id.desc())
         .subquery()
@@ -153,3 +161,42 @@ def _vertex(latest: dict[tuple[str, str], Any], key: str) -> Point | None:
     """Đầu tường từ giá trị mới nhất của `x` và `y`; thiếu một trong hai → `None`."""
     x, y = latest.get((key, "x")), latest.get((key, "y"))
     return None if x is None or y is None else Point(x=x, y=y)
+
+
+_VERTEX_OWNER: Final = r"^V-(.+)-(start|end)$"
+"""`vertex_id` → id tường chủ: hai đầu tường là một chỗ sửa với tường đó, không phải ba."""
+
+_NEVER: Final = cast_sql(literal("-infinity"), DateTime(timezone=True))
+"""Mốc của tầng chưa gỡ bản vẽ lần nào: mọi dòng nhật ký đều "sau" nó."""
+
+
+def since_drawing_removal(floor_pk: int) -> ColumnElement[bool]:
+    """Điều kiện dòng nhật ký ghi **sau** lần gỡ bản vẽ gần nhất của tầng (tầng chưa gỡ lần nào: mọi dòng).
+
+    Mốc là `max(uploads.removed_at)` của tầng. Lượt gỡ ghi nhật ký xoá sạch với `changed_at` **bằng** `removed_at`
+    (`apps/api/drawings/remove.py` dùng một thời điểm cho cả hai), nên điều kiện `>` loại cả lượt xoá đó.
+    """
+    boundary = select(func.max(UploadRow.removed_at)).where(UploadRow.floor_pk == floor_pk).scalar_subquery()
+    return FloorChangeLogRow.changed_at > func.coalesce(boundary, _NEVER)
+
+
+async def manual_edit_count(db: AsyncSession, *, floor_pk: int) -> int:
+    """Số thực thể người đã chạm (`changed_by` khác `system:pipeline`) kể từ lần gỡ bản vẽ gần nhất của tầng.
+
+    Đó là số "chỗ sửa tay sẽ mất" khi gỡ bản vẽ (NO-885): lượt gỡ xoá sạch mọi thực thể có nhật ký (tường, ô mở, phòng,
+    nội thất, mái, kích thước), còn bia mộ người xoá thì hết hạn cùng lượt gỡ (`human_removals`). Thực thể đếm một lần
+    dù sửa nhiều trường; đầu tường (`V-<tường>-start|end`) quy về tường chủ. Một truy vấn trên index `(floor_pk, …)`.
+    """
+    owner = case(
+        (
+            FloorChangeLogRow.entity_type == "vertex",
+            func.regexp_replace(FloorChangeLogRow.entity_id, _VERTEX_OWNER, r"\1"),
+        ),
+        else_=FloorChangeLogRow.entity_id,
+    )
+    stmt = select(func.count(func.distinct(owner))).where(
+        FloorChangeLogRow.floor_pk == floor_pk,
+        FloorChangeLogRow.changed_by != SYSTEM_PIPELINE,
+        since_drawing_removal(floor_pk),
+    )
+    return int((await db.execute(stmt)).scalar_one())

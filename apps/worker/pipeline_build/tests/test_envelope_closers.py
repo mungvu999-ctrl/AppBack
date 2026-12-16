@@ -351,3 +351,27 @@ def test_close_envelope_gaps__no_wall_across_paper_between_units(fake_clock: Fak
 
     assert any(spans_gap(closer.start, closer.end) for closer in closers)  # build_rooms khép qua khe
     assert not any(spans_gap(wall.centreline.start, wall.centreline.end) for wall in result.walls)
+
+
+@pytest.mark.parametrize(
+    ("stub_end", "built"),
+    [
+        pytest.param((7000, 1000), True, id="main-cluster"),
+        pytest.param((6600, 1000), True, id="side-collinear"),
+        pytest.param((6000, 1600), False, id="side-perpendicular"),
+    ],
+)
+def test_close_envelope_gaps__closer_from_side_cluster_not_built(
+    stub_end: tuple[int, int], built: bool, fake_clock: FakeClock
+) -> None:
+    """NHA-61: khe 1 m trên tường trên tới mẩu (6000, 1000)-`stub_end`. Mẩu chạm tường phải → cụm chính, khe thành
+    tường; mẩu đứng riêng thẳng hàng → khe giữa một đường tường (hàng cột mặt tiền, DW-568), vẫn thành tường; mẩu đứng
+    riêng vuông góc → cụm phụ (khối đứng riêng), đoạn khép chạm nó không dựng tường."""
+    shared: dict[str, Any] = {"level_id": LEVEL_ID, "scaling": _MM, "clock": fake_clock}
+    rooms = build_rooms(_room_box(fake_clock, 7000), (), (), dropped=Counter(), **shared)
+    walls = [_wall(fake_clock, (1000, 1000), (5000, 1000)), _wall(fake_clock, (6000, 1000), stub_end)]
+    walls += _room_box(fake_clock, 7000)[1:]
+    wall_set = WallSet(walls=tuple(walls), openings=(), input_to_wall={}, bridges=())
+    closer = RoomCloser(Point(x=5000, y=1000), Point(x=6000, y=1000))
+    result = close_envelope_gaps(wall_set, rooms, closers=[closer], **shared)
+    assert (result.walls != tuple(walls)) is built

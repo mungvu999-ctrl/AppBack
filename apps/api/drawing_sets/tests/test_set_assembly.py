@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -29,7 +29,7 @@ from packages.core.ids import new_id
 from packages.db.engine import GATE_CONNECT_TIMEOUT_S, create_engine, create_sessionmaker
 from packages.db.models.auth import User
 from packages.db.models.drawing_sets import DrawingSetRow
-from packages.db.models.drawings import PipelineRunRow
+from packages.db.models.drawings import PipelineRunRow, UploadRow
 from packages.db.models.floors import FloorRow
 from packages.db.models.projects import Project
 from packages.db.settings import DatabaseSettings, reset_database_settings_cache
@@ -298,6 +298,40 @@ async def test_assemble_skips_floors_without_a_reviewed_roof_and_excluded_views(
     assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
     assert (await _document(db_sessionmaker, lower)).layer.roofs == ()
     assert list(await _assembly(db_sessionmaker, house)) == [upper.view_id]
+
+
+async def _remove_drawing(maker: Maker, floor: _Floor, clock: Clock) -> None:
+    """Đánh dấu lượt tải của tầng đã gỡ (`removed_at`), như `DELETE …/drawing` để lại (NO-885)."""
+    async with maker() as db:
+        await db.execute(update(UploadRow).where(UploadRow.floor_pk == floor.row.pk).values(removed_at=clock.now()))
+        await db.commit()
+
+
+async def test_assemble_skips_a_floor_whose_drawing_was_removed(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:
+    """NO-885: tầng đã gỡ bản vẽ của hình không vào lô ráp — lớp vừa bị xoá sạch không nhận lại mái từ bộ."""
+    house = await _house(db_sessionmaker, fake_clock, _Plan(), _Plan())
+    removed, kept = house.floors
+    await _remove_drawing(db_sessionmaker, removed, fake_clock)
+
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 1})
+    assert (await _document(db_sessionmaker, removed)).layer.roofs == ()
+    assert list(await _assembly(db_sessionmaker, house)) == [kept.view_id]
+
+
+async def test_lock_floor_refuses_a_view_whose_drawing_was_removed_after_planning(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """Lượt gỡ commit giữa `_due` và khoá tầng: `lock_floor` đọc lại `removed_at` dưới khoá → `None` (bỏ qua)."""
+    house = await _house(db_sessionmaker, fake_clock)
+    (floor,) = house.floors
+    due = assembly.Due(house.set_id, floor.view_id, floor.row.pk)
+    async with db_sessionmaker() as db:
+        assert await assembly.lock_floor(db, due) is not None
+        await db.rollback()
+    await _remove_drawing(db_sessionmaker, floor, fake_clock)
+
+    async with db_sessionmaker() as db:
+        assert await assembly.lock_floor(db, due) is None
 
 
 async def test_assemble_rebuilds_an_untouched_roof_when_walls_or_height_change(

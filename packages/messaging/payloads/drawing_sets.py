@@ -18,6 +18,9 @@ DRAWING_SET_ANALYZE_TASK: Final = "drawing_set.analyze"
 DRAWING_SET_PUBLISH_TASK: Final = "drawing_set.publish"
 """Phân loại + đề xuất tầng + ghi hình (`apps/api/drawing_sets/jobs.py`); worker `ml` gửi sau lượt đọc; hàng
 `default`."""
+DRAWING_SET_ROOF_LINES_TASK: Final = "drawing_set.roof_lines"
+"""Đọc nét mái từ PDF cho hình mái chưa có `roofLines` sau lượt lưu N59 (NO-751, `apps/api/drawing_sets/jobs.py`);
+hàng `default`."""
 
 DrawingSetId = Annotated[str, AfterValidator(lambda value: check_id("dws", value))]
 
@@ -31,6 +34,13 @@ class DrawingSetAnalyzePayload(TaskPayload):
 
 class DrawingSetPublishPayload(TaskPayload):
     """`drawing_set.publish`: đọc kết quả từng trang, phân loại và ghi hình cho bộ còn `analyzing`."""
+
+    schema_version: int = 1
+    set_id: DrawingSetId
+
+
+class DrawingSetRoofLinesPayload(TaskPayload):
+    """`drawing_set.roof_lines`: đọc nét mái cho mọi hình mái chưa có `roofLines` của bộ (N59 gửi sau commit)."""
 
     schema_version: int = 1
     set_id: DrawingSetId

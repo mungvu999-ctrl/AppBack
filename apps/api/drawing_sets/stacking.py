@@ -153,6 +153,8 @@ async def _storeys(
             DrawingSetViewRow.set_id.in_(set_ids),
             DrawingSetViewRow.excluded.is_(False),
             DrawingSetViewRow.target_mode.in_(FLOOR_MODES),
+            # NO-885: hình mà tầng đã gỡ bản vẽ không còn là tầng của bộ, không xếp chồng.
+            UploadRow.removed_at.is_(None),
             FloorRow.deleted_at.is_(None),
             FloorRow.is_section.is_(False),
         )

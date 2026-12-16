@@ -210,21 +210,22 @@ async def test_drawings_rerun_upload__C10_no_key_replay(
     assert await _runs(db_sessionmaker, upload_id) == ["failed", "pending"]
 
 
-async def test_rerun_refuses_a_completed_run(
+async def test_rerun_restarts_a_completed_run(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     sync_bus_reset: None,
 ) -> None:
-    """Lượt mới nhất `completed` → 409 `PIPELINE_NOT_FAILED`; kết quả đã có không bị thay."""
+    """Lượt mới nhất `completed` → mở lượt mới (QA-06 "Xử lý lại"); lượt cũ giữ nguyên `completed`."""
     stage = await make_stage(db_session)
     upload_id, _ = await upload_through(api_client, stage, upload_png(900))
     await _fail_runs(db_sessionmaker, upload_id, status="completed")
 
     response = await api_client.post(rerun_path(stage.project_id, upload_id), headers=stage.headers)
 
-    assert (response.status_code, response.json()["code"]) == (409, "PIPELINE_NOT_FAILED")
-    assert await _runs(db_sessionmaker, upload_id) == ["completed"]
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "pending"
+    assert await _runs(db_sessionmaker, upload_id) == ["completed", "pending"]
 
 
 async def test_rerun_refuses_an_older_upload(

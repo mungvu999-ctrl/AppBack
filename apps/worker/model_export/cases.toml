@@ -1,0 +1,6 @@
+# Bảng case bắt buộc thêm của task xuất GLB (M1-01, cổng case).
+# Cổng tự đòi J01, J06; dưới là phần M1-01 đòi thêm (như LB-01).
+
+[[task]]
+fn = "run_model_export"
+require = ["J02", "J03", "J05"]

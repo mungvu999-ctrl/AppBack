@@ -106,7 +106,10 @@ def _check_ready(drawing_set: DrawingSetRow, revision: int) -> None:
 
 async def _view_rows(db: AsyncSession, set_id: str) -> Sequence[Any]:
     """Hình chưa loại của bộ theo `ord`, kèm tệp nguồn và tầng đích có sẵn (một câu SQL)."""
-    has_drawing = exists().where(UploadRow.floor_pk == FloorRow.pk, UploadRow.status == "complete")
+    # NO-886: lượt tải đã gỡ (`removed_at`) không còn là bản vẽ của tầng, nên tầng vừa gỡ nhận bộ mà không cần "thay".
+    has_drawing = exists().where(
+        UploadRow.floor_pk == FloorRow.pk, UploadRow.status == "complete", UploadRow.removed_at.is_(None)
+    )
     stmt = (
         select(
             DrawingSetViewRow,

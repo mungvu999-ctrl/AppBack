@@ -33,6 +33,9 @@ _MAX_LINES: Final = 8  # mỗi trục; chữ U cần 4. Quá mức này là hìn
 _MAX_RECTS: Final = ROOF_NODES_MAX - 1
 _MAX_MISFIT: Final = 0.02  # phần phủ thiếu, và phần phủ thừa, so với diện tích đường bao
 _INSIDE: Final = 0.5 + 1e-6  # ô lưới bị cạnh chéo cắt đúng một nửa không tính là nằm trong
+# Hộp chỉ thò khỏi một hộp khác tới mức này mỗi phía là bậc nhỏ, không phải cánh (NO-760). Bằng khe `_CLOSE_MM` khép
+# (nhiễu bề dày tường); NHA-52 đo trên tầng thật: mọi mẫu dưới mức này là bậc tường, từ 300 mm đã có mấu thật.
+_STEP_MM: Final = 2 * _CLOSE_MM
 
 
 def roof_outline(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> tuple[XY, ...] | RoofRefusal:
@@ -178,14 +181,38 @@ def _maximal_boxes(us: Sequence[float], vs: Sequence[float], framed: shapely.Pol
     return sorted(boxes, key=lambda box: ((box[0] - box[2]) * (box[3] - box[1]), box))
 
 
+def _fits(boxes: Sequence[_Box], framed: shapely.Polygon) -> bool:
+    """Các hộp liền một khối (M-08) và phủ thiếu, phủ thừa đều không quá `_MAX_MISFIT` diện tích đường bao."""
+    cover = shapely.union_all([shapely.box(*box) for box in boxes])
+    # M-08: các mặt phải liền một khối; cổ hẹp hơn `_SNAP_MM` bị lưới nuốt, để lại hai khối rời mà vẫn phủ đủ 98 %.
+    if not isinstance(cover, shapely.Polygon):
+        return False
+    return max(framed.difference(cover).area, cover.difference(framed).area) <= _MAX_MISFIT * framed.area
+
+
+def _drop_steps(boxes: Sequence[_Box], framed: shapely.Polygon) -> list[_Box]:
+    """Bỏ hộp chỉ thò khỏi một hộp còn giữ không quá `_STEP_MM` mỗi phía, xét hộp nhỏ trước (NO-760).
+
+    Bậc 100-300 mm ở góc trong đẻ một hộp cực đại gần trùng hộp lớn: Pascal dựng nó thành mặt mái thừa, đỉnh lệch vài
+    cm. Chỉ bỏ khi phần còn lại vẫn `_fits`, nên dải bậc để hở luôn nằm trong mức phủ thiếu cho phép.
+    """
+    kept = list(boxes)
+    for box in reversed(boxes):
+        rest = [other for other in kept if other != box]
+        sticks_out = (max(o[0] - box[0], o[1] - box[1], box[2] - o[2], box[3] - o[3]) for o in rest)
+        if min(sticks_out, default=math.inf) <= _STEP_MM and _fits(rest, framed):
+            kept = rest
+    return kept
+
+
 def roof_rects(outline_mm: Sequence[XY]) -> RoofRects | RoofRefusal:
     """Các chữ nhật mái phủ đường bao, hoặc lý do không dựng được.
 
     Gần chữ nhật (>= 0,96 khung bao) → một mặt phủ cả khung. Còn lại → nắn cạnh về lưới hai trục rồi lấy các chữ nhật
-    cực đại; từ chối `poor_fit` khi chúng phủ thiếu hoặc thừa quá 2 % diện tích đường bao (hình xiên, cong) hoặc không
-    liền một khối (M-08), `complex`
-    khi đường bao quá `_MAX_VERTICES` đỉnh (kiểm trước mọi phép tính: tác vụ ráp gọi hàm này trong lúc giữ khoá), lưới
-    quá dày hoặc cần quá số mặt một mái chứa được.
+    cực đại, bỏ hộp chỉ là bậc nhỏ (`_drop_steps`); từ chối `poor_fit` khi chúng phủ thiếu hoặc thừa quá 2 % diện tích
+    đường bao (hình xiên, cong) hoặc không liền một khối (M-08), `complex` khi đường bao quá `_MAX_VERTICES` đỉnh
+    (kiểm trước mọi phép tính: tác vụ ráp gọi hàm này trong lúc giữ khoá), lưới quá dày hoặc cần quá số mặt một mái
+    chứa được.
     """
     if len(outline_mm) > _MAX_VERTICES:
         return "complex"
@@ -202,12 +229,8 @@ def roof_rects(outline_mm: Sequence[XY]) -> RoofRects | RoofRefusal:
         us, vs = _lines(corners[:, 0].tolist()), _lines(corners[:, 1].tolist())
         if max(len(us), len(vs)) > _MAX_LINES:
             return "complex"
-        boxes = _maximal_boxes(us, vs, framed)
-        cover = shapely.union_all([shapely.box(*box) for box in boxes])
-        # M-08: các mặt phải liền một khối; cổ hẹp hơn `_SNAP_MM` bị lưới nuốt, để lại hai khối rời mà vẫn phủ đủ 98 %.
-        if not isinstance(cover, shapely.Polygon):
-            return "poor_fit"
-        if max(framed.difference(cover).area, cover.difference(framed).area) > _MAX_MISFIT * framed.area:
+        boxes = _drop_steps(_maximal_boxes(us, vs, framed), framed)
+        if not _fits(boxes, framed):
             return "poor_fit"
         if len(boxes) > _MAX_RECTS:
             return "complex"

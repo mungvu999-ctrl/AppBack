@@ -1,4 +1,4 @@
-"""Đọc bảng thao tác hợp đồng và `changes/` — nguồn dữ liệu dùng chung của các cổng.
+"""Đọc bảng thao tác hợp đồng — nguồn dữ liệu dùng chung của các cổng.
 
 Một thao tác hợp đồng (`BindRow`) ghép từ hai nơi, không có bảng viết tay thứ ba:
 
@@ -6,7 +6,7 @@ Một thao tác hợp đồng (`BindRow`) ghép từ hai nơi, không có bảng
 - `apps/api/<module>/cases.toml`, mục `[[endpoint]]` của chính module: `type` (Loại, bắt buộc để có dòng),
   `lock` (khoá quyền, vắng = `—`), `logged` (có ghi nhật ký, vắng = không), `outside` (`+ngoài`, vắng = không).
 
-`load_bind_rows` và `merged_prompts` cài **một lần** ở đây; case_gate, contract và test gọi lại, không viết
+`load_bind_rows` cài **một lần** ở đây; case_gate, contract và test gọi lại, không viết
 bộ đọc riêng (BE-01 [2]).
 """
 
@@ -84,11 +84,3 @@ def load_bind_rows(repo: str | Path) -> list[BindRow]:
         for op, entry in sorted(typed.items())
         if op in routes
     ]
-
-
-def merged_prompts(repo: str | Path) -> set[str]:
-    """Mã prompt đã hợp nhất = tên file (không đuôi) dưới `<repo>/changes/*.md`."""
-    changes_dir = Path(repo) / "changes"
-    if not changes_dir.is_dir():
-        return set()
-    return {p.stem for p in changes_dir.glob("*.md")}

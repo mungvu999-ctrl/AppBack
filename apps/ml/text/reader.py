@@ -30,6 +30,7 @@ from rapidocr_onnxruntime.ch_ppocr_det import TextDetector  # type: ignore[impor
 from rapidocr_onnxruntime.utils import read_yaml  # type: ignore[import-untyped]  # wheel không có py.typed
 
 from apps.ml.runtime.errors import MODEL_FORMAT_UNSUPPORTED, ORT_ERRORS
+from apps.ml.runtime.settings import get_ml_settings
 from packages.messaging.run_cancel import checkpoint
 from packages.messaging.tasks import PermanentError
 from packages.ml_contracts.artifacts import BoxPx, TextPx
@@ -94,11 +95,19 @@ def _detector() -> TextDetector:
     """Bộ dò của wheel, dựng một lần mỗi tiến trình (phiên ORT giữ cả trọng số trong RAM).
 
     Cấu hình lấy nguyên `Det` của `config.yaml` trong wheel — cùng ngưỡng mà `RapidOCR()`
-    dùng — chỉ thay `model_path` thành đường tuyệt đối tới model đi kèm wheel.
+    dùng — chỉ thay `model_path` thành đường tuyệt đối tới model đi kèm wheel và số luồng.
+
+    Luồng (PERF-14): wheel để `intra/inter_op_num_threads: -1` = mọi nhân, trong khi mọi phiên
+    khác của `ml` chạy `ML_ORT_THREADS` luồng (`loader._session`); ba tiến trình prefork cùng
+    dò chữ như thế là tranh nhân đúng lúc tường/đồ đạc đang chạy (đo: bước chồng nhau chậm
+    20-45 %). `OrtInferSession._init_sess_opts` của wheel 1.4.4 chỉ nhận giá trị trong
+    `1..os.cpu_count()`; `ML_ORT_THREADS` lớn hơn số nhân thì nó giữ mặc định của ORT (mọi nhân).
     """
     package = Path(str(rapidocr_onnxruntime.__file__)).parent
     config: dict[str, Any] = dict(read_yaml(package / "config.yaml")["Det"])
     config["model_path"] = str(package / config["model_path"])
+    config["intra_op_num_threads"] = get_ml_settings().ml_ort_threads
+    config["inter_op_num_threads"] = 1
     return TextDetector(config)
 
 

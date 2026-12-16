@@ -2198,6 +2198,22 @@
         "title": "DrawingOut",
         "type": "object"
       },
+      "DrawingRemovalOut": {
+        "additionalProperties": false,
+        "description": "Xem trước lượt gỡ bản vẽ của một tầng (NO-885): số chỗ sửa tay sẽ mất, 0 = gỡ không mất gì của người.\n\nFE hiện \"N chỗ sửa tay sẽ mất\" khi số này > 0 rồi gửi đúng số ấy vào `?manualEditCount=` của lượt gỡ.",
+        "properties": {
+          "manualEditCount": {
+            "minimum": 0.0,
+            "title": "Manualeditcount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "manualEditCount"
+        ],
+        "title": "DrawingRemovalOut",
+        "type": "object"
+      },
       "DrawingSetFileOut": {
         "additionalProperties": false,
         "description": "Một tệp của bộ; `rejectedCode` (mã U-case) chỉ có khi `rejected`, `pageCount` sau N56.",
@@ -2672,6 +2688,36 @@
         "title": "EmptyBody",
         "type": "object"
       },
+      "ExportIssue": {
+        "additionalProperties": false,
+        "description": "Thiếu sót gom theo (mức, lý do) từ `report_summary.records`.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "minor",
+              "major",
+              "critical"
+            ],
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "reason",
+          "count"
+        ],
+        "title": "ExportIssue",
+        "type": "object"
+      },
       "FeatureFlagsOut": {
         "additionalProperties": false,
         "description": "`GET /api/feature-flags` — đúng 10 khoá của `flags.FEATURE_FLAG_KEYS`.",
@@ -2804,7 +2850,7 @@
             "type": "string"
           },
           "sizeBytes": {
-            "minimum": 1.0,
+            "minimum": 0.0,
             "title": "Sizebytes",
             "type": "integer"
           }
@@ -5382,6 +5428,144 @@
         ],
         "type": "string"
       },
+      "ModelExport": {
+        "additionalProperties": false,
+        "description": "Một lượt xuất: N62 trả lượt mới/đã có cùng dấu vân, N63 trả lượt mới nhất không bị thay.\n\n`quality` chỉ có khi `done`, `failureCode` chỉ khi `failed`; trường `None` vắng hẳn trên dây (W2). `stale` = dấu\nvân hiện tại của dự án khác dấu vân của lượt. Node trong `model.glb` tra theo extras `appId` + `levelId`, không\ntheo tên: cùng id ở hai tầng thì Blender thêm hậu tố `.001` vào tên (NO-912).",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "currentFingerprint": {
+            "title": "Currentfingerprint",
+            "type": "string"
+          },
+          "endedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endedat"
+          },
+          "failureCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failurecode"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "glbBytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glbbytes"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/ExportIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelExportQuality"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snapshotRevisions": {
+            "items": {
+              "$ref": "#/components/schemas/SnapshotRevision"
+            },
+            "title": "Snapshotrevisions",
+            "type": "array"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelExportStatus"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "stale",
+          "fingerprint",
+          "currentFingerprint",
+          "snapshotRevisions",
+          "counts",
+          "issues",
+          "createdAt"
+        ],
+        "title": "ModelExport",
+        "type": "object"
+      },
+      "ModelExportQuality": {
+        "enum": [
+          "ready",
+          "degraded",
+          "blocked"
+        ],
+        "type": "string"
+      },
+      "ModelExportStatus": {
+        "enum": [
+          "queued",
+          "running",
+          "done",
+          "failed",
+          "superseded"
+        ],
+        "type": "string"
+      },
       "ModelFamilyOut": {
         "additionalProperties": false,
         "description": "`ModelFamilySchema`. Vắng `activeVersionId` = họ tường đang chạy đường cổ điển.",
@@ -6280,7 +6464,7 @@
       },
       "PipelineRunOut": {
         "additionalProperties": false,
-        "description": "Mục N7b: một lượt chạy pipeline của một tầng (màn Nhật ký lượt xử lý, UIFIX-B7).\n\n`step` + `progressPercent` cùng nghĩa với `Progress`: FE tự dựng các giai\nđoạn từ chúng. `startedAt`/`endedAt`/`errorCode`/`supersededBy` vắng khoá khi chưa có (W2).\nLượt `failed` **không** có `endedAt` (K33): giờ dừng của nó là `updatedAt`.",
+        "description": "Mục N7b: một lượt chạy pipeline của một tầng (màn Nhật ký lượt xử lý, UIFIX-B7).\n\n`step` + `progressPercent` cùng nghĩa với `Progress`: FE tự dựng các giai\nđoạn từ chúng. `startedAt`/`endedAt`/`errorCode`/`supersededBy` vắng khoá khi chưa có (W2).\nLượt `failed` **không** có `endedAt` (K33): giờ dừng của nó là `updatedAt`.\n`stepEndedAt` (QA-11): giờ xong (hay hỏng) của từng bước đã qua; vắng với lượt cũ.",
         "properties": {
           "createdAt": {
             "format": "date-time",
@@ -6351,6 +6535,21 @@
           "step": {
             "title": "Step",
             "type": "string"
+          },
+          "stepEndedAt": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stependedat"
           },
           "supersededBy": {
             "anyOf": [
@@ -6765,6 +6964,7 @@
               "residential",
               "commercial",
               "industrial",
+              "office",
               "mixed",
               "other"
             ],
@@ -7011,6 +7211,18 @@
           },
           "status": {
             "$ref": "#/components/schemas/SummaryStatus"
+          },
+          "unreviewedCount": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unreviewedcount"
           },
           "updatedAt": {
             "format": "date-time",
@@ -9127,6 +9339,31 @@
         "title": "SnapPointOut",
         "type": "object"
       },
+      "SnapshotRevision": {
+        "additionalProperties": false,
+        "description": "Revision của một tầng trong snapshot của lượt (tên tầng lúc chụp).",
+        "properties": {
+          "levelId": {
+            "title": "Levelid",
+            "type": "string"
+          },
+          "levelName": {
+            "title": "Levelname",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "levelId",
+          "levelName",
+          "revision"
+        ],
+        "title": "SnapshotRevision",
+        "type": "object"
+      },
       "SpatialGraphDocumentOut": {
         "additionalProperties": false,
         "description": "N15 — đồ thị cộng bảng `revision`; zod refine hai danh sách là **song ánh**.",
@@ -9725,6 +9962,27 @@
           }
         },
         "title": "UpdateMeBody",
+        "type": "object"
+      },
+      "UpdateMemberBody": {
+        "additionalProperties": false,
+        "description": "SHR-02: vai mới trong dự án; khoá `role` bắt buộc, `null` = theo vai hệ thống (U24).",
+        "properties": {
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "UpdateMemberBody",
         "type": "object"
       },
       "UploadChunkBody": {
@@ -13739,7 +13997,7 @@
     },
     "/api/projects/{project_id}/floors": {
       "get": {
-        "description": "#12 — mọi tầng chưa xoá của dự án, tối đa `FLOORS_MAX`.",
+        "description": "#12 — mọi tầng chưa xoá của dự án, tối đa `FLOORS_MAX`; phiên bản từng tầng ở `X-Floor-Versions` (BUG-36).",
         "operationId": "floors_list_floors_api_projects__project_id__floors_get",
         "parameters": [
           {
@@ -13765,7 +14023,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-Floor-Versions": {
+                "description": "`<floorId>=<version>` từng tầng, cách nhau `, `; gửi lại làm `If-Match` của #34.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {
@@ -13936,6 +14202,121 @@
         "summary": "Spatial Read Dimension Strings",
         "tags": [
           "spatial"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/floors/{floor_id}/drawing": {
+      "delete": {
+        "description": "Gỡ bản vẽ đang dùng của tầng và xoá sạch lớp không gian của nó (BUG-59/60, NO-885) — không hoàn tác được.\n\n\"Xoá bản vẽ\" và tầng cũ của \"Gán cho tầng khác\". Cùng khoá `floor.upload` với #5; viewer → 403. Tầng có chỗ\nsửa tay mà `manualEditCount` (số người dùng đã đồng ý bỏ, vắng = 0) nhỏ hơn số đếm dưới khoá → 409\n`MANUAL_EDITS_UNCONFIRMED` kèm `count`. Idempotent (tầng đã trống vẫn 204); huỷ lượt chạy sống để worker không ghi\nlại bản vẽ (`remove.py`).",
+        "operationId": "drawings_remove_drawing_api_projects__project_id__floors__floor_id__drawing_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "floor_id",
+            "required": true,
+            "schema": {
+              "title": "Floor Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manualEditCount",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Manualeditcount"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Drawings Remove Drawing",
+        "tags": [
+          "drawings"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/floors/{floor_id}/drawing/removal": {
+      "get": {
+        "description": "Xem trước lượt gỡ bản vẽ của tầng (NO-885): số chỗ sửa tay sẽ mất, để FE hỏi trước khi gọi DELETE.\n\nCùng khoá `floor.upload` với lượt gỡ: chỉ người gỡ được mới cần xem trước; viewer → 403.",
+        "operationId": "drawings_read_removal_api_projects__project_id__floors__floor_id__drawing_removal_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "floor_id",
+            "required": true,
+            "schema": {
+              "title": "Floor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrawingRemovalOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Drawings Read Removal",
+        "tags": [
+          "drawings"
         ]
       }
     },
@@ -14229,7 +14610,7 @@
         ]
       },
       "patch": {
-        "description": "#34 — sửa tầng (last-write-wins); `id` khác đường → 422 `PATH_BODY_MISMATCH`.",
+        "description": "#34 — sửa tầng; `id` khác đường → 422 `PATH_BODY_MISMATCH`.\n\nBUG-36: `If-Match: \"<version>\"` (lấy từ `X-Floor-Versions` của #12 hay `ETag` của lượt #34 trước) lệch → 409\n`VERSION_CONFLICT` kèm `currentVersion`; vắng → last-write-wins như cũ. 200 luôn có `ETag` mới.",
         "operationId": "floors_patch_spatial_floor_api_projects__project_id__floors__floor_id__spatial_patch",
         "parameters": [
           {
@@ -14248,6 +14629,22 @@
             "schema": {
               "title": "Floor Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
             }
           }
         ],
@@ -14270,7 +14667,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "`\"<version>\"` của tầng sau lượt ghi này.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {
@@ -14872,6 +15277,216 @@
         "summary": "Members Remove Member",
         "tags": [
           "members"
+        ]
+      },
+      "patch": {
+        "description": "SHR-02 — đổi vai dự án của thành viên; thân là `UserOut` với `projectRole` mới (vắng khi `null`).",
+        "operationId": "members_update_member_api_projects__project_id__members__user_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMemberBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Members Update Member",
+        "tags": [
+          "members"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/model-exports": {
+      "post": {
+        "description": "N62 — thân `{}`; 202 với lượt `queued` mới (lượt sống khác của dự án thành `superseded`), 200 khi đã có lượt\nsống cùng dấu vân (cache).",
+        "operationId": "model_export_start_export_api_projects__project_id__model_exports_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelExport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelExport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Model Export Start Export",
+        "tags": [
+          "model_export"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/model-exports/latest": {
+      "get": {
+        "description": "N63 — lượt mới nhất không `superseded`, kèm `stale`; chưa có → 404 `modelExport`.",
+        "operationId": "model_export_read_latest_api_projects__project_id__model_exports_latest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelExport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Model Export Read Latest",
+        "tags": [
+          "model_export"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/model-exports/{export_id}/files/{file_name}": {
+      "get": {
+        "description": "N64 — stream `model.glb` | `report.json` | `CREDITS.txt` của lượt `done` (attachment, cache riêng 10 phút);\n`model.glb` của lượt `blocked` → 409 `MODEL_EXPORT_NOT_READY`. Node GLB tra theo extras `appId` + `levelId`.",
+        "operationId": "model_export_download_file_api_projects__project_id__model_exports__export_id__files__file_name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "export_id",
+            "required": true,
+            "schema": {
+              "title": "Export Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_name",
+            "required": true,
+            "schema": {
+              "title": "File Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Model Export Download File",
+        "tags": [
+          "model_export"
         ]
       }
     },

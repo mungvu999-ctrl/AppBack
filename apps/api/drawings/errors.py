@@ -31,8 +31,9 @@ UPLOAD_SUPERSEDED = ERRORS.define("UPLOAD_SUPERSEDED", 409)
 PIPELINE_RUNNING = ERRORS.define("PIPELINE_RUNNING", 409)
 """N51: lượt mới nhất của lượt tải còn `pending|running` (bấm đôi, hay đã có người chạy lại)."""
 
-PIPELINE_NOT_FAILED = ERRORS.define("PIPELINE_NOT_FAILED", 409)
-"""N51: lượt mới nhất đã `completed` — chỉ chạy lại lượt hỏng, không ghi đè kết quả đã có."""
-
 UPLOAD_SOURCE_GONE = ERRORS.define("UPLOAD_SOURCE_GONE", 409)
 """N51: tệp gốc `original.*` không còn trong kho; người dùng phải tải lên lại (W8 không có 410)."""
+
+MANUAL_EDITS_UNCONFIRMED = ERRORS.define("MANUAL_EDITS_UNCONFIRMED", 409)
+"""Gỡ bản vẽ sẽ xoá `count` chỗ sửa tay mà người dùng chưa đồng ý bỏ (NO-885): FE hỏi "N chỗ sửa tay sẽ mất" rồi gửi lại
+`?manualEditCount=N`. Không gì bị đổi; `count` là số đếm dưới khoá, có thể lớn hơn số FE đã xem trước."""

@@ -37,8 +37,10 @@ IdPrefix = Literal[
     "dws",
     "dwf",
     "dwv",
+    "mex",
 ]
-"""`dws_ dwf_ dwv_`: bộ hồ sơ, tệp của bộ, hình của bộ (K-32a) — `dst_`/`dsv_` đã thuộc quản trị ML."""
+"""`dws_ dwf_ dwv_`: bộ hồ sơ, tệp của bộ, hình của bộ (K-32a) — `dst_`/`dsv_` đã thuộc quản trị ML.
+`mex_`: một lượt xuất GLB dựng phía máy chủ (M1-01)."""
 SpatialKind = Literal["level", "wall", "opening", "furniture", "room", "axis", "dimension", "roof"]
 
 SPATIAL_PREFIX: Final[Mapping[SpatialKind, str]] = {

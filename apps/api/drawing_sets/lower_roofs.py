@@ -244,6 +244,8 @@ async def _floors(db: AsyncSession, set_ids: Sequence[str], row_cap: int) -> tup
             DrawingSetViewRow.set_id.in_(set_ids),
             DrawingSetViewRow.excluded.is_(False),
             DrawingSetViewRow.target_mode.in_(FLOOR_MODES),
+            # NO-885: tầng đã gỡ bản vẽ của hình này coi như hình đã loại: không nhận mái tầng thấp.
+            UploadRow.removed_at.is_(None),
             FloorRow.deleted_at.is_(None),
         )
         .order_by(DrawingSetViewRow.set_id, DrawingSetViewRow.ord)

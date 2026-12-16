@@ -24,10 +24,12 @@ from starlette.requests import Request
 from apps.api.access.deps import require_permission
 from apps.api.core.deps import ClockDep, CurrentPrincipal, DbSession
 from apps.api.core.pagination import CursorPage, PageParams, page_params
+from apps.api.core.ratelimit import key_user, rate_limit
 from apps.api.core.routing import protected_router
 from apps.api.projects import service
 from apps.api.projects.access import require_project
 from apps.api.projects.schemas import ProjectCreateIn, ProjectUpdateIn
+from apps.api.projects.settings import get_projects_settings
 from apps.api.projects.wire import ProjectOut, ProjectSummaryOut
 
 SUMMARIES_MAX_LIMIT: Final = 500
@@ -38,6 +40,16 @@ ROUTERS: Final = (router,)
 
 SummariesPage = Annotated[PageParams, Depends(page_params(SUMMARIES_MAX_LIMIT))]
 """`cursor` + `limit` đã kiểm biên của N1."""
+
+_create_limit: Final = rate_limit(
+    "projects_create",
+    limit=lambda: get_projects_settings().project_create_rate_limit,
+    window_s=lambda: get_projects_settings().project_create_rate_window_s,
+    key=key_user,
+    store="safe",
+    on_error="closed",
+)
+"""Hạn mức #25 theo người tạo (SEC-11); đọc lười mỗi lượt để test C11 đặt 3 bằng biến môi trường."""
 
 
 @router.get("/projects")
@@ -52,7 +64,12 @@ async def projects_read_project(project_id: str, request: Request, db: DbSession
     return await service.read_project(db, project_id, app=request.app)
 
 
-@router.post("/projects", status_code=201, dependencies=[Depends(require_permission("project.create"))])
+@router.post(
+    "/projects",
+    status_code=201,
+    # Quyền trước hạn mức (BE-00 §7): viewer không đốt hạn mức và luôn nhận 403, không 429.
+    dependencies=[Depends(require_permission("project.create")), Depends(_create_limit)],
+)
 async def projects_create_project(
     body: ProjectCreateIn,
     request: Request,

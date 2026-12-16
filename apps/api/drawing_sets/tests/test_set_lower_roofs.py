@@ -37,6 +37,7 @@ from apps.api.drawing_sets.tests.test_set_assembly import (
 from packages.core.clock import Clock, SystemClock
 from packages.db.engine import GATE_CONNECT_TIMEOUT_S, create_engine, create_sessionmaker
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
+from packages.db.models.drawings import UploadRow
 from packages.db.models.floors import FloorRow
 from packages.db.models.spatial import FloorDocumentRow
 from packages.db.settings import DatabaseSettings, reset_database_settings_cache
@@ -193,6 +194,22 @@ async def test_roof_lower_floors_is_idempotent_and_skips_floors_out_of_scope(
     assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
     for item in idle:
         assert (await _document(db_sessionmaker, item.floors[0])).layer.roofs == ()
+
+
+async def test_roof_lower_floors_skips_a_lower_floor_whose_drawing_was_removed(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """NO-885: tầng dưới đã gỡ bản vẽ (`uploads.removed_at`) không nhận mái tầng thấp — lớp của nó vừa bị xoá sạch."""
+    house = await _lower_house(db_sessionmaker, fake_clock)
+    lower, _ = house.floors
+    async with db_sessionmaker() as db:
+        await db.execute(
+            update(UploadRow).where(UploadRow.floor_pk == lower.row.pk).values(removed_at=fake_clock.now())
+        )
+        await db.commit()
+
+    assert await roof_lower_floors(db_sessionmaker, fake_clock) == Counter()
+    assert (await _document(db_sessionmaker, lower)).layer.roofs == ()
 
 
 @pytest.mark.parametrize(

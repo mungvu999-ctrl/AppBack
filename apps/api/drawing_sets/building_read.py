@@ -34,7 +34,7 @@ from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set import HouseView, SectionView
 from packages.domain.drawing_set.assembly import FloorAssembly, LowerRoof
-from packages.domain.drawing_set.building import BuildingProposal
+from packages.domain.drawing_set.building import BuildingProposal, UnitCounts
 from packages.domain.drawing_set.decisions import Decisions, decide
 from packages.domain.drawing_set.set_analysis import (
     NOT_PLAN_SURE,
@@ -67,6 +67,8 @@ _READ_CONCURRENCY: Final = 4
 """Số kết quả đọc lấy cùng lúc (như N52)."""
 _BUILDERS: Final = ThreadPoolExecutor(max_workers=2, thread_name_prefix="set-building")
 """Luồng giải riêng: quá hạn không dừng được luồng đang chạy, nên số luồng là trần CPU của route này."""
+_PYRAMID_HIPS: Final = 4
+"""Số nét hip của mái tháp: bốn hip chụm một đỉnh, không có nóc."""
 
 type _Page = tuple[str, int]
 
@@ -82,16 +84,36 @@ class BuildingSource:
     kind: str
     kind_confidence: float
     reviewed_storey: int | None = None
+    targeted: bool = False
+    """Người duyệt đã gán hình vào một tầng (có sẵn hay mới) ở N59: hai hình như vậy là hai tầng khác nhau (T-04)."""
+    hip: bool = False
+    """Nét vector của hình cho gợi ý mái bốn mái (`machine.roofLines.hint == "hip"`, NHA-13)."""
 
 
 @dataclass(frozen=True)
 class BuildingInputs:
-    """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord`, quyết định của người duyệt (nếu có), và cốt
-    đang lưu của tầng có sẵn mà từng hình được gán (luật T-05 với tầng có sẵn, NHA-32)."""
+    """Đầu vào của một lần tính đề xuất: hình chưa bị loại theo `ord`, quyết định của người duyệt (nếu có), cốt
+    đang lưu của tầng có sẵn mà từng hình được gán (luật T-05 với tầng có sẵn, NHA-32), và bằng chứng hệ đơn vị đã
+    lưu lúc phân tích (NO-702; `None` = bộ phân tích trước NHA-50)."""
 
     sources: tuple[BuildingSource, ...]
     decisions: Decisions | None
     existing: Mapping[str, int] = field(default_factory=dict)
+    units: UnitCounts | None = None
+
+
+def _hip_hint(machine: object) -> bool:
+    """`machine.roofLines` của hình cho thấy một mái bốn mái trọn vẹn; JSONB vắng, chưa đọc hay sai hình dạng → `False`.
+
+    Gợi ý `hip` (≥ 2 nét hip) chưa đủ: hai nét hip chụm nhau mà không có nóc là hai nét gạch vật liệu tường chắn mái
+    (PDF vẽ nét gạch dài rồi cắt theo khung, bộ đọc vector không áp khung cắt) trên một mái bằng. Mái bốn mái thật có
+    nóc nối hai đầu trong của hip, hoặc bốn hip chụm đỉnh (mái tháp).
+    """
+    lines = machine.get("roofLines") if isinstance(machine, Mapping) else None
+    if not isinstance(lines, Mapping) or lines.get("hint") != "hip":
+        return False
+    hips, ridges = lines.get("hips"), lines.get("ridges")
+    return (isinstance(ridges, int) and ridges >= 1) or (isinstance(hips, int) and hips >= _PYRAMID_HIPS)
 
 
 async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
@@ -114,6 +136,8 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
             row.kind,
             row.kind_confidence,
             row.storey_no if row.storey_confidence == USER_CONFIDENCE else None,
+            row.target_mode in ("floor", "newFloor"),
+            _hip_hint(row.machine),
         )
         for row in rows
     ]
@@ -190,6 +214,9 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
         roofs=[HouseView(source.view_id, *drawn[source.view_id], 0) for source in sure if source.kind == "roof"],
         storey_nos={source.view_id: source.reviewed_storey for source in plans if source.reviewed_storey is not None},
         existing=inputs.existing,
+        units=inputs.units,
+        targeted={source.view_id for source in plans if source.targeted},
+        hip_views=[source.view_id for source in sure if source.kind == "roof" and source.hip],
     )
 
 
@@ -222,10 +249,12 @@ def _frozen(drawing_set: DrawingSetRow) -> BuildingProposal | None:
 
 
 async def load_inputs(db: AsyncSession, drawing_set: DrawingSetRow) -> BuildingInputs:
-    """Mọi thứ của DB mà đề xuất cần (hình chưa bị loại, quyết định đã lưu, cốt tầng có sẵn được gán), chép ra trước
-    khi trả kết nối."""
+    """Mọi thứ của DB mà đề xuất cần (hình chưa bị loại, quyết định đã lưu, cốt tầng có sẵn được gán, hệ đơn vị của
+    bộ), chép ra trước khi trả kết nối."""
     views = tuple(await _load_views(db, drawing_set.id))
-    return BuildingInputs(views, stored_decisions(drawing_set), await _existing_levels(db, drawing_set.id))
+    metric, imperial = drawing_set.units_metric, drawing_set.units_imperial
+    units = None if metric is None or imperial is None else (metric, imperial)
+    return BuildingInputs(views, stored_decisions(drawing_set), await _existing_levels(db, drawing_set.id), units)
 
 
 async def propose(storage: ObjectStorage, project_id: str, set_id: str, inputs: BuildingInputs) -> BuildingProposal:

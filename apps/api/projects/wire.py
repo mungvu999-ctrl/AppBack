@@ -129,6 +129,8 @@ class ProjectSummaryOut(WireModel):
     default_floor_id: str | None = None
     has_scale: bool | None = None
     job_active: bool | None = None
+    unreviewed_count: Annotated[int, Field(ge=0)] | None = None
+    """BUG-29: mục AI chưa duyệt của cả dự án (tường, ô mở, phòng, đồ đạc, kích thước); `status="done"` chỉ khi 0."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +152,8 @@ class ProjectRollup:
     has_scale: bool = True
     """`False` khi một tầng đã chạy pipeline chưa có tỉ lệ `human`/`pipeline` (U07)."""
     job_active: bool = False
+    unreviewed: int = 0
+    """BUG-29: tổng `unreviewed_total` của các tầng (bỏ tầng ẩn và mặt cắt)."""
     """Có tầng đang có lượt pipeline `pending|running` (U10)."""
 
 
@@ -208,4 +212,5 @@ def project_summary_out(project: Project, rollup: ProjectRollup, members: Sequen
         default_floor_id=rollup.default_floor_id,
         has_scale=rollup.has_scale,
         job_active=rollup.job_active,
+        unreviewed_count=rollup.unreviewed,
     )

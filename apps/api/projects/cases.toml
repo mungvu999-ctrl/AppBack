@@ -10,7 +10,8 @@ lock = "project.create"
 logged = true
 # G* không tự đòi C07/C16/C18 (chỉ G mới có ba chú thích này); #25 có Khoá thật
 # (`project.create`), thân có chuỗi người nhập, và có Nhật ký — thêm tay theo B2-01 [2] §8.
-extra = ["C07", "C16", "C18"]
+# Hạn mức 60/giờ/người (C11, SEC-11).
+extra = ["C07", "C11", "C16", "C18"]
 
 [[endpoint]]
 op = "projects_delete_project"

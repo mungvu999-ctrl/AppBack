@@ -1,4 +1,5 @@
-"""Tác vụ phân tích bộ hồ sơ (K-32a PR(3)): `drawing_set.analyze` và `drawing_set.publish` — J01, J03, J06, J09.
+"""Tác vụ của bộ hồ sơ: `drawing_set.analyze`, `drawing_set.publish` (K-32a PR(3)) và `drawing_set.roof_lines`
+(NO-751) — J01, J03, J06, J09.
 
 Postgres + kho local thật; gọi lõi `analyze_set`/`publish` với sessionmaker/kho của test (mẫu `run_design_concept`).
 Thông điệp gửi sau commit bắt tại chỗ gửi (`DB_AFTER_COMMIT_INLINE=1`: callback chạy ngay trong commit), trừ J09
@@ -7,6 +8,7 @@ chạy broker thật. Kết quả đọc của worker `ml` được ghi tay vào
 
 import ctypes
 import io
+import logging
 import math
 from collections.abc import Coroutine
 from typing import Any, Final
@@ -21,7 +23,8 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.drawing_sets import analysis, jobs
-from apps.api.drawing_sets.jobs import analyze_set, fail_analysis, publish, send_analyze_after_commit
+from apps.api.drawing_sets.jobs import EMPTY_TEXT_LAYER, analyze_set, fail_analysis, publish, send_analyze_after_commit
+from apps.api.drawing_sets.set_schemas import VIEWS_MAX
 from apps.api.drawing_sets.settings import get_drawing_set_settings
 from apps.api.drawing_sets.tests._set_helpers import DEFAULT_QUEUE
 from apps.api.drawing_sets.tests._set_helpers import broker as broker
@@ -32,8 +35,13 @@ from packages.core.errors import AppError
 from packages.db.hooks import after_commit_idle
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.domain.drawing_set.set_analysis import VIEW_MIN_AREA, ViewGuess
+from packages.domain.drawing_set.set_analysis import VIEWS_MAX as DOMAIN_VIEWS_MAX
 from packages.messaging import PermanentError
-from packages.messaging.payloads.drawing_sets import DrawingSetAnalyzePayload, DrawingSetPublishPayload
+from packages.messaging.payloads.drawing_sets import (
+    DrawingSetAnalyzePayload,
+    DrawingSetPublishPayload,
+    DrawingSetRoofLinesPayload,
+)
 from packages.ml_contracts.artifacts import BoxPx, TextPx, text_from_json
 from packages.ml_contracts.drawing_sets import READ_BUDGET_S, PageReadingDoc, ReadingBox, reading_to_json
 from packages.storage.keys import drawing_set_original, drawing_set_page, drawing_set_page_text, drawing_set_reading
@@ -243,7 +251,8 @@ async def _object(storage: LocalDiskStorage, key: str) -> bytes | None:
 async def test_analyze_stores_text_layer_only_for_pdf_pages_with_text(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, sent: Sent
 ) -> None:
-    """NHA-14: trang PDF có chữ thật → `texts/{i}.json` theo khung PNG của trang; PDF không chữ và ảnh PNG → không."""
+    """NHA-14: trang PDF có chữ thật → `texts/{i}.json` theo khung PNG của trang; PDF không chữ và ảnh PNG → lớp rỗng
+    (BUG-30: worker `ml` không phân biệt được khoá vắng với khoá cấm, nên khoá luôn có)."""
     project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
     plain = await _analyzing_set(db_sessionmaker, local_storage)
     vector = make_pdf(PDF_PAGES, ops=b"BT /F2 40 Tf 100 700 Td (+3.600) Tj ET\n")
@@ -262,16 +271,18 @@ async def test_analyze_stores_text_layer_only_for_pdf_pages_with_text(
         assert (item.text, item.confidence) == ("+3.600", 1.0)
         assert item.box.x_max <= width
         assert item.box.y_max <= height
-    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, png, 0)) is None
+    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, png, 0)) == EMPTY_TEXT_LAYER
     plain_project, plain_set, (plain_pdf, _) = plain
-    assert await _object(local_storage, drawing_set_page_text(plain_project, plain_set, plain_pdf, 0)) is None
+    assert (
+        await _object(local_storage, drawing_set_page_text(plain_project, plain_set, plain_pdf, 0)) == EMPTY_TEXT_LAYER
+    )
 
 
-async def test_reanalyze_without_text_layer_deletes_stale_layer(
+async def test_reanalyze_without_text_layer_empties_stale_layer(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, sent: Sent
 ) -> None:
-    """Lượt phân tích lại mà trang không còn lớp chữ dùng được → `texts/{i}.json` cũ bị xoá: không bao giờ có lớp
-    chữ cũ đi cặp với ảnh trang mới."""
+    """Lượt phân tích lại mà trang không còn lớp chữ dùng được → `texts/{i}.json` cũ bị ghi đè bằng lớp rỗng: không
+    bao giờ có lớp chữ cũ đi cặp với ảnh trang mới."""
     project_id, set_id, (pdf, _) = await _analyzing_set(db_sessionmaker, local_storage)
     key = drawing_set_original(project_id, set_id, pdf, "pdf")
     layer_key = drawing_set_page_text(project_id, set_id, pdf, 0)
@@ -279,7 +290,7 @@ async def test_reanalyze_without_text_layer_deletes_stale_layer(
     for data, expected in ((vector, True), (pdf_bytes(PDF_PAGES), False)):
         await local_storage.put(key, data, content_type="application/pdf", max_bytes=len(data))
         assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
-        assert (await _object(local_storage, layer_key) is not None) is expected
+        assert (await _object(local_storage, layer_key) != EMPTY_TEXT_LAYER) is expected
 
 
 @pytest.mark.parametrize("error", [VisionError("FILE_CORRUPT"), pdfium.PdfiumError("textpage")])
@@ -302,7 +313,7 @@ async def test_analyze_text_layer_failure_keeps_page_for_ocr(
     project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
     assert await analyze_set(db_sessionmaker, local_storage, set_id, fake_clock) is True
     assert _read_pages(sent) == [(pdf, 0), (pdf, 1), (png, 0)]
-    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, pdf, 0)) is None
+    assert await _object(local_storage, drawing_set_page_text(project_id, set_id, pdf, 0)) == EMPTY_TEXT_LAYER
 
 
 async def test_analyze_stops_when_set_changed_midway(
@@ -496,6 +507,24 @@ async def test_publish_stops_when_set_changed_midway(
     assert (await _state(db_sessionmaker, set_id))[3] == []
 
 
+async def test_publish_stores_the_set_unit_counts(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
+) -> None:
+    """NO-702: publish lưu bằng chứng hệ đơn vị đếm một lần trên chữ mọi trang (cả trang ghi chú không phải mặt bằng)
+    vào `units_metric`/`units_imperial`, để đề xuất ngôi nhà dùng đúng quyết định của màn loại hình."""
+    project_id, set_id, (pdf, _) = await _analyzing_set(db_sessionmaker, local_storage)
+    await _store_reading(
+        local_storage, project_id, set_id, pdf, 0, reading_to_json(_two_views("MB TẦNG 1", "MB TẦNG 2"))
+    )
+    feet = tuple(_text(text, 100, 100 + 60 * i, 300, 140 + 60 * i) for i, text in enumerate(("10'-6\"", "8'-0\"")))
+    notes = PageReadingDoc(width_px=PAGE_W, height_px=PAGE_H, boxes=(), texts=feet, read=True)
+    await _store_reading(local_storage, project_id, set_id, pdf, 1, reading_to_json(notes))
+    assert await publish(db_sessionmaker, local_storage, set_id, fake_clock) is True
+    async with db_sessionmaker() as db:
+        row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == set_id))).scalar_one()
+    assert (row.units_metric, row.units_imperial) == (0, 2)
+
+
 @pytest.mark.parametrize("body", [b"{rac", b'{"schema_version": 1}'])
 async def test_publish_bad_reading_falls_back(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, body: bytes
@@ -679,6 +708,117 @@ async def test_roof_lines_storage_error_propagates(
     assert caught.value.code is DEPENDENCY_UNAVAILABLE
 
 
+# ---------------------------------------------------------------- drawing_set.roof_lines (NO-751)
+async def _forget_roof_lines(maker: Maker, view_ids: list[str]) -> None:
+    """Bỏ `roofLines` của các hình (như N59 khi người duyệt xếp mái hay đổi vùng), giữ phần còn lại của `machine`."""
+    async with maker() as db:
+        for row in (await db.execute(select(DrawingSetViewRow).where(DrawingSetViewRow.id.in_(view_ids)))).scalars():
+            row.machine = {key: value for key, value in row.machine.items() if key != "roofLines"}
+        await db.commit()
+
+
+async def test_read_drawing_set_roof_lines__J01(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hình mái chưa có `roofLines` → việc nền đọc nét như publish (PDF vector `ok`, ảnh `notPdf`), chỉ mở trang của
+    hình chờ đọc, giữ phần còn lại của `machine`; hình đã có nét không đọc lại."""
+    first, second, image = await _roof_set(db_sessionmaker, local_storage, fake_clock)
+    kept = second.machine["roofLines"]
+    await _forget_roof_lines(db_sessionmaker, [first.id, image.id])
+    calls: list[int] = []
+    real = pdf_page_vectors
+
+    def counted(data: bytes, page_index: int, *, with_text: bool = True) -> PdfPageVectors:
+        """Ghi lại trang được mở rồi đọc thật."""
+        calls.append(page_index)
+        return real(data, page_index, with_text=with_text)
+
+    monkeypatch.setattr(analysis, "pdf_page_vectors", counted)
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 2
+    views = (await _state(db_sessionmaker, first.set_id))[3]
+    assert _statuses(views) == ["ok", "ok", "notPdf"]
+    assert (views[0].machine["roofLines"]["hint"], views[1].machine["roofLines"]) == ("hip", kept)
+    assert views[0].machine["questions"] == first.machine["questions"]
+    assert calls == [0]
+
+
+async def test_read_drawing_set_roof_lines__J06(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
+) -> None:
+    """Giao lặp sau khi đã ghi → không hình nào chờ, 0; bộ đã xoá mềm hay không có → 0, không ghi gì."""
+    first, *_ = await _roof_set(db_sessionmaker, local_storage, fake_clock)
+    await _forget_roof_lines(db_sessionmaker, [first.id])
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 1
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 0
+    await _forget_roof_lines(db_sessionmaker, [first.id])
+    async with db_sessionmaker() as db:
+        row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == first.set_id))).scalar_one()
+        row.deleted_at = fake_clock.now()
+        await db.commit()
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 0
+    assert "roofLines" not in (await _state(db_sessionmaker, first.set_id))[3][0].machine
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, "dws_" + "0" * 26) == 0
+
+
+async def test_read_roof_lines_skips_views_changed_while_reading(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Người duyệt đổi khung hay loại của hình trong lúc việc nền đọc PDF → nét theo vùng cũ không được ghi (lượt N59
+    đó tự xếp lượt đọc mới); hình không đổi vẫn ghi; bộ bị xoá mềm trước chặng ghi → không ghi gì."""
+    first, second, image = await _roof_set(db_sessionmaker, local_storage, fake_clock)
+    await _forget_roof_lines(db_sessionmaker, [first.id, second.id, image.id])
+    real = analysis._store_roof_lines
+
+    async def edit_then_store(maker: Maker, set_id: str, read: Any) -> int:
+        """Lượt N59 xen giữa: khung hình đầu đổi, hình thứ hai thôi là mái; rồi ghi như thật."""
+        async with db_sessionmaker() as db:
+            moved = (await db.execute(select(DrawingSetViewRow).where(DrawingSetViewRow.id == first.id))).scalar_one()
+            moved.crop = moved.crop | {"width_ratio": 0.5}
+            plan = (await db.execute(select(DrawingSetViewRow).where(DrawingSetViewRow.id == second.id))).scalar_one()
+            plan.kind = "plan"
+            await db.commit()
+        return await real(maker, set_id, read)
+
+    monkeypatch.setattr(analysis, "_store_roof_lines", edit_then_store)
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 1
+    views = (await _state(db_sessionmaker, first.set_id))[3]
+    assert [view.machine.get("roofLines", {}).get("status") for view in views] == [None, None, "notPdf"]
+
+
+async def test_read_roof_lines_storage_error_propagates_for_retry(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lỗi kho tạm thời (503) khi đọc tệp gốc lan ra để hàng đợi thử lại (J02) và không ghi gì; kho lành thì lượt
+    thử lại ghi được."""
+    first, *_ = await _roof_set(db_sessionmaker, local_storage, fake_clock)
+    await _forget_roof_lines(db_sessionmaker, [first.id])
+
+    def unavailable(key: str, **_kwargs: object) -> None:
+        """Kho không trả lời."""
+        raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(local_storage, "open_read", unavailable)
+        with pytest.raises(AppError) as caught:
+            await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id)
+    assert caught.value.code is DEPENDENCY_UNAVAILABLE
+    assert "roofLines" not in (await _state(db_sessionmaker, first.set_id))[3][0].machine
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 1
+
+
+def test_read_drawing_set_roof_lines__J03(caplog: pytest.LogCaptureFixture) -> None:
+    """Hết lần thử → `on_failed` chỉ ghi log (nét mái chỉ để hiển thị; lượt N59 sau còn mái chờ đọc thì xếp lại)."""
+    with caplog.at_level(logging.ERROR, logger="apps.api.drawing_sets.jobs"):
+        jobs._on_roof_lines_failed(DrawingSetRoofLinesPayload(set_id="dws_" + "1" * 26), "RETRY_EXHAUSTED")
+    assert [record.message for record in caplog.records] == ["drawing_set_review_roof_lines_failed"]
+
+
 def test_view_min_area_matches_crop_rule() -> None:
     """Khung máy nhỏ nhất (gói domain) bằng trần `CropRect` của #5: khung máy luôn lưu lại được qua N59."""
     assert VIEW_MIN_AREA == CROP_MIN_AREA
+
+
+def test_views_max_matches_replace_views_rule() -> None:
+    """QA-08: trần số hình máy đề xuất cho cả bộ (gói domain) bằng trần `body.views` của N59 — bộ máy dựng luôn lưu lại
+    được cả danh sách, không 422."""
+    assert DOMAIN_VIEWS_MAX == VIEWS_MAX

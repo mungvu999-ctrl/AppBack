@@ -33,6 +33,7 @@ from packages.testing.factories.projects import make_project
 
 HS_04: Final = "r20261123_hs_04"
 NHA_06B: Final = "r20261125_nha_06b"
+NHA_50: Final = "r20261201_nha_50"
 PARENT: Final = "r20261121_hs_03"
 TABLES: Final = (DRAWING_SETS, DRAWING_SET_FILES, DRAWING_SET_FILE_CHUNKS, DRAWING_SET_VIEWS)
 SHA: Final = "a" * 64
@@ -107,6 +108,43 @@ def test_nha_06b_adds_and_drops_the_building_column(url: str) -> None:
         command.downgrade(config, HS_04)
         assert not asyncio.run(_has_building(url))
         assert asyncio.run(_table_count(url)) == len(TABLES)
+    finally:
+        reset_database_settings_cache()
+
+
+async def _unit_columns(url: str) -> list[tuple[str, str, str]]:
+    """Cột `units_*` của `drawing_sets` trong DB `url`: `(tên, kiểu, cho phép NULL)` theo tên."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as connection:
+            result = await connection.execute(
+                text(
+                    "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = "
+                    ":table AND column_name IN ('units_metric', 'units_imperial') ORDER BY column_name"
+                ),
+                {"table": DRAWING_SETS},
+            )
+            return [(str(name), str(kind), str(nullable)) for name, kind, nullable in result]
+    finally:
+        await engine.dispose()
+
+
+def test_nha_50_adds_and_drops_the_unit_columns(url: str) -> None:
+    """NHA-50 (NO-702), expand thuần: lên thêm `units_metric`, `units_imperial` INTEGER NULL; xuống về NHA-06b bỏ cả
+    hai, cột `building` còn nguyên."""
+    config = alembic_config()
+    reset_database_settings_cache()
+    try:
+        command.upgrade(config, NHA_06B)
+        assert asyncio.run(_unit_columns(url)) == []
+        command.upgrade(config, NHA_50)
+        assert asyncio.run(_unit_columns(url)) == [
+            ("units_imperial", "integer", "YES"),
+            ("units_metric", "integer", "YES"),
+        ]
+        command.downgrade(config, NHA_06B)
+        assert asyncio.run(_unit_columns(url)) == []
+        assert asyncio.run(_has_building(url))
     finally:
         reset_database_settings_cache()
 

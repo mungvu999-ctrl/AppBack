@@ -25,7 +25,7 @@ from packages.core.clock import Clock, SystemClock
 from packages.core.ids import new_id
 from packages.db.engine import GATE_CONNECT_TIMEOUT_S, create_engine, create_sessionmaker
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
-from packages.db.models.drawings import PipelineRunRow
+from packages.db.models.drawings import PipelineRunRow, UploadRow
 from packages.db.models.floors import FloorRow
 from packages.db.models.spatial import FloorDocumentRow
 from packages.db.settings import DatabaseSettings, reset_database_settings_cache
@@ -401,6 +401,22 @@ async def test_stack_sets_skips_excluded_views_and_deleted_floors(
         stored = await _stacking(db_sessionmaker, item)
         assert list(stored) == [item.view_ids[2]]
         assert stored[item.view_ids[2]]["lowerRef"] == item.view_ids[0]
+
+
+async def test_stack_sets_skips_a_floor_whose_drawing_was_removed(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """NO-885: tầng giữa đã gỡ bản vẽ (`uploads.removed_at`) không giữ chỗ: tầng 1 chồng thẳng lên tầng 3."""
+    item = await _add_set(db_sessionmaker, fake_clock, _storey(1), _storey(2), _upper(3))
+    async with db_sessionmaker() as db:
+        await db.execute(
+            update(UploadRow).where(UploadRow.floor_pk == item.floor_pks[1]).values(removed_at=fake_clock.now())
+        )
+        await db.commit()
+    assert await stack_sets(db_sessionmaker) == Counter({"TRUSTED": 1})
+    stored = await _stacking(db_sessionmaker, item)
+    assert list(stored) == [item.view_ids[2]]
+    assert stored[item.view_ids[2]]["lowerRef"] == item.view_ids[0]
 
 
 async def _exclude(maker: Maker, view_id: str) -> None:

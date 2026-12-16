@@ -8,7 +8,14 @@ from typing import Any
 
 import pytest
 
-from apps.worker.pipeline_build.build import AreaLabel, BuiltLayer, area_labels, area_notes, label_orientation
+from apps.worker.pipeline_build.build import (
+    AreaLabel,
+    BuiltLayer,
+    area_labels,
+    area_notes,
+    label_orientation,
+    text_shape,
+)
 from apps.worker.pipeline_build.constants import DROPPED_KEYS
 from packages.domain.spatial import Dimension, Point, Segment, SpatialLayer, Wall
 from packages.ml_contracts.artifacts import BoxPx, TextPx
@@ -133,6 +140,36 @@ def test_built_layer__label_orientation_round_trips_and_rejects_unknown_shapes()
 
 def _label(text: str, width: float, height: float, span_px: float | None = None) -> TextPx:
     return TextPx(text=text, box=BoxPx(x_min=0, y_min=0, x_max=width, y_max=height), confidence=0.9, span_px=span_px)
+
+
+def test_built_layer__text_shape_round_trips_and_rejects_bad_values__bug26() -> None:
+    """BUG-26: `textShape` khứ hồi, vắng khi rỗng; khoá lạ, số âm, bool hay `sentences > count` → lỗi."""
+    built = dataclasses.replace(_built(), text_shape={"count": 34, "sentences": 23})
+    assert BuiltLayer.from_json(built.to_json()) == built
+    assert "textShape" not in json.loads(_built().to_json())
+    for bad in [
+        {"count": 3},
+        {"count": 2, "sentences": 3},
+        {"count": -1, "sentences": 0},
+        {"count": True, "sentences": 0},
+        [1],
+    ]:
+        payload = json.loads(built.to_json())
+        payload["textShape"] = bad
+        with pytest.raises(ValueError, match="textShape"):
+            BuiltLayer.from_json(json.dumps(payload).encode())
+
+
+def test_text_shape_counts_sentence_like_texts() -> None:
+    """Chữ ≥ 3 từ và ≥ 12 ký tự là "dạng câu"; nhãn phòng, số kích thước thì không; không chữ → `{}`."""
+    texts = [
+        _label("Tải bản vẽ mặt bằng cho từng tầng", 400, 20),
+        _label("Kéo thả bản vẽ vào đây", 300, 20),
+        _label("P. NGỦ 1", 60, 20),  # 3 từ nhưng ngắn
+        _label("3600", 40, 20),
+    ]
+    assert text_shape(texts) == {"count": 4, "sentences": 2}
+    assert text_shape([]) == {}
 
 
 def test_label_orientation_counts_room_labels_only() -> None:

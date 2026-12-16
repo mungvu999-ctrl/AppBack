@@ -110,6 +110,19 @@ async def floor_outs_with_pk(
     return (await _load_floor_outs(db, [project_id], floor_pks=floor_pks, app=app))[project_id]
 
 
+async def floor_versions(
+    db: AsyncSession, *, project_id: str, level_ids: Sequence[str] | None = None
+) -> dict[str, int]:
+    """`{level_id: version}` của tầng chưa xoá (BUG-36), lọc `level_ids` nếu có — dây mang nó qua header, không qua
+    `FloorOut`, vì `FloorSchema` của FE là `.strict()`: một khoá mới trong thân làm FE hiện tại hỏng đọc."""
+    stmt = select(FloorRow.level_id, FloorRow.version).where(
+        FloorRow.project_id == project_id, FloorRow.deleted_at.is_(None)
+    )
+    if level_ids is not None:
+        stmt = stmt.where(FloorRow.level_id.in_(level_ids))
+    return {level_id: version for level_id, version in (await db.execute(stmt)).all()}
+
+
 async def get_floor(db: AsyncSession, *, project_id: str, level_id: str, for_update: bool = False) -> FloorRow | None:
     """Tầng chưa xoá của dự án theo `level_id`; `for_update=True` khoá dòng (`FOR UPDATE`)."""
     stmt = select(FloorRow).where(

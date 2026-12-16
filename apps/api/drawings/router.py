@@ -1,4 +1,5 @@
-"""Route của lượt tải bản vẽ: #5 init, #6 khúc, #7 complete, #8 progress (B2-04), N51 chạy lại, N53 huỷ (K-06, K-24).
+"""Route của lượt tải bản vẽ: #5 init, #6 khúc, #7 complete, #8 progress (B2-04), N51 chạy lại, N53 huỷ (K-06, K-24),
+gỡ bản vẽ của tầng (BUG-59/60) và xem trước lượt gỡ (NO-885).
 
 Router **mỏng** như `apps/api/floors/router.py`: quyền và hạn mức nằm ở `dependencies=`
 (quyền **trước** hạn mức, mẫu `apps/api/project_members/router.py`), nghiệp vụ ở
@@ -11,20 +12,27 @@ buộc `idempotency="off"` lúc nạp module; #5 và #7 giữ `"auto"` vì chún
 giao dịch (nhật ký, hàng đợi) mà FE có thể gửi lại.
 """
 
-from typing import Final
+from typing import Annotated, Final
 
-from fastapi import Depends
+from fastapi import Depends, Query
 from starlette.requests import Request
 from starlette.responses import Response
 
 from apps.api.core.deps import ClockDep, CurrentPrincipal, DbSession, Storage
 from apps.api.core.ratelimit import key_user, rate_limit
 from apps.api.core.routing import protected_router, route_options
-from apps.api.drawings import cancel, complete, rerun, thumbnails, uploads
+from apps.api.drawings import cancel, complete, remove, rerun, thumbnails, uploads
 from apps.api.drawings.latest import router as latest_router
 from apps.api.drawings.progress import progress_wire
 from apps.api.drawings.run_history import router as run_history_router
-from apps.api.drawings.schemas import CompleteUploadBody, InitUploadBody, ProgressOut, UploadChunkBody
+from apps.api.drawings.schemas import (
+    MANUAL_EDIT_COUNT_MAX,
+    CompleteUploadBody,
+    DrawingRemovalOut,
+    InitUploadBody,
+    ProgressOut,
+    UploadChunkBody,
+)
 from apps.api.drawings.settings import get_drawings_settings
 from apps.api.projects.access import require_project
 
@@ -150,6 +158,48 @@ async def drawings_cancel_upload(project_id: str, upload_id: str, db: DbSession,
     """
     wire = await cancel.cancel_upload(db, project_id=project_id, upload_id=upload_id, clock=clock)
     return ProgressOut.model_validate(wire)
+
+
+@router.get("/projects/{project_id}/floors/{floor_id}/drawing/removal", dependencies=[_upload_gate])
+async def drawings_read_removal(project_id: str, floor_id: str, db: DbSession) -> DrawingRemovalOut:
+    """Xem trước lượt gỡ bản vẽ của tầng (NO-885): số chỗ sửa tay sẽ mất, để FE hỏi trước khi gọi DELETE.
+
+    Cùng khoá `floor.upload` với lượt gỡ: chỉ người gỡ được mới cần xem trước; viewer → 403.
+    """
+    count = await remove.removal_preview(db, project_id=project_id, level_id=floor_id)
+    return DrawingRemovalOut(manual_edit_count=count)
+
+
+@router.delete(
+    "/projects/{project_id}/floors/{floor_id}/drawing",
+    status_code=204,
+    response_class=Response,
+    response_model=None,
+    dependencies=[_upload_gate],
+)
+async def drawings_remove_drawing(
+    project_id: str,
+    floor_id: str,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    clock: ClockDep,
+    manual_edit_count: Annotated[int | None, Query(alias="manualEditCount", ge=0, le=MANUAL_EDIT_COUNT_MAX)] = None,
+) -> None:
+    """Gỡ bản vẽ đang dùng của tầng và xoá sạch lớp không gian của nó (BUG-59/60, NO-885) — không hoàn tác được.
+
+    "Xoá bản vẽ" và tầng cũ của "Gán cho tầng khác". Cùng khoá `floor.upload` với #5; viewer → 403. Tầng có chỗ
+    sửa tay mà `manualEditCount` (số người dùng đã đồng ý bỏ, vắng = 0) nhỏ hơn số đếm dưới khoá → 409
+    `MANUAL_EDITS_UNCONFIRMED` kèm `count`. Idempotent (tầng đã trống vẫn 204); huỷ lượt chạy sống để worker không ghi
+    lại bản vẽ (`remove.py`).
+    """
+    await remove.remove_floor_drawing(
+        db,
+        project_id=project_id,
+        level_id=floor_id,
+        acknowledged_edits=manual_edit_count,
+        principal=principal,
+        clock=clock,
+    )
 
 
 @router.post("/projects/{project_id}/drawings/page-thumbnails", dependencies=[_upload_gate, Depends(_thumbnail_limit)])

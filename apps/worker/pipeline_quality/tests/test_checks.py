@@ -514,3 +514,29 @@ def test_room_area_mismatch__room_ids_worst_first() -> None:
     detail = _room_area(layer, *labels)
     assert detail is not None
     assert detail["roomIds"] == (layer.rooms[1].id, layer.rooms[0].id)
+
+
+@pytest.mark.parametrize(
+    ("rooms", "doors", "shape", "fires"),
+    [
+        (1, 0, {"count": 34, "sentences": 23}, True),  # ảnh chụp giao diện của QA (BUG-26)
+        (0, 0, {"count": 10, "sentences": 4}, True),  # đúng ngưỡng 10 chữ, 40 %
+        (2, 0, {"count": 34, "sentences": 23}, False),  # ≥ 2 phòng: mặt bằng có bảng chú thích dài
+        (1, 1, {"count": 34, "sentences": 23}, False),  # có cửa
+        (1, 0, {"count": 9, "sentences": 9}, False),  # quá ít chữ
+        (1, 0, {"count": 34, "sentences": 13}, False),  # 0,38 câu: dưới ngưỡng
+        (1, 0, {}, False),  # không chữ (bản vẽ dò hỏng, ảnh 3D không chữ)
+    ],
+)
+def test_not_a_floor_plan_likely_is_a_notice_only__bug26(
+    rooms: int, doors: int, shape: dict[str, int], fires: bool
+) -> None:
+    """BUG-26: ≤ 1 phòng, 0 ô mở, ≥ 10 chữ OCR mà ≥ 40 % dạng câu → `NOT_A_FLOOR_PLAN_LIKELY` chỉ nhắc (không chặn)."""
+    walls = _walls(*_box(0, 0, 5000, 4000))
+    layer = _layer(
+        walls,
+        tuple(_room(i, 0, 0, 5000, 4000) for i in range(rooms)),
+        tuple(_door(walls[0].id, 100 + i) for i in range(doors)),
+    )
+    found = [c for c in geometry_checks(layer, text_shape=shape) if c.code == "NOT_A_FLOOR_PLAN_LIKELY"]
+    assert [c.critical for c in found] == ([False] if fires else [])

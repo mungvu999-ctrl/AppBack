@@ -52,8 +52,14 @@ class BuildStepPayload(TaskPayload):
     detect_furniture: bool = True
     """Cài đặt dự án `detectFurniture` (QT-FURN-TOGGLE); vắng ở thông điệp cũ → dựng đồ như trước.
 
-    Mặc định `True` này LỆCH mặc định `False` của cài đặt dự án (`project_settings`), chủ ý giữ (L2-N05 B):
-    `step_done` luôn truyền giá trị nên chỉ thông điệp cũ/thiếu trường bị bật. Đổi theo quyết định K-20.
+    Khớp mặc định `True` của cài đặt dự án (`project_settings`, NHA-42 chốt K-20 của L2-N05); `step_done` luôn
+    truyền giá trị dự án nên mặc định này chỉ áp cho thông điệp cũ/thiếu trường.
+    """
+    detect_stairs: bool = False
+    """Dự án nhiều tầng (`is_multistorey`, NHA-56): dựng thang từ bộ dò hình học + lớp YOLO `stair` (NO-869).
+
+    Vắng ở thông điệp cũ → không dò thang hình học (căn hộ một tầng); hộp `stair` có sẵn trong `objects.json` vẫn
+    đi qua luật xác nhận.
     """
 
     @model_validator(mode="after")

@@ -125,6 +125,20 @@ async def test_drawing_sets_read_building__C01(
     assert seeded.drawing_set.revision == 0
 
 
+async def test_stored_set_units_decide_the_unit_system(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NO-702: bộ đã lưu bằng chứng hệ đơn vị lúc phân tích (`units_*`) → đề xuất dùng đúng quyết định đó (cùng màn
+    loại hình), không đếm lại trên mặt bằng + mặt cắt: chữ mặt bằng chỉ có cốt mét mà bộ là imperial thì ra imperial,
+    kèm T-06 theo số đã lưu."""
+    stage, seeded = await _house(db_session, local_storage)
+    seeded.drawing_set.units_metric, seeded.drawing_set.units_imperial = 2, 5
+    await db_session.commit()
+    proposal = (await _get(api_client, stage, seeded))["proposal"]
+    assert proposal["unitSystem"] == {"value": "imperial", "confidence": 0.5, "source": "plan", "viewIds": []}
+    assert [hit["values"] for hit in proposal["violations"] if hit["code"] == "T-06"] == [[2, 5]]
+
+
 async def test_drawing_sets_read_building__C17(
     api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
 ) -> None:
@@ -157,6 +171,52 @@ async def test_unsure_roof_kind_is_not_a_roof_source(
     await db_session.commit()
     (roof,) = (await _get(api_client, stage, seeded))["proposal"]["roofs"]
     assert roof["pitchDeg"]["source"] == "default"
+
+
+async def test_hip_lines_of_a_sure_roof_view_decide_the_form(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """`machine.roofLines.hint` của hình mái đã chắc là `hip` → dạng mái `hip`, nguồn `roofPlan`, hết câu hỏi M-18;
+    hình mái chưa chắc thì nét của nó không được dùng."""
+    stage, seeded = await _house(db_session, local_storage)
+    roof_plan = seeded.views[2]
+    roof_plan.machine = {"roofLines": {"status": "ok", "hint": "hip", "hips": 4}}
+    await db_session.commit()
+    proposal = (await _get(api_client, stage, seeded))["proposal"]
+    assert proposal["roofs"][0]["form"] == {
+        "value": "hip",
+        "confidence": 0.6,
+        "source": "roofPlan",
+        "viewIds": [roof_plan.id],
+    }
+    assert not [hit for hit in proposal["violations"] if hit["code"] == "M-18"]
+    roof_plan.kind_confidence = 0.5
+    await db_session.commit()
+    assert (await _get(api_client, stage, seeded))["proposal"]["roofs"][0]["form"]["source"] != "roofPlan"
+
+
+@pytest.mark.parametrize(
+    ("lines", "decides"),
+    [
+        ({"hint": "hip", "hips": 2, "ridges": 1}, True),
+        ({"hint": "hip", "hips": 2, "ridges": 0}, False),  # hai nét gạch tường chắn mái trên mái bằng (can02)
+        ({"hint": "hip", "hips": 2}, False),
+        ({"hint": None, "hips": 1, "ridges": 0}, False),
+    ],
+)
+async def test_hip_lines_need_a_ridge_or_a_pyramid(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    lines: dict[str, object],
+    decides: bool,
+) -> None:
+    """Hai nét hip không có nóc không đủ để gọi là mái bốn mái: dạng mái không lấy từ hình mái."""
+    stage, seeded = await _house(db_session, local_storage)
+    seeded.views[2].machine = {"roofLines": {"status": "ok", **lines}}
+    await db_session.commit()
+    form = (await _get(api_client, stage, seeded))["proposal"]["roofs"][0]["form"]
+    assert (form["source"] == "roofPlan") is decides
 
 
 async def test_crop_decides_which_text_belongs_to_a_view(
@@ -474,6 +534,23 @@ async def test_reviewer_storey_number_drives_the_proposal(
         (upper.id, 3, 1.0),
     ]
     assert floors[0]["storeyConfidence"] < 1.0
+
+
+async def test_two_targeted_plans_on_one_level_are_flagged(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """BUG-67: hai mặt bằng cùng ghi ±0.000, người duyệt gán vào hai tầng mới → T-01 lỗi chồng lấn (N60 chặn); chưa gán
+    đích thì chưa báo (có thể là hai bản của một tầng)."""
+    stage, seeded = await _house(db_session, local_storage)
+    await _store(local_storage, stage, seeded, 1, _drawing("MẶT BẰNG TẦNG 1", "±0.000"))
+    first, second = seeded.views[0], seeded.views[1]
+    assert "T-01" not in {hit["code"] for hit in (await _get(api_client, stage, seeded))["proposal"]["violations"]}
+    for view, level_id in ((first, "L-" + "A" * 20), (second, "L-" + "B" * 20)):
+        view.target_mode, view.new_floor_id, view.new_floor_name = "newFloor", level_id, level_id
+    await db_session.commit()
+    violations = (await _get(api_client, stage, seeded))["proposal"]["violations"]
+    overlap = [hit for hit in violations if hit["code"] == "T-01"]
+    assert [(hit["level"], set(hit["floorRefs"])) for hit in overlap] == [("error", {first.id, second.id})]
 
 
 async def test_drawing_sets_read_building__C11(

@@ -19,6 +19,7 @@ DATASET_VERSION = "dsv_01ARZ3NDEKTSV4RRFFQ69G5FHB"
 BAKE = "bak_01ARZ3NDEKTSV4RRFFQ69G5FJC"
 SET = "dws_01ARZ3NDEKTSV4RRFFQ69G5FKD"
 FILE = "dwf_01ARZ3NDEKTSV4RRFFQ69G5FME"
+EXPORT = "mex_01ARZ3NDEKTSV4RRFFQ69G5FNF"
 
 
 def test_keys_follow_charter_layout() -> None:
@@ -234,6 +235,36 @@ def test_lighting_bake_object__lives_under_its_prefix_inside_the_project() -> No
         keys.lighting_bake_object(UPLOAD, BAKE, "baked.glb")
     with pytest.raises(ValueError, match="tên object"):
         keys.lighting_bake_object(PROJECT, BAKE, "a/b.glb")
+
+
+def test_model_export_object__lives_under_its_prefix_inside_the_project() -> None:
+    """Khoá lượt xuất GLB: `projects/{prj}/model-exports/{mex}/{name}`; id hay tên sai luật → `ValueError`."""
+    prefix = keys.model_export_prefix(PROJECT, EXPORT)
+    assert prefix == f"projects/{PROJECT}/model-exports/{EXPORT}/"
+    assert keys.model_export_object(PROJECT, EXPORT, "model.glb") == f"{prefix}model.glb"
+    with pytest.raises(ValueError, match="mex_"):
+        keys.model_export_prefix(PROJECT, BAKE)
+    with pytest.raises(ValueError, match="prj_"):
+        keys.model_export_object(UPLOAD, EXPORT, "model.glb")
+    with pytest.raises(ValueError, match="tên object"):
+        keys.model_export_object(PROJECT, EXPORT, "a/model.glb")
+
+
+def test_model_export_pack_object__shared_layout_many_segment_rel() -> None:
+    """Gói dùng chung theo `version` (không thuộc dự án): `model-export-packs/{version}/{rel}`, `rel` nhiều đoạn."""
+    assert keys.model_export_pack_object("m1-01-pack-r1", "textures/oak.png") == (
+        "model-export-packs/m1-01-pack-r1/textures/oak.png"
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "rel"),
+    [("a/b", "manifest.json"), ("..", "manifest.json"), ("r1", "../x/manifest.json"), ("r1", "a//b.png"), ("r1", "")],
+)
+def test_model_export_pack_object__rejects_bad_version_or_rel(version: str, rel: str) -> None:
+    """`version` nhiều đoạn hay `..`; `rel` có `..`, đoạn rỗng hay rỗng hẳn → `ValueError`."""
+    with pytest.raises(ValueError, match=r"tên object|khoá có đoạn rỗng"):
+        keys.model_export_pack_object(version, rel)
 
 
 def test_drawing_set_page_objects__share_one_layout_and_index_rule() -> None:

@@ -102,6 +102,7 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   projects_list_summaries: object('@/api/schemas/projectSummaries', 'ProjectSummaryPageSchema'), // N1
   members_add_member: object(INDEX, 'UserSchema'), // N3 (response `UserSchema` cũ)
   members_remove_member: object(INDEX, 'UserSchema'), // N4
+  members_update_member: object(INDEX, 'UserSchema'), // SHR-02 (đổi vai dự án)
   settings_read_settings: object('@/api/schemas/projectSettings', 'ProjectSettingsSchema'), // N5
   settings_replace_settings: object('@/api/schemas/projectSettings', 'ProjectSettingsSchema'), // N6
   drawings_list_latest_uploads: object('@/api/schemas/uploads', 'LatestFloorUploadPageSchema'), // N7
@@ -141,11 +142,18 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   share_links_export: object('@/api/schemas/spatialGraph', 'SpatialGraphDocumentSchema'), // N39 (FIX-SHARE)
   drawings_page_thumbnails: object('@/api/schemas/uploads', 'PageThumbnailsSchema'), // N41 (UX41 U05)
   drawings_rerun_upload: object(INDEX, 'ProgressSchema'), // N51 (K-06) — `Progress` `pending` như #8
+  drawings_remove_drawing: EMPTY, // BUG-59/60 (204) — gỡ bản vẽ đang dùng của tầng
+  // NO-885: xem trước lượt gỡ (số chỗ sửa tay sẽ mất); schema FE `.strict()` từ NO-888 (AppFront #161).
+  drawings_read_removal: object('@/api/schemas/drawingRemoval', 'DrawingRemovalPreviewSchema'),
   drawings_cancel_upload: object(INDEX, 'ProgressSchema'), // N53 (K-24) — `Progress` sau huỷ (`failed` + `PIPELINE_CANCELLED`)
   lighting_bake_start_bake: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N42 (LB-01)
   lighting_bake_read_latest: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N43 (LB-01)
   lighting_bake_download_file: EMPTY, // N44 (LB-01) — thân nhị phân, miễn H1 (BE-00 §12 bước 7)
   lighting_bake_read_availability: object('@/api/schemas/lightingBake', 'LightingBakeAvailabilitySchema'), // N50 (K-09)
+  // N62–N64 (M1-01): FE chưa có schema → bản strict của harness; N64 thân nhị phân, miễn H1 như N44.
+  model_export_start_export: object('./strict/modelExport', 'ModelExportStrictSchema'), // N62 (200/202)
+  model_export_read_latest: object('./strict/modelExport', 'ModelExportStrictSchema'), // N63
+  model_export_download_file: EMPTY, // N64
   spatial_read_dimension_strings: object('@/api/schemas/quality', 'DimensionStringsSchema'), // N45 (QT-SCALE-API)
   spatial_read_detected_geometry: object('@/api/schemas/quality', 'DetectedGeometrySchema'), // N46 (QT-SCALE-API)
   design_director_read_state: object('@/api/schemas/designConcept', 'DesignConceptStateSchema'), // N47 (AID-01)

@@ -7,6 +7,7 @@ from typing import Any, Final
 import httpx
 import pytest
 from fastapi import FastAPI
+from redis import Redis as SyncRedis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -16,13 +17,18 @@ from apps.api.drawing_sets.set_schemas import ViewEditIn
 from apps.api.drawing_sets.settings import reset_drawing_set_settings_cache
 from apps.api.drawing_sets.tests._set_helpers import (
     CROP_FULL,
+    DEFAULT_QUEUE,
     MISSING_SET,
     NEW_LEVEL,
     ReviewSet,
     edit_of,
     seed_review_set,
+    set_path,
     views_body,
     views_path,
+)
+from apps.api.drawing_sets.tests._set_helpers import (
+    broker as broker,
 )
 from apps.api.drawing_sets.tests._set_helpers import (
     drawing_set_on as drawing_set_on,
@@ -30,21 +36,22 @@ from apps.api.drawing_sets.tests._set_helpers import (
 from apps.api.drawing_sets.tests.test_set_jobs import ROOF_OPS, ROOF_PAGE_PT
 from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stage
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
+from packages.core.errors import AppError
 from packages.db.models.drawing_sets import DrawingSetRow, DrawingSetViewRow
 from packages.db.models.projects import ProjectMembership
 from packages.storage.keys import drawing_set_original
 from packages.storage.local import LocalDiskStorage
-from packages.storage.port import read_all_capped
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.api import make_api_client
+from packages.testing.fixtures.messaging import queued_payloads
 from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
 from packages.vision.preprocess.tests.synthetic import make_pdf
 
 NFD_FLOOR: Final = unicodedata.normalize("NFD", "Tầng trệt")
 HALF: Final = {"xRatio": 0.0, "yRatio": 0.0, "widthRatio": 0.5, "heightRatio": 1.0}
 
-pytestmark = pytest.mark.usefixtures("drawing_set_on")
+pytestmark = pytest.mark.usefixtures("drawing_set_on", "broker")
 
 
 async def _views(sessionmaker: async_sessionmaker[AsyncSession], set_id: str) -> list[DrawingSetViewRow]:
@@ -406,7 +413,7 @@ async def test_replace_views_rejects_bad_name(
     assert response.json()["field"] == "body.name"
 
 
-# ---------------------------------------------------------------------- NO-675: nét mái khi người duyệt đổi sang mái
+# ---------------------------------------------------------------------- NO-675/NO-751: nét mái đọc ở việc nền sau N59
 
 _WIRE_EDIT: Final = ("id", "fileId", "pageIndex", "crop", "excluded", "kind")
 
@@ -437,64 +444,59 @@ def _count_pages(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 async def _storage_down(*_args: object, **_kwargs: object) -> bytes:
-    """Kho không trả lời (app dựng kho riêng, nên thay ở chỗ `analysis` đọc tệp gốc)."""
+    """Kho không trả lời (thay ở chỗ `analysis` đọc tệp gốc)."""
     raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
 
 
-async def test_replace_views_reads_roof_lines_of_views_turned_into_roofs(
+async def test_replace_views_queues_roof_lines_of_views_turned_into_roofs(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
     monkeypatch: pytest.MonkeyPatch,
+    broker: SyncRedis,
 ) -> None:
-    """NO-675: hình máy người duyệt đổi sang `roof` và hình mái người vẽ thêm có `roofLines` ngay trong lượt lưu (mỗi
-    trang mở PDFium một lần), `machine` cũ giữ nguyên; hình không phải mái không có. Lượt lưu sau không đọc lại."""
+    """NO-751: hình máy đổi sang `roof` và hình mái người vẽ thêm → N59 không mở PDF, trả 200 chưa có `roofLines` và
+    xếp đúng một `drawing_set.roof_lines` sau commit; việc nền đọc (mỗi trang PDFium một lần), `machine` cũ giữ, N57
+    sau đó có nét. Lượt lưu sau không đổi vùng → không xếp, không đọc lại."""
     pages = _count_pages(monkeypatch)
     stage, seeded = await _pdf_review_set(db_session, local_storage)
+    set_id = seeded.drawing_set.id
     first, second = seeded.views
     drawn = {"fileId": seeded.file.id, "pageIndex": 1, "crop": CROP_FULL, "excluded": False, "kind": "roof"}
-    path = views_path(stage.project_id, seeded.drawing_set.id)
+    path = views_path(stage.project_id, set_id)
     response = await api_client.put(
         path, json=views_body(0, edit_of(first, kind="roof"), edit_of(second), drawn), headers=stage.headers
     )
     assert response.status_code == 200, response.text
     wire = response.json()["views"]
-    assert [(v["kind"], v.get("roofLines", {}).get("hint")) for v in wire] == [
-        ("roof", "hip"),
-        ("other", None),
-        ("roof", "hip"),
-    ]
-    rows = await _views(db_sessionmaker, seeded.drawing_set.id)
+    assert ([v["kind"] for v in wire], [v.get("roofLines") for v in wire]) == (["roof", "other", "roof"], [None] * 3)
+    assert (pages, queued_payloads(broker, DEFAULT_QUEUE)) == ([], [{"schema_version": 1, "set_id": set_id}])
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, set_id) == 2
+    assert pages == [0, 1]
+    rows = await _views(db_sessionmaker, set_id)
     assert rows[0].machine["questions"] == ["NO_TEXT", "UNKNOWN_CODE"]
     assert [(row.machine or {}).get("roofLines", {}).get("status") for row in rows] == ["ok", None, "ok"]
-    assert pages == [0, 1]
+    read = (await api_client.get(set_path(stage.project_id, set_id), headers=stage.headers)).json()["views"]
+    assert [v.get("roofLines", {}).get("hint") for v in read] == ["hip", None, "hip"]
     again = views_body(1, *({key: view[key] for key in _WIRE_EDIT} for view in wire))
     assert (await api_client.put(path, json=again, headers=stage.headers)).status_code == 200
+    assert len(queued_payloads(broker, DEFAULT_QUEUE)) == 1
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, set_id) == 0
     assert pages == [0, 1]
 
 
-async def test_replace_views_saves_even_when_roof_lines_cannot_be_read(
-    api_client: httpx.AsyncClient,
-    db_session: AsyncSession,
-    db_sessionmaker: async_sessionmaker[AsyncSession],
-    local_storage: LocalDiskStorage,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_replace_views_without_new_roofs_queues_nothing(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage, broker: SyncRedis
 ) -> None:
-    """NO-675: kho không trả lời khi đọc tệp gốc → lượt lưu vẫn 200, hình mái chưa có `roofLines`; lượt lưu sau (kho
-    đã lành) đọc lại được."""
+    """Lượt lưu không có hình mái chờ đọc (không hình nào là mái) → không xếp việc nền nào."""
     stage, seeded = await _pdf_review_set(db_session, local_storage)
-    healthy = read_all_capped
-    monkeypatch.setattr(analysis, "read_all_capped", _storage_down)
-    path = views_path(stage.project_id, seeded.drawing_set.id)
-    edit = edit_of(seeded.views[0], kind="roof")
-    response = await api_client.put(path, json=views_body(0, edit), headers=stage.headers)
+    body = views_body(0, *(edit_of(view, kind="plan") for view in seeded.views))
+    response = await api_client.put(
+        views_path(stage.project_id, seeded.drawing_set.id), json=body, headers=stage.headers
+    )
     assert response.status_code == 200, response.text
-    assert "roofLines" not in response.json()["views"][0]
-    assert "roofLines" not in (await _views(db_sessionmaker, seeded.drawing_set.id))[0].machine
-    monkeypatch.setattr(analysis, "read_all_capped", healthy)
-    healed = await api_client.put(path, json=views_body(1, edit), headers=stage.headers)
-    assert healed.json()["views"][0]["roofLines"]["hint"] == "hip"
+    assert queued_payloads(broker, DEFAULT_QUEUE) == []
 
 
 # ---------------------------------------------------------------------- NO-750: nét mái theo vùng hình đang có
@@ -511,16 +513,21 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """NO-750: khung lệch trong dung sai hay chỉ đổi `excluded` → không đọc lại; khung hình mái đổi, trang hình người
-    vẽ đổi → đọc lại theo vùng mới; vùng đổi mà đọc hỏng, hay hình không còn là mái → bỏ nét cũ, `machine` khác giữ."""
+    vẽ đổi → việc nền đọc lại theo vùng mới; vùng đổi mà đọc hỏng, hay hình không còn là mái → bỏ nét cũ, `machine`
+    khác giữ."""
     pages = _count_pages(monkeypatch)
     stage, seeded = await _pdf_review_set(db_session, local_storage)
-    path = views_path(stage.project_id, seeded.drawing_set.id)
+    set_id = seeded.drawing_set.id
 
     async def save(version: int, *edits: dict[str, Any]) -> list[dict[str, Any]]:
-        """Một lượt lưu phải 200; trả danh sách hình trên dây."""
-        response = await api_client.put(path, json=views_body(version, *edits), headers=stage.headers)
+        """Một lượt lưu phải 200, rồi việc nền chạy như worker; trả danh sách hình trên dây N57 sau đó."""
+        response = await api_client.put(
+            views_path(stage.project_id, set_id), json=views_body(version, *edits), headers=stage.headers
+        )
         assert response.status_code == 200, response.text
-        views: list[dict[str, Any]] = response.json()["views"]
+        await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, set_id)
+        read = await api_client.get(set_path(stage.project_id, set_id), headers=stage.headers)
+        views: list[dict[str, Any]] = read.json()["views"]
         return views
 
     roof = edit_of(seeded.views[0], kind="roof")
@@ -535,10 +542,17 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     assert pages[2:] == [0]
     assert _hips(wire) == [0, 4, None]  # nửa trang không còn đường hồi: nét theo khung mới
     monkeypatch.setattr(analysis, "read_all_capped", _storage_down)
-    wire = await save(3, roof | {"kind": "other"}, drawn | {"pageIndex": 1})
+    response = await api_client.put(
+        views_path(stage.project_id, set_id),
+        json=views_body(3, roof | {"kind": "other"}, drawn | {"pageIndex": 1}),
+        headers=stage.headers,
+    )
+    assert response.status_code == 200, response.text
+    with pytest.raises(AppError):
+        await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, set_id)
     assert pages[2:] == [0]
-    assert [view.get("roofLines") for view in wire] == [None, None, None]
-    rows = await _views(db_sessionmaker, seeded.drawing_set.id)
+    assert [view.get("roofLines") for view in response.json()["views"]] == [None, None, None]
+    rows = await _views(db_sessionmaker, set_id)
     assert ["roofLines" in (row.machine or {}) for row in rows] == [False, False, False]
     assert rows[0].machine["questions"] == ["NO_TEXT", "UNKNOWN_CODE"]
 

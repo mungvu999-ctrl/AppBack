@@ -729,3 +729,34 @@ def test_nginx_spatial_json_gzip_only_on_spatial_reads__perf03() -> None:
         files, lambda other: any(n.directive == "gzip_types" and "application/json" in n.args for n in other.children)
     )
     assert len(json_gzip) == 1, "application/json chỉ được nén ở một location"
+
+
+def test_nginx_api_rate_limit_and_hidden_version__bug40_bug41() -> None:
+    """BUG-40/41: mỗi template app ẩn phiên bản (`server_tokens off`) và đặt `limit_req` theo IP ở mức server,
+    khoá chỉ khác rỗng với /api/* (tài sản tĩnh không bị đếm), vượt → 429 JSON W7 qua /__errors/429."""
+    for path, nodes in _entry_files_assembled().items():
+        if _is_minio_vhost(path):
+            continue
+        pairs = {(n.directive, tuple(n.args)) for n in nodes}
+        assert ("server_tokens", ("off",)) in pairs, f"{path}: thiếu server_tokens off mức http"
+        assert ("limit_req_zone", ("$appback_api_rate_key", "zone=appback_api_ip:10m", "rate=30r/s")) in pairs, path
+        rate_map = [n for n in nodes if n.directive == "map" and n.args[-1:] == ["$appback_api_rate_key"]]
+        assert len(rate_map) == 1, f"{path}: thiếu map khoá hạn mức"
+        entries = {n.directive: n.args for n in rate_map[0].children}
+        assert entries == {"~^/api/": ["$binary_remote_addr"], "default": [""]}, path
+        servers = [s for s in find_directive(nodes, "server") if find_directive(s.children, "location")]
+        for server in servers:
+            direct = {(n.directive, tuple(n.args)) for n in server.children}
+            assert ("limit_req", ("zone=appback_api_ip", "burst=200", "nodelay")) in direct, path
+            assert ("limit_req_status", ("429",)) in direct, path
+            assert ("error_page", ("429", "/__errors/429")) in direct, path
+
+
+def test_nginx_security_headers_permissions_policy__bug41() -> None:
+    """BUG-41: trang SPA gửi `Permissions-Policy` tắt camera, micro, vị trí (kèm `always`)."""
+    nodes = _require_snippet("snippets/security_headers.conf")
+    policies = [n.args for n in nodes if n.directive == "add_header" and n.args[:1] == ["Permissions-Policy"]]
+    assert len(policies) == 1, policies
+    assert policies[0][-1] == "always", policies
+    for feature in ("camera=()", "microphone=()", "geolocation=()"):
+        assert feature in policies[0][1], feature

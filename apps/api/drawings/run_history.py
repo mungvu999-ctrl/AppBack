@@ -59,6 +59,7 @@ async def list_pipeline_runs(db: AsyncSession, project_id: str, page: PageParams
             started_at=run.started_at,
             ended_at=run.ended_at,
             superseded_by=run.superseded_by,
+            step_ended_at=run.step_ended_at,
         )
         for run, level_id, name in rows
     ]

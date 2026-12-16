@@ -194,7 +194,7 @@ def test_bad_line_keeps_unicode_horn_o_and_y(word: str) -> None:
 @pytest.mark.parametrize(
     ("label", "text"),
     [
-        (b"Ho\\340", "Hoà"),
+        (b"H\\362a", "Hòa"),
         (b"Kho\\341", "Khoá"),
         (b"To\\341n", "Toán"),
         (b"Qu\\340", "Quà"),
@@ -210,9 +210,9 @@ def test_bad_line_keeps_unicode_horn_o_and_y(word: str) -> None:
     ],
 )
 def test_pdf_page_texts_unicode_vowel_pairs_are_kept(label: bytes, text: str) -> None:
-    """Cặp nguyên âm có thật trong tiếng Việt Unicode (`oà` kiểu dấu cũ, `oá` vần đóng, `uà`/`uâ` sau `q`, `iù`/`iâ`
-    sau `g`, dấu ở nguyên âm đầu của `eo`/`au`; `ôi`, `yê`, `ý` của NO-770) không bị luật bigram bắt nhầm: trang giữ,
-    chữ ra đúng."""
+    """Cặp nguyên âm có thật trong tiếng Việt Unicode (`òa` kiểu dấu mới — `hoà` kiểu cũ nay theo bảng va chạm —, `oá`
+    vần đóng, `uà`/`uâ` sau `q`, `iù`/`iâ` sau `g`, dấu ở nguyên âm đầu của `eo`/`au`; `ôi`, `yê`, `ý` của NO-770) không
+    bị luật bigram bắt nhầm: trang giữ, chữ ra đúng."""
     texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
     assert texts is not None
     assert texts[-1].text == text
@@ -260,21 +260,95 @@ def test_pdf_page_texts_western_letters_in_words_are_kept(label: bytes, text: st
     "label",
     [
         b"\\321a\\341t",
-        b"\\251CTY",
         b"\\256\\336a",
         b"c\\361a",
         b"T\\307ng",
         b"qu\\307n",
-        b"H\\344fele",
-        b"\\265F",
+        b"h\\344c",
+        b"c\\366a",
+        b"m\\366a",
+        b"ngo\\321o",
+        b"qu\\321o",
+        b"Ng\\3612",
+        b"M\\267",
+        b"th\\274ng",
+        b"b\\276c",
+        b"n\\275ng",
+        b"ch\\327m",
+        b"t\\350t",
+        b"m\\343t",
     ],
 )
-def test_pdf_page_texts_legacy_positions_still_none(label: bytes) -> None:
-    """Byte ở vị trí chỉ chữ mã cũ (hay chữ ngoài phạm vi trùng nó) tạo ra vẫn bỏ trang: rác đầu từ trước chữ cái
-    (`Ñaát` = Đất VNI, `©CTY`, `®Þa` = địa TCVN3, `µF` — `µ` là `à` TCVN3), `ñ` sau phụ âm (`cña` = của TCVN3), `Ç`
-    sau phụ âm hay `u` (`TÇng` = Tầng, `quÇn` = quần), `ä` sau phụ âm (`Häfele`: đúng chỗ `ọ` TCVN3 của `häc` = học,
-    tiếng Đức ngoài phạm vi nên về OCR, NO-744)."""
+def test_pdf_page_texts_legacy_words_still_none(label: bytes) -> None:
+    """NHA-51: từ đọc thẳng không phải âm tiết Việt mà đọc theo TCVN3/VNI thì phải vẫn bỏ trang, dù chỉ một nhãn giữa
+    480 chữ sạch: `Ñaát` = Đất VNI, `®Þa` = địa, `cña` = của, `TÇng`, `quÇn`, `häc` = học, `cöa` = cửa (TCVN3),
+    `möa` = mưa (VNI). NO-744: `ngoÑo` = ngoẹo, `quÑo` = quẹo (`Ñ` sau nguyên âm, trước đây lọt), `Ngñ2` = Ngủ dính
+    chữ số. NO-740: ký hiệu cho phép dính trong từ (`M·` = Mã, `th¼ng` = thẳng, `b¾c` = bắc, `n½ng` = nẵng, `ch` +
+    dấu nhân + `m` = chìm) và `è ã` TCVN3 trước phụ âm tắc (`tèt` = tốt, `mãt` = mót: huyền/ngã không đi với `t`)."""
     assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "text"),
+    [
+        (b"H\\344fele", "Häfele"),
+        (b"M\\374ller", "Müller"),
+        (b"K\\366nig", "König"),
+        (b"\\265F", "µF"),
+        (b"\\330BOLT", "ØBOLT"),
+        (b"\\251CTY", "©CTY"),
+        (b"N\\272", "Nº"),
+        (b"na\\357ve", "naïve"),
+        (b"No\\353l", "Noël"),
+        (b"kN\\267m", "kN·m"),
+        (b"b\\327h", "b\N{MULTIPLICATION SIGN}h"),
+    ],
+)
+def test_pdf_page_texts_foreign_words_are_kept(label: bytes, text: str) -> None:
+    """NO-744 (NHA-51): chữ nước ngoài không ra âm tiết Việt ở cả ba cách đọc (thẳng, TCVN3, VNI) thì giữ trang, chữ
+    ra đúng: umlaut sau phụ âm (`Häfele` → `họfele`, `fele` không phải vần Việt), rác đầu từ (`µF`, `ØBOLT`, `©CTY`),
+    `º ï ë`. Ký hiệu bản vẽ dính chữ không thành âm tiết (`kN·m` → `knãm`, `b` + dấu nhân + `h` → `bìh`) cũng giữ
+    (NO-740)."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+@pytest.mark.parametrize("label", [b"C\\343", b"S\\350", b"So\\341", b"S\\324N", b"l\\355p", b"Ho\\340"])
+def test_pdf_page_texts_collision_words_are_none(label: bytes) -> None:
+    """NO-855: đọc thẳng và đọc TCVN3/VNI đều là âm tiết hợp lệ (`Cã`/Có, `Sè`/Số, `líp`/lớp TCVN3; `Soá`/Số,
+    `SÔN`/SƠN, `Hoà`/Hồ VNI) — luật chính tả không quyết được, bảng tần suất trên chữ CAD thật (`LEGACY_PREFERRED`)
+    quyết: một nhãn giữa 480 chữ sạch vẫn bỏ trang. `Hoà` dấu kiểu cũ đứng riêng là giới hạn đã nhận: chữ CAD thật
+    có 126 lần `hoà` cần giải mã (= hồ), 0 lần `hoà` Unicode; `Hòa` dấu kiểu mới giữ."""
+    assert _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label) is None
+
+
+@pytest.mark.parametrize(("label", "text"), [(b"To\\341i", "Toái"), (b"Mo\\343i", "Moãi"), (b"M\\343", "Mã")])
+def test_pdf_page_texts_collision_words_outside_the_table_are_kept(label: bytes, text: str) -> None:
+    """Va chạm ngoài bảng giữ trang (giới hạn đã nhận, NO-855): `toái` là từ thật ("phiền toái"), `Mã` gặp ở chữ
+    Unicode nhiều hơn chữ mã cũ, `moãi` chưa gặp trong chữ CAD đo được."""
+    texts = _texts(_CLEAN_LINES + b"BT /F2 10 Tf 300 50 Td (%s) Tj ET\n" % label)
+    assert texts is not None
+    assert texts[-1].text == text
+
+
+def test_bad_line_collision_words_trust_unicode_only_letters() -> None:
+    """Dòng có chữ chỉ Unicode viết được (`ư`, `đ`, `ộ`) là chữ Unicode thật: bảng va chạm không xét (`Dùng cho
+    tường` giữ); cùng từ đứng riêng thì theo bảng (`dùng` = dựng TCVN3 trên chữ CAD thật). Chuỗi NFD cũng nhận ra.
+    `DÙNG` đọc TCVN3 vẫn là chính nó nên không va chạm: giữ."""
+    assert not pdf_text._bad_line(list("Dùng cho tường"))
+    assert not pdf_text._bad_line(list(unicodedata.normalize("NFD", "Dùng cho tường")))
+    assert pdf_text._bad_line(list("dùng"))
+    assert pdf_text._bad_line(list("Dùng"))
+    assert not pdf_text._bad_line(list("DÙNG"))
+
+
+def test_bad_line_unmapped_glyph_glued_to_letters() -> None:
+    """Glyph không ánh xạ (U+FFFD, vùng riêng) dính chữ cái vẫn bỏ dòng dù không đọc được theo bảng mã nào (NO-641);
+    đứng riêng thì chỉ tính vào ngưỡng trang."""
+    assert pdf_text._bad_line(list("Ph\N{REPLACEMENT CHARACTER}ng"))
+    assert pdf_text._bad_line(list("A"))
+    assert not pdf_text._bad_line(list("\N{REPLACEMENT CHARACTER} 12"))
 
 
 def test_pdf_page_texts_kerning_gap_splits_words_for_bigrams() -> None:

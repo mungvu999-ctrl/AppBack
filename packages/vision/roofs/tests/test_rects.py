@@ -193,6 +193,34 @@ def test_jitter_is_snapped_to_one_line() -> None:
     assert sizes == pytest.approx([10000, 3997.5, 4000, 8997.5])
 
 
+def _inner_step(step: float) -> list[XY]:
+    """Chữ L của `L_SHAPE` có bậc `step` mm ở góc trong (4000, 4000)."""
+    return [(0, 0), (10000, 0), (10000, 4000), (4000 + step, 4000), (4000 + step, 4000 + step), (4000, 4000 + step),
+            (4000, 9000), (0, 9000)]  # fmt: skip
+
+
+@pytest.mark.parametrize("step", [150, 200, 300])
+def test_inner_corner_step_adds_no_face(step: float) -> None:
+    """NO-760: bậc 100-300 mm ở góc trong không đẻ mặt mái thứ ba gần trùng thân; mái y như chữ L không bậc."""
+    assert roof_rects(_inner_step(step)) == roof_rects(L_SHAPE)
+
+
+@pytest.mark.parametrize(
+    ("outline", "faces"),
+    [
+        (_inner_step(400), 3),  # bậc 400 mm: quá `_STEP_MM`, giữ
+        ([(0, 0), (10000, 0), (10000, 6000), (6000, 6000), (6000, 7200), (3000, 7200), (3000, 6000), (0, 6000)], 2),
+        # dải 300 mm dọc nửa cạnh: thò đúng `_STEP_MM` nhưng bỏ đi thì hở 4,8 % (> 2 %), giữ
+        ([(0, 0), (10000, 0), (10000, 3000), (5000, 3000), (5000, 3300), (0, 3300)], 2),
+    ],
+)
+def test_real_wings_keep_their_face(outline: list[XY], faces: int) -> None:
+    """Mấu sâu 1,2 m, bậc quá ngưỡng, hay dải mà bỏ đi thì phủ thiếu quá mức: vẫn là một mặt mái riêng."""
+    found = roof_rects(outline)
+    assert isinstance(found, RoofRects)
+    assert len(found.rects) == faces
+
+
 def test_small_bump_is_left_uncovered() -> None:
     """Mấu chéo nhỏ (0,8 % diện tích): bỏ, mái vẫn dựng trên thân chữ nhật."""
     bumped: list[XY] = [(0, 0), (10000, 0), (10000, 6000), (5500, 6000), (5000, 7000), (4500, 6000), (0, 6000)]

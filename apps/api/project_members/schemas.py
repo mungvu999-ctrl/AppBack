@@ -1,4 +1,4 @@
-"""Thân request của N3 (B2-02 [2]): `{email, role?}` strict, email qua `validate_wire_email` (K37)."""
+"""Thân request của N3 (`{email, role?}`, email qua `validate_wire_email`, K37) và SHR-02 (`{role}`); đều strict."""
 
 from pydantic import field_validator
 
@@ -19,3 +19,9 @@ class AddMemberBody(WireRequest):
     def _wire_email(cls, value: str) -> str:
         """Chỉ nhận đúng tập email của zod của FE; chuỗi ngoài ASCII (chữ s dài, dấu Kelvin, `ánh@…`) bị loại."""
         return validate_wire_email(value)
+
+
+class UpdateMemberBody(WireRequest):
+    """SHR-02: vai mới trong dự án; khoá `role` bắt buộc, `null` = theo vai hệ thống (U24)."""
+
+    role: MemberRole | None

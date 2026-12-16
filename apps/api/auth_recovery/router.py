@@ -9,7 +9,8 @@ nhóm C, kể cả N8 dù N8 không đặt/đọc cookie) và cùng chung một 
   rồi PING `redis-broker` sau commit để cân thời gian với `send_task` thật của nhánh có
   người. Người `active` chưa có token `password_reset` còn hiệu lực (hoặc token đó đã qua
   cooldown) mới được cấp token mới; còn lại (không tồn tại/`pending`/`disabled`/trong
-  cooldown) không tạo gì (C28).
+  cooldown/vượt trần theo tài khoản) không tạo gì (C28). Trần theo tài khoản (SEC-14) đếm
+  **mọi** lượt theo `email_key` (HMAC, K11) kể cả email lạ, nên hai nhánh cùng một vòng Redis.
 - **N9**, **N10** đọc token trước, `await db.rollback()` rồi mới băm mật khẩu (K36), sau đó
   ghi trong một giao dịch theo thứ tự khoá `users` → `one_time_tokens` → `refresh_sessions`.
   Mọi đường hỏng (token không thấy/sai mục đích/hết hạn/đã dùng, người không đúng trạng
@@ -34,7 +35,7 @@ from starlette.responses import Response
 
 from apps.api.access.kinds import ActivityKind
 from apps.api.auth.cookies import clear_auth_cookies, refresh_cookie_of
-from apps.api.auth.emails import validate_wire_email
+from apps.api.auth.emails import email_key, validate_wire_email
 from apps.api.auth.passwords import NewPassword, hash_password
 from apps.api.auth.sessions import client_host, revoke_sessions, start_session
 from apps.api.auth_recovery.settings import get_recovery_settings
@@ -48,7 +49,7 @@ from apps.api.auth_recovery.tokens import (
 )
 from apps.api.core.deps import ClockDep, DbSession
 from apps.api.core.origin import require_origin
-from apps.api.core.ratelimit import key_ip, rate_limit
+from apps.api.core.ratelimit import key_ip, over_quota, rate_limit
 from apps.api.core.routing import public_router
 from apps.api.core.wire import WireDatetime, WireModel, WireRequest
 from apps.api.users.schemas import UserRole
@@ -70,6 +71,8 @@ INVITATION_TOKEN_EXPIRED: Final = ERRORS.define("INVITATION_TOKEN_EXPIRED", 422)
 INVITATION_TOKEN_USED: Final = ERRORS.define("INVITATION_TOKEN_USED", 422)
 
 TOKEN_MAX_LEN: Final = 512
+ACCOUNT_WINDOW_S: Final = 3600
+"""Cửa sổ của trần thư theo tài khoản: `password_reset_account_max_per_hour` tính theo giờ."""
 FULL_NAME_MAX: Final = 120
 _NOBODY_ID: Final = "usr_00000000000000000000000000"
 """Id không bao giờ khớp thật — giữ đúng dạng truy vấn của nhánh "có người" cho C27."""
@@ -201,15 +204,33 @@ def _plan_reset(
     account: _RecoveryAccount | None,
     existing: OneTimeToken | None,
     now: datetime,
-    cooldown: timedelta,
-    ttl: timedelta,
+    window: tuple[timedelta, timedelta],
+    capped: bool,
 ) -> _ResetPlan:
-    """Quyết định N8 từ dữ liệu đã đọc — hàm thuần, gọi ngay sau `await` (NO-130)."""
+    """Quyết định N8 từ dữ liệu đã đọc — hàm thuần, gọi ngay sau `await` (NO-130).
+
+    `window` = `(cooldown, ttl)`; `capped` = email đã vượt trần theo tài khoản (SEC-14) → `noop` như cooldown.
+    """
     if account is None:
         return "ping"
-    if _reset_eligible(account, existing, now, cooldown, ttl):
+    if not capped and _reset_eligible(account, existing, now, *window):
         return "issue"
     return "noop"
+
+
+async def _account_capped(request: Request, email: str) -> bool:
+    """Đếm lượt N8 này vào trần theo tài khoản; đúng khi email đã vượt `password_reset_account_max_per_hour`.
+
+    Khoá là `email_key` (HMAC của email chuẩn hoá, không bao giờ email thô — K11), đếm cả email không có
+    người để nhánh có/không người cùng số vòng Redis (C27). Cùng kho `safe`, cùng `on_error="closed"` với
+    `recovery_ip` (Redis hỏng → 503 như hạn mức IP chạy ngay trước). Trần đếm lượt yêu cầu, nên ≤ trần thư/giờ.
+    """
+    quota = get_recovery_settings().password_reset_account_max_per_hour
+    bucket = email_key(email)
+    wait = await over_quota(
+        request, "recovery_account", bucket, quota=quota, window_s=ACCOUNT_WINDOW_S, store="safe", on_error="closed"
+    )
+    return wait is not None
 
 
 _broker_client: Final = ProcessLocal[SyncRedis](broker_redis_sync)
@@ -245,16 +266,19 @@ async def _apply_reset_plan(db: AsyncSession, clock: Clock, user_id: str, plan: 
     response_model=None,
     dependencies=[Depends(require_origin), Depends(_recovery_ip_limit)],
 )
-async def auth_request_password_reset(body: PasswordResetRequestBody, db: DbSession, clock: ClockDep) -> None:
+async def auth_request_password_reset(
+    request: Request, body: PasswordResetRequestBody, db: DbSession, clock: ClockDep
+) -> None:
     """N8: luôn 204 (C27); người `active` đủ điều kiện được cấp token mới, còn lại không tạo gì."""
     settings = get_recovery_settings()
     cooldown = timedelta(minutes=settings.password_reset_cooldown_min)
     ttl = timedelta(minutes=settings.password_reset_ttl_min)
     now = clock.now()
+    capped = await _account_capped(request, body.email)
     await db.execute(text("SET LOCAL synchronous_commit = off"))
     account = await _find_account(db, body.email)
     existing = await _active_reset_token(db, _query_id_for(account), now)
-    plan = _plan_reset(account, existing, now, cooldown, ttl)
+    plan = _plan_reset(account, existing, now, (cooldown, ttl), capped)
     await _apply_reset_plan(db, clock, _query_id_for(account), plan)
     return None
 

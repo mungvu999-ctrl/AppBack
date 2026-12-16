@@ -408,3 +408,49 @@ async def test_floors_patch_spatial_floor__elevation_rounding_out_of_tolerance(
     )
     assert response.status_code == 422
     assert response.json()["field"] == "elevationMm"
+
+
+async def test_floors_patch_spatial_floor__C09(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
+    """BUG-36: hai thẻ cùng sửa — `If-Match` cũ → 409 `VERSION_CONFLICT` kèm `currentVersion`, không ghi;
+    `If-Match` đúng → 200 với `ETag` mới; #12 phát `X-Floor-Versions`; vắng `If-Match` vẫn last-write-wins."""
+    owner = await make_user(db_session, role="engineer")
+    project = await seed_project(db_session, owner=owner)
+    floor = await make_floor(db_session, project=project, order=0, height_mm=3300)
+    await db_session.commit()
+    path = spatial_path(project.id, floor.level_id)
+    listed = await api_client.get(floors_path(project.id), headers=headers_of(owner))
+    base = listed.headers["X-Floor-Versions"].split("=")[1]
+    assert listed.headers["X-Floor-Versions"] == f"{floor.level_id}={base}"
+
+    tab_a = await api_client.patch(
+        path, json={"heightMm": 3500}, headers={**headers_of(owner), "If-Match": f'"{base}"'}
+    )
+    assert tab_a.status_code == 200
+    assert tab_a.headers["ETag"] == f'"{int(base) + 1}"'
+    tab_b = await api_client.patch(
+        path, json={"heightMm": 4000}, headers={**headers_of(owner), "If-Match": f'W/"{base}"'}
+    )
+    assert tab_b.status_code == 409
+    assert (tab_b.json()["code"], tab_b.json()["currentVersion"]) == ("VERSION_CONFLICT", int(base) + 1)
+    assert tab_b.json()["remoteChanges"] == []
+
+    reread = await api_client.get(floors_path(project.id), headers=headers_of(owner))
+    assert reread.json()[0]["heightMm"] == 3500
+    legacy = await api_client.patch(path, json={"heightMm": 4000}, headers=headers_of(owner))
+    assert (legacy.status_code, legacy.json()["heightMm"], legacy.headers["ETag"]) == (200, 4000, f'"{int(base) + 2}"')
+
+
+@pytest.mark.parametrize("raw", ['"abc"', "3,4", 'W/""'])
+async def test_patch_floor_rejects_malformed_if_match(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, raw: str
+) -> None:
+    """`If-Match` không phải phiên bản số → 422 `field: "ifMatch"`; `*` coi như vắng."""
+    owner = await make_user(db_session, role="engineer")
+    project = await seed_project(db_session, owner=owner)
+    floor = await make_floor(db_session, project=project, order=0)
+    await db_session.commit()
+    path = spatial_path(project.id, floor.level_id)
+    bad = await api_client.patch(path, json={"name": "X"}, headers={**headers_of(owner), "If-Match": raw})
+    assert (bad.status_code, bad.json()["field"]) == (422, "ifMatch")
+    star = await api_client.patch(path, json={"name": "X"}, headers={**headers_of(owner), "If-Match": "*"})
+    assert star.status_code == 200

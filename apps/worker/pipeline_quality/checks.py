@@ -67,6 +67,15 @@ tường nằm trong ±4° của 2 họ hướng vuông góc trội (mỗi họ 
 để nhà có một cánh xiên vẫn qua. Đo trên lớp đã dựng (bench-3d tập F + r4b, `dieu-tra-f/to-ve.md` P2): 4 ảnh 3D
 0,45-0,60; mặt bằng thấp nhất 0,69 (tháp có cánh xiên + vườn cong), mọi ca A/B/C/D ≥ 0,97."""
 
+NOT_PLAN_MAX_ROOMS: Final = 1
+NOT_PLAN_MIN_TEXTS: Final = 10
+NOT_PLAN_MIN_SENTENCE_SHARE: Final = 0.4
+"""BUG-26 `NOT_A_FLOOR_PLAN_LIKELY` (chỉ nhắc, không chặn): ≤ 1 phòng **và** 0 ô mở **và** ≥ 10 chữ OCR mà ≥ 40 %
+dạng câu (`text_shape`) → ảnh trông như chụp màn hình/tài liệu. Đo (`changes/QA-BE.md`): ảnh chụp giao diện của QA
+1 phòng, 0 cửa, 34 chữ, 0,68 câu; 95 bản vẽ thật bench-3d (`ml-cache`: CAD, tô màu, quét, chụp nghiêng, ảnh nhỏ) và
+64 lượt của stack local không mẫu nào kêu. Một vế riêng không đủ: vế cấu trúc bắt nhầm 2 bản vẽ dò hỏng (0 chữ câu),
+vế chữ bắt nhầm các bản vẽ có bảng chú thích dài (≥ 3 phòng)."""
+
 DOORLESS_USAGES_EXEMPT: Final = frozenset({"loggia", "corridor"})
 DOORLESS_CRITICAL_SHARE: Final = 0.5
 DOORLESS_CRITICAL_ROOMS: Final = 2
@@ -422,6 +431,18 @@ def not_a_floor_plan(layer: SpatialLayer) -> float | None:
     return share if share < MIN_AXIS_SHARE else None
 
 
+def _not_a_floor_plan_likely(layer: SpatialLayer, text_shape: Mapping[str, int]) -> GeometryCheck | None:
+    """BUG-26: ảnh tải lên có vẻ không phải mặt bằng (luật ở `NOT_PLAN_MIN_SENTENCE_SHARE`) → nhắc, `critical=False`."""
+    count, sentences = text_shape.get("count", 0), text_shape.get("sentences", 0)
+    if len(layer.rooms) > NOT_PLAN_MAX_ROOMS or layer.openings or count < NOT_PLAN_MIN_TEXTS:
+        return None
+    share = sentences / count
+    if share < NOT_PLAN_MIN_SENTENCE_SHARE:
+        return None
+    detail = {"rooms": float(len(layer.rooms)), "texts": float(count), "sentenceShare": round(share, 3)}
+    return GeometryCheck("NOT_A_FLOOR_PLAN_LIKELY", False, detail)
+
+
 def geometry_checks(
     layer: SpatialLayer,
     *,
@@ -429,11 +450,12 @@ def geometry_checks(
     label_orientation: Mapping[str, int] | None = None,
     area_notes: Sequence[float] = (),
     area_labels: Sequence[AreaLabel] = (),
+    text_shape: Mapping[str, int] | None = None,
 ) -> tuple[GeometryCheck, ...]:
     """Mọi kiểm hình học đã bật, thứ tự cố định; `scale_basis` (của `layer.json`, vắng = không rõ) đặt dải sai số
     tỉ lệ cho `MULTIPLE_PLANS` và `OPENING_SIZE_IMPLAUSIBLE`, `label_orientation` (cũng của `layer.json`) cho
     `ROTATED_PLAN`, `area_notes` (cũng của `layer.json`) cho `AREA_TEXT_MISMATCH`, `area_labels` (cũng của
-    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`."""
+    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`, `text_shape` (cũng của `layer.json`) cho `NOT_A_FLOOR_PLAN_LIKELY`."""
     walls = layer.walls
     lines = [_line(wall) for wall in walls]
     found = (
@@ -446,5 +468,6 @@ def geometry_checks(
         _area_text_mismatch(layer, area_notes),
         _opening_size_implausible(layer, scale_basis),
         _room_area_text_mismatch(layer, area_labels, scale_basis),
+        _not_a_floor_plan_likely(layer, text_shape or {}),
     )
     return tuple(check for check in found if check is not None)

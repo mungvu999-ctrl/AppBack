@@ -15,11 +15,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class ProjectsSettings(BaseSettings):
-    """Trần danh sách #23 và tham số lịch dọn dự án đã xoá mềm; mọi giá trị nguyên dương."""
+    """Trần danh sách #23, hạn mức tạo dự án #25 (theo người) và lịch dọn dự án đã xoá mềm; mọi giá trị nguyên dương."""
 
     model_config = SettingsConfigDict(extra="ignore", env_file=None)
 
     projects_list_max: PositiveInt = 500
+    # SEC-11: cùng mức với hạn mức thêm thành viên N3 (`member_add_rate_limit`).
+    project_create_rate_limit: PositiveInt = 60
+    project_create_rate_window_s: PositiveInt = 3600
     project_purge_after_days: PositiveInt = 30
     project_purge_batch: PositiveInt = 20
     project_purge_lock_timeout_s: PositiveInt = 30

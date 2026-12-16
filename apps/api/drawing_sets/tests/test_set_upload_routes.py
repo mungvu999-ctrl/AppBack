@@ -257,6 +257,38 @@ async def test_drawing_sets_create_set__U12(api_client: httpx.AsyncClient, db_se
     assert (response.status_code, response.json()["code"]) == (422, "CAD_NOT_SUPPORTED")
 
 
+@pytest.mark.parametrize(
+    ("files", "code", "field"),
+    [
+        (
+            [("bo3trang.pdf", 2500, PDF_MIME), ("empty.jpg", 0, "image/jpeg"), ("nha.dwg", 10, ""), ("a.gif", 9, "")],
+            "VALIDATION",
+            "files.1.sizeBytes",
+        ),
+        ([("a.png", 10, PNG_MIME), ("nha.dwg", 10, ""), ("empty.png", 0, PNG_MIME)], "CAD_NOT_SUPPORTED", None),
+    ],
+)
+async def test_drawing_sets_create_set_names_every_bad_file__bug56(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    files: list[tuple[str, int, str]],
+    code: str,
+    field: str | None,
+) -> None:
+    """BUG-56: tệp rỗng, `.dwg`, đuôi lạ → một 422 giữ mã cũ (theo tệp lỗi đầu) kèm `files: [{index, name, code}]`."""
+    stage = await make_stage(db_session)
+    response = await api_client.post(sets_path(stage.project_id), json=create_body(*files), headers=stage.headers)
+    body = response.json()
+    assert (response.status_code, body["code"], body.get("field")) == (422, code, field)
+    expected = {0: "EMPTY_FILE", 1: "CAD_NOT_SUPPORTED", 2: "NOT_AN_IMAGE"}
+    problems = {"empty.jpg": 0, "nha.dwg": 1, "a.gif": 2, "empty.png": 0}
+    assert body["files"] == [
+        {"index": i, "name": name, "code": expected[problems[name]]}
+        for i, (name, _, _) in enumerate(files)
+        if name in problems
+    ]
+
+
 async def test_drawing_sets_create_set__disabled(
     api_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

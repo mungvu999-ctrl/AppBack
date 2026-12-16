@@ -1,4 +1,4 @@
-"""Bảng mã `kind` của `activity_log` — 31 hằng, một cho mỗi dòng hợp đồng có `logged = true`.
+"""Bảng mã `kind` của `activity_log` — 33 hằng, một cho mỗi dòng hợp đồng có `logged = true`.
 
 Chủ route **nhập hằng** từ đây khi gọi `record_activity` (E), không viết chuỗi tay:
 sai chính tả một `kind` sẽ vượt qua kiểm `ActivityKind` của `record_activity` mà
@@ -23,6 +23,7 @@ class ActivityKind(StrEnum):
 
     FLOOR_UPLOAD = "floor.upload"
     FLOOR_UPLOAD_COMPLETE = "floor.upload_complete"
+    FLOOR_DRAWING_REMOVE = "floor.drawing_remove"
     FLOOR_CREATE = "floor.create"
     FLOOR_DELETE = "floor.delete"
     FLOOR_EDIT = "floor.edit"
@@ -33,6 +34,7 @@ class ActivityKind(StrEnum):
     PROJECT_SETTINGS_UPDATE = "project.settings_update"
     MEMBER_ADD = "member.add"
     MEMBER_REMOVE = "member.remove"
+    MEMBER_ROLE_CHANGE = "member.role_change"
     VERSION_RESTORE = "version.restore"
     VERSION_LABEL = "version.label"
     RULES_CONFIG_UPDATE = "rules.config_update"
@@ -58,6 +60,7 @@ KIND_OPERATIONS: Final[MappingProxyType[ActivityKind, str]] = MappingProxyType(
     {
         ActivityKind.FLOOR_UPLOAD: "drawings_init_upload",
         ActivityKind.FLOOR_UPLOAD_COMPLETE: "drawings_complete_upload",
+        ActivityKind.FLOOR_DRAWING_REMOVE: "drawings_remove_drawing",
         ActivityKind.FLOOR_CREATE: "floors_create_floor",
         ActivityKind.FLOOR_DELETE: "floors_delete_floor",
         ActivityKind.FLOOR_EDIT: "floors_patch_spatial_floor",
@@ -68,6 +71,7 @@ KIND_OPERATIONS: Final[MappingProxyType[ActivityKind, str]] = MappingProxyType(
         ActivityKind.PROJECT_SETTINGS_UPDATE: "settings_replace_settings",
         ActivityKind.MEMBER_ADD: "members_add_member",
         ActivityKind.MEMBER_REMOVE: "members_remove_member",
+        ActivityKind.MEMBER_ROLE_CHANGE: "members_update_member",
         ActivityKind.VERSION_RESTORE: "versions_restore_version",
         ActivityKind.VERSION_LABEL: "versions_label_version",
         ActivityKind.RULES_CONFIG_UPDATE: "rules_replace_config",

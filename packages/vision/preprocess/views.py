@@ -17,6 +17,8 @@ Nâng độ đúng (NO-543, `changes/K-32a.md` mục "Nâng độ đúng tách h
 - Bậc xám so cả hai trục, lấy bậc mạnh hơn (nhân lấy trục x trước, cắt dọc nhầm ở vệt sáng trong một tấm).
 - Tờ nền trắng: thay vì một hộp cả tờ, cắt hộp bao mực theo đường kẻ chạy suốt rồi theo khe trắng
   (hàng/cột không mực rộng >= `GAP_MIN`); không cắt được mới trả một hộp cả tờ. Hàm thuần, tất định.
+- Cắt theo đường kẻ và thay bằng ô khung chỉ khi phần/ô có hình vẽ riêng (`_drawn`): tường trong chạy suốt của
+  một mặt bằng cũng thoả hai luật trên nhưng các gian không có hình vẽ riêng (NO-877, `changes/QA2-SPLIT.md`).
 """
 
 import warnings
@@ -46,6 +48,8 @@ SIDE_BAND: Final = 0.06
 SIDE_MIN: Final = 0.4
 """Hai cạnh vuông góc của hộp (dải 6 % sát mép) phải có đường kẻ trên >= 40 % chiều dài mỗi nửa: chỉ cắt giữa các
 tờ có khung, không cắt một hình theo đường nền/đường trục dài của chính nó."""
+DRAWN_MARGIN: Final = 0.03
+"""Cụm đường kẻ cách mép hộp >= 3 % cạnh ngắn là hình vẽ riêng của hộp, không phải khung/tường dính biên."""
 GAP_MIN: Final = 0.01
 """Tờ nền trắng: khe trắng (hàng/cột không mực) rộng >= 1 % cạnh dài bản làm việc ngăn hai hình."""
 GAP_EDGE: Final = 0.1
@@ -103,7 +107,7 @@ class ViewBox:
 
 @dataclass(frozen=True, slots=True)
 class _Work:
-    """Bản làm việc đã co: mặt nạ giấy, mặt nạ mực, ảnh xám, diện tích, đường kẻ ngang/dọc (ngưỡng khung)."""
+    """Bản làm việc đã co: mặt nạ giấy, mặt nạ mực, ảnh xám, diện tích, đường kẻ ngang/dọc và nét (ngưỡng khung)."""
 
     paper: Mask
     ink: Mask
@@ -111,6 +115,7 @@ class _Work:
     area: int
     across: Mask
     down: Mask
+    marks: Mask
 
 
 def _prepare(gray: Gray) -> tuple[float, _Work]:
@@ -120,9 +125,10 @@ def _prepare(gray: Gray) -> tuple[float, _Work]:
     size = (max(1, int(width * scale)), max(1, int(height * scale)))
     small = np.asarray(cv2.resize(gray, size, interpolation=cv2.INTER_AREA), dtype=np.uint8)
     ink = _shrunk(gray < INK_MAX, size)
-    across, down = _axis_lines(_shrunk(gray < FRAME_INK, size))
+    marks = _shrunk(gray < FRAME_INK, size)
+    across, down = _axis_lines(marks)
     opened = cv2.morphologyEx((small < PAPER_MAX).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    return scale, _Work(np.asarray(opened) > 0, ink, small, small.shape[0] * small.shape[1], across, down)
+    return scale, _Work(np.asarray(opened) > 0, ink, small, small.shape[0] * small.shape[1], across, down, marks)
 
 
 def _shrunk(dark: Mask, size: tuple[int, int]) -> Mask:
@@ -191,7 +197,7 @@ def _line_cut(work: _Work, box: Box) -> tuple[int, int] | None:
     >= `SIDE_MIN` mỗi nửa. Nhiều ứng viên → đường phủ nhiều nhất, rồi gần giữa nhất.
     """
     x0, y0, x1, y1 = box
-    best: tuple[tuple[float, float], int, int] | None = None
+    found: list[tuple[tuple[float, float], int, int]] = []
     for axis, lines, sides in ((0, work.across, work.down), (1, work.down, work.across)):
         along = lines[y0:y1, x0:x1].mean(axis=1 if axis == 0 else 0)
         edge = sides[y0:y1, x0:x1] if axis == 0 else sides[y0:y1, x0:x1].T
@@ -202,10 +208,32 @@ def _line_cut(work: _Work, box: Box) -> tuple[int, int] | None:
             if along[index] < SPAN_MIN:
                 continue
             framed = min(start[:index].mean(), start[index:].mean(), end[:index].mean(), end[index:].mean())
-            key = (round(float(along[index]), 2), -abs(index - size / 2))
-            if framed >= SIDE_MIN and (best is None or key > best[0]):
-                best = (key, axis, index)
-    return None if best is None else (best[1], best[2])
+            if framed >= SIDE_MIN:
+                found.append(((round(float(along[index]), 2), -abs(index - size / 2)), axis, index))
+    for _key, axis, index in sorted(found, reverse=True):
+        if any(_drawn(work, part) for part in _pieces(box, axis, [index])):
+            return axis, index
+    return None
+
+
+def _drawn(work: _Work, box: Box) -> bool:
+    """Trong hộp có hình vẽ riêng: một cụm đường kẻ dài (theo khổ hộp, `_axis_lines`) nằm trọn bên trong, cách
+    mép hộp >= `DRAWN_MARGIN`.
+
+    Tờ có khung chứa hình vẽ không chạm khung; một phòng hay một dải của mặt bằng chỉ có tường dính vào biên
+    (tường trong nối tường bao) cùng chữ, không có cụm đường dài nào trôi tự do (NO-877). Đường dài đo theo khổ
+    hộp vì tờ nhỏ trong bản ghép lớn có hình vẽ ngắn hơn ngưỡng của cả tờ.
+    """
+    x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), box[2], box[3]
+    across, down = _axis_lines(work.marks[y0:y1, x0:x1])
+    lines = (across | down).astype(np.uint8)
+    height, width = lines.shape
+    margin = max(3, int(DRAWN_MARGIN * min(height, width)))
+    _n, _labels, stats, _c = cv2.connectedComponentsWithStats(lines, connectivity=8)
+    return any(
+        x >= margin and y >= margin and x + w <= width - margin and y + h <= height - margin
+        for x, y, w, h, _a in stats[1:]
+    )
 
 
 def _gap_cut(ink: Mask, box: Box) -> tuple[int, int] | None:
@@ -332,13 +360,14 @@ def _maximal(cells: list[Box]) -> list[Box]:
     return keep
 
 
-def _refine(boxes: list[Box], cells: list[Box]) -> list[Box]:
+def _refine(work: _Work, boxes: list[Box], cells: list[Box]) -> list[Box]:
     """Thay một hộp bằng các ô khung bên trong nó khi >= 2 ô lát kín >= `FRAME_COVER` hộp."""
     out: list[Box] = []
     for box in boxes:
         inside = [c for c in cells if _inter(c, box) >= FRAME_INSIDE * _area(c)]
         covered = sum(_area(c) for c in inside)
-        out += inside if len(inside) >= 2 and covered >= FRAME_COVER * _area(box) else [box]
+        tiled = len(inside) >= 2 and covered >= FRAME_COVER * _area(box)
+        out += inside if tiled and 2 * sum(_drawn(work, c) for c in inside) >= len(inside) else [box]
     return out
 
 
@@ -369,7 +398,7 @@ def split_views(gray: Gray) -> list[ViewBox]:
     """
     scale, work = _prepare(gray)
     boxes = [leaf for comp in _components(work.paper, COMPONENT_MIN * work.area) for leaf in _cut(work, comp)]
-    boxes = [b for b in _refine(boxes, _frame_cells(work.ink)) if _area(b) >= MIN_AREA * work.area]
+    boxes = [b for b in _refine(work, boxes, _frame_cells(work.ink)) if _area(b) >= MIN_AREA * work.area]
     size = (gray.shape[1], gray.shape[0])
     if boxes and _ink_cover(work.ink, boxes) >= INK_COVER_MIN:
         ordered = sorted(boxes, key=lambda b: (b[1], b[0]))

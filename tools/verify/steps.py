@@ -23,7 +23,6 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from tools.charter import merged_prompts
 from tools.contract import runner_client
 from tools.coverage_gate import unit_of
 from tools.lint_migrations import MERGE_REVISION_RE, revision_of
@@ -83,13 +82,9 @@ def _touched_units() -> set[str]:
     return {u for u in (unit_of(c) for c in _changed_files()) if u is not None}
 
 
-def _gate_status(condition_file: Path, owner: str) -> str | None:
-    """None = chạy thật; STATUS_NA / STATUS_FAIL = kết quả cố định (BE-01 [6]C)."""
-    if condition_file.is_file():
-        return None
-    if owner in merged_prompts(REPO_ROOT):
-        return STATUS_FAIL
-    return STATUS_NA
+def _gate_status(condition_file: Path) -> str | None:
+    """None = chạy thật; thiếu file điều kiện = `hỏng` (không suy "chưa áp dụng" từ tên file `changes/*.md`)."""
+    return None if condition_file.is_file() else STATUS_FAIL
 
 
 def _infra_failure(number: str, name: str, exc: Exception) -> StepOutcome:
@@ -413,7 +408,7 @@ def step_perf() -> StepOutcome:
 
 def step_migrations() -> StepOutcome:
     """Bước 6: `lint_migrations` rồi `migrate_check`, theo file điều kiện của B0-03."""
-    gated = _gate_status(REPO_ROOT / "packages" / "db" / "migrate_check.py", "B0-03")
+    gated = _gate_status(REPO_ROOT / "packages" / "db" / "migrate_check.py")
     if gated is not None:
         return StepOutcome("6", "lint_migrations → migrate_check", gated)
     r1 = _run([sys.executable, "-m", "tools.lint_migrations"])
@@ -425,7 +420,7 @@ def step_migrations() -> StepOutcome:
 
 def step_contract() -> StepOutcome:
     """Bước 7: `tools.contract.check`, theo file điều kiện của B0-07."""
-    gated = _gate_status(REPO_ROOT / "tools" / "contract" / "check.py", "B0-07")
+    gated = _gate_status(REPO_ROOT / "tools" / "contract" / "check.py")
     if gated is not None:
         return StepOutcome("7", "H1 H3 H4 H5 (tools.contract.check)", gated)
     r = _run([sys.executable, "-m", "tools.contract.check"])
@@ -438,7 +433,7 @@ def step_openapi() -> StepOutcome:
     Mọi nhánh đều so (NO-752): trước đây chỉ `VERIFY_BRANCH=integration` mới so, nên cổng nhanh báo "đạt" khi dây lệch.
     Bản tham chiếu là `docs/contracts/` vì `openapi.json` ở gốc bị .gitignore (NO-105, BE-00 §12 bước 8).
     """
-    gated = _gate_status(REPO_ROOT / "apps" / "api" / "core" / "openapi.py", "B0-06")
+    gated = _gate_status(REPO_ROOT / "apps" / "api" / "core" / "openapi.py")
     if gated is not None:
         return StepOutcome("8", "openapi", gated)
     out, ref = "/tmp/openapi.json", "docs/contracts/openapi.json"

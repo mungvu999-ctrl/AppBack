@@ -31,6 +31,14 @@ def test_section_slope_has_no_view() -> None:
     assert (pitch.source, pitch.view_ids, pitch.slope.notation) == ("section", (), "in_12")
 
 
+def test_sheet_number_below_the_lowest_level_is_not_a_slope() -> None:
+    """ "12 / 12" ở khung tên (dưới cốt thấp nhất) là số tờ; cùng chữ đó trên mái vẫn là dốc 45°."""
+    levels = (("+3.300", 600.0), ("-0.450", 900.0))
+    assert read_roof({}, [_section(*levels, ("12 / 12", 1100.0))]).pitches == ()
+    (pitch,) = read_roof({}, [_section(("12 / 12", 200.0), *levels)]).pitches
+    assert pitch.slope.rise_over_run == pytest.approx(1.0)
+
+
 def test_one_reading_per_source_roof_plan_first() -> None:
     """Mỗi nguồn một trị số, mặt bằng mái đứng trước mặt cắt."""
     reading = read_roof({"r0": _texts("30°")}, [_section(("35°", 200.0))])
@@ -41,6 +49,32 @@ def test_steepest_reading_wins_within_a_source() -> None:
     """Mái dốc có sê nô ghi `i=2%`: lấy trị số dốc nhất của nguồn đó."""
     (pitch,) = read_roof({"r0": _texts("i=2%", "i=45%", "i=2%")}, []).pitches
     assert pitch.slope.text == "i=45%"
+
+
+def test_roof_note_carries_the_pitch() -> None:
+    """Ghi chú có từ mái kèm số độ là độ dốc mái (OCR sót nhãn `i = 25°`); nhiều trị số thì lấy cái dốc nhất."""
+    (pitch,) = read_roof({"r0": _texts("MAI HIEN NGOI TRUOC, DOC 25°")}, []).pitches
+    assert (pitch.source, pitch.slope.text, pitch.slope.notation) == ("roofPlan", "25°", "degree")
+    (steep,) = read_roof({}, [_section(("Mái ngói dốc 25°, sê nô i = 2%", 200.0))]).pitches
+    assert (steep.source, steep.slope.text) == ("section", "25°")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "polycarbonate, dốc 2% ra trước",
+        "RAM DỐC 10%",
+        "MÁI NGÓI, DỐC 1:12",
+        "MÁI ĐUA 90°",
+        "MÁI NGÓI XÁM ĐEN",
+        "MÁI BTCT, GÓC 135°",
+        "MÁI NGÓI CHỊU NHIỆT 60°C",
+        "MÁI DỐC 125%",
+    ],
+)
+def test_note_without_a_roof_slope_is_not_a_pitch(line: str) -> None:
+    """Ghi chú không có từ mái, tỉ số `a:b` của ram, góc từ 85° hay ghi chú không có trị số: không phải độ dốc mái."""
+    assert read_roof({"r0": _texts(line)}, []).pitches == ()
 
 
 def test_clear_reading_beats_an_ambiguous_one() -> None:

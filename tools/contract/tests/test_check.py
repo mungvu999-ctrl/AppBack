@@ -14,12 +14,12 @@ from typing import Any, Final
 
 import pytest
 
-from tools.charter import BindRow, merged_prompts
+from tools.charter import BindRow
 from tools.contract import check
 from tools.contract.runner_client import lock_digest, node_dir_from_env, run_command
 from tools.contract.samples import EventSample, HttpSample
 from tools.contract.tests import wire
-from tools.verify.steps import STATUS_FAIL, STATUS_NA, STATUS_OK
+from tools.verify.steps import STATUS_FAIL, STATUS_OK
 
 ROWS: Final = check.contract_rows()
 ABSENT_MODULE: Final = "packages.domain.khong_co_guong_b0_07"
@@ -33,15 +33,7 @@ def mounted(*ops: str) -> list[check.Mounted]:
 
 def inputs(*ops: str, **overrides: Any) -> check.Inputs:
     """Đầu vào với dòng hợp đồng thật, `ops` đã mount, không đòi mount đủ."""
-    return check.Inputs(rows=ROWS, mounted=mounted(*ops), merged=frozenset(), **overrides)
-
-
-def repo_with_changes(root: Path, *codes: str) -> frozenset[str]:
-    """`merged_prompts` của một repo tạm có `changes/<mã>.md`."""
-    (root / "changes").mkdir()
-    for code in codes:
-        (root / "changes" / f"{code}.md").write_text("mảnh changelog\n", encoding="utf-8")
-    return frozenset(merged_prompts(root))
+    return check.Inputs(rows=ROWS, mounted=mounted(*ops), **overrides)
 
 
 @pytest.fixture(scope="module")
@@ -93,15 +85,13 @@ def test_exempt_and_contract_mounts_pass() -> None:
     """Các route miễn và thao tác đúng đường hợp đồng qua được khi không đòi mount đủ."""
     # Miễn có dòng hợp đồng (`lighting_bake_download_file`) mount ở đường thật; đường giả chỉ cho miễn không dòng.
     exempt = [check.Mounted(op, "GET", f"/api/{op}") for op in sorted(check.H1_EXEMPT - ROWS.keys())]
-    data = check.Inputs(rows=ROWS, mounted=[*exempt, *mounted("projects_read_project")], merged=frozenset())
+    data = check.Inputs(rows=ROWS, mounted=[*exempt, *mounted("projects_read_project")])
     assert check.check_mounted(data).status == STATUS_OK
 
 
 def test_unknown_mount_fails() -> None:
     """K06: thao tác không có dòng hợp đồng hay miễn → hỏng."""
-    data = check.Inputs(
-        rows=ROWS, mounted=[check.Mounted("ghost_list_items", "GET", "/api/ghosts")], merged=frozenset()
-    )
+    data = check.Inputs(rows=ROWS, mounted=[check.Mounted("ghost_list_items", "GET", "/api/ghosts")])
     result = check.check_mounted(data)
     assert result.status == STATUS_FAIL
     assert "ghost_list_items: đã mount mà không có dòng hợp đồng" in result.problems[0]
@@ -109,9 +99,7 @@ def test_unknown_mount_fails() -> None:
 
 def test_mount_on_another_path_fails() -> None:
     """K06: đúng tên thao tác mà khác đường `openapi.json` ("đổi cho đẹp") → hỏng."""
-    data = check.Inputs(
-        rows=ROWS, mounted=[check.Mounted("floors_list_floors", "GET", "/api/levels")], merged=frozenset()
-    )
+    data = check.Inputs(rows=ROWS, mounted=[check.Mounted("floors_list_floors", "GET", "/api/levels")])
     assert "openapi.json ghi GET /api/projects/{project_id}/floors" in check.check_mounted(data).problems[0]
 
 
@@ -218,7 +206,7 @@ def test_fe_permission_matrix_has_three_roles_and_ten_keys(fe_permissions: dict[
 def test_h3_mirror_matching_fe_passes(monkeypatch: pytest.MonkeyPatch, fe_permissions: dict[str, Any]) -> None:
     """Gương đúng từng ô → đạt."""
     name = permission_mirror(monkeypatch, fe_permissions)
-    assert check.check_h3(fe_permissions, name, frozenset()).status == STATUS_OK
+    assert check.check_h3(fe_permissions, name).status == STATUS_OK
 
 
 def test_h3_one_cell_off_fails(monkeypatch: pytest.MonkeyPatch, fe_permissions: dict[str, Any]) -> None:
@@ -226,7 +214,7 @@ def test_h3_one_cell_off_fails(monkeypatch: pytest.MonkeyPatch, fe_permissions: 
     matrix = {key: dict(row) for key, row in fe_permissions["matrix"].items()}
     matrix["ruleset.edit"]["engineer"] = True
     name = permission_mirror(monkeypatch, fe_permissions, PERMISSION_MATRIX=matrix)
-    result = check.check_h3(fe_permissions, name, frozenset())
+    result = check.check_h3(fe_permissions, name)
     assert result.problems == ("ruleset.edit / engineer: FE False ≠ BE True",)
 
 
@@ -236,7 +224,7 @@ def test_h3_order_and_extra_key_fail(monkeypatch: pytest.MonkeyPatch, fe_permiss
     matrix = {**fe_permissions["matrix"], "share.revoke": {"admin": True}}
     roles = tuple(reversed(fe_permissions["roles"]))
     name = permission_mirror(monkeypatch, fe_permissions, ROLES=roles, PERMISSION_KEYS=keys, PERMISSION_MATRIX=matrix)
-    problems = check.check_h3(fe_permissions, name, frozenset()).problems
+    problems = check.check_h3(fe_permissions, name).problems
     assert problems[0].startswith("ROLES ['viewer', 'engineer', 'admin'] ≠ AUTH_ROLES")
     assert problems[1].startswith("PERMISSION_KEYS")
     assert "share.revoke / admin: FE None ≠ BE True" in problems
@@ -245,21 +233,15 @@ def test_h3_order_and_extra_key_fail(monkeypatch: pytest.MonkeyPatch, fe_permiss
 def test_h3_module_missing_a_name_fails(monkeypatch: pytest.MonkeyPatch, fe_permissions: dict[str, Any]) -> None:
     """Module có mà thiếu một trong ba tên → hỏng, không `không áp dụng`."""
     name = mirror(monkeypatch, "guong_thieu_b0_07", ROLES=("admin",))
-    assert check.check_h3(fe_permissions, name, frozenset()).problems == (
+    assert check.check_h3(fe_permissions, name).problems == (
         "guong_thieu_b0_07 thiếu PERMISSION_KEYS, PERMISSION_MATRIX",
     )
 
 
-def test_h3_without_module_is_not_applicable(fe_permissions: dict[str, Any]) -> None:
-    """Chưa có module và B1-02 chưa hợp nhất → `không áp dụng`."""
-    result = check.check_h3(fe_permissions, ABSENT_MODULE, frozenset())
-    assert (result.status, result.summary) == (STATUS_NA, f"B1-02 chưa hợp nhất — chưa có {ABSENT_MODULE}")
-
-
-def test_h3_without_module_after_merge_fails(tmp_path: Path, fe_permissions: dict[str, Any]) -> None:
-    """Repo tạm có `changes/B1-02.md` mà không có module → hỏng."""
-    merged = repo_with_changes(tmp_path, "B1-02")
-    assert check.check_h3(fe_permissions, ABSENT_MODULE, merged).status == STATUS_FAIL
+def test_h3_without_module_fails(fe_permissions: dict[str, Any]) -> None:
+    """Thiếu module gương → `hỏng`, không còn suy "chưa áp dụng" từ `changes/*.md`."""
+    result = check.check_h3(fe_permissions, ABSENT_MODULE)
+    assert (result.status, result.summary) == (STATUS_FAIL, f"B1-02: chưa có {ABSENT_MODULE}")
 
 
 def test_broken_mirror_import_is_not_hidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,26 +284,21 @@ def test_fe_has_25_rules_and_27_thresholds(fe_rules: dict[str, Any]) -> None:
     assert len(fe_rules["thresholds"]) == 27
 
 
-def test_h4_without_catalog_is_not_applicable(fe_rules: dict[str, Any]) -> None:
-    """25 mã FE, chưa có danh mục, B3-05 chưa hợp nhất → `không áp dụng`."""
-    assert check.check_h4(fe_rules, ABSENT_MODULE, frozenset()).status == STATUS_NA
-
-
-def test_h4_without_catalog_after_merge_fails(tmp_path: Path, fe_rules: dict[str, Any]) -> None:
-    """B3-05 đã hợp nhất (repo tạm) mà không có danh mục → hỏng."""
-    assert check.check_h4(fe_rules, ABSENT_MODULE, repo_with_changes(tmp_path, "B3-05")).status == STATUS_FAIL
+def test_h4_without_catalog_fails(fe_rules: dict[str, Any]) -> None:
+    """25 mã FE mà thiếu danh mục → `hỏng`."""
+    assert check.check_h4(fe_rules, ABSENT_MODULE).status == STATUS_FAIL
 
 
 def test_h4_24_rules_fail(fe_rules: dict[str, Any]) -> None:
     """FE còn 24 mã → hỏng "FE đổi số luật", kể cả khi chưa có danh mục."""
-    result = check.check_h4({**fe_rules, "codes": fe_rules["codes"][:-1]}, ABSENT_MODULE, frozenset())
+    result = check.check_h4({**fe_rules, "codes": fe_rules["codes"][:-1]}, ABSENT_MODULE)
     assert result.status == STATUS_FAIL
     assert "FE đổi số luật" in result.problems[0]
 
 
 def test_h4_catalog_matching_fe_passes(monkeypatch: pytest.MonkeyPatch, fe_rules: dict[str, Any]) -> None:
     """Danh mục đúng tập mã, tập khoá và `rule_code`/`min`/`max` → đạt."""
-    assert check.check_h4(fe_rules, rules_mirror(monkeypatch, fe_rules), frozenset()).status == STATUS_OK
+    assert check.check_h4(fe_rules, rules_mirror(monkeypatch, fe_rules)).status == STATUS_OK
 
 
 def test_h4_threshold_key_mismatch_fails(monkeypatch: pytest.MonkeyPatch, fe_rules: dict[str, Any]) -> None:
@@ -329,7 +306,7 @@ def test_h4_threshold_key_mismatch_fails(monkeypatch: pytest.MonkeyPatch, fe_rul
     specs = {item["key"]: Spec(item["ruleCode"], item["min"], item["max"]) for item in fe_rules["thresholds"]}
     specs["wall.maxThicknessMmX"] = specs.pop("wall.minThicknessMm")
     name = rules_mirror(monkeypatch, fe_rules, THRESHOLD_SPECS=specs, RULE_CODES=tuple(fe_rules["codes"][1:]))
-    problems = check.check_h4(fe_rules, name, frozenset()).problems
+    problems = check.check_h4(fe_rules, name).problems
     assert problems == (
         f"mã luật chỉ có ở FE: {[fe_rules['codes'][0]]}",
         "khoá ngưỡng chỉ có ở FE: ['wall.minThicknessMm']",
@@ -342,9 +319,7 @@ def test_h4_min_max_or_rule_code_mismatch_fails(monkeypatch: pytest.MonkeyPatch,
     specs = {item["key"]: Spec(item["ruleCode"], item["min"], item["max"]) for item in fe_rules["thresholds"]}
     old = specs["wall.minThicknessMm"]
     specs["wall.minThicknessMm"] = Spec("DOOR-WIDTH", old.min + 1, old.max - 1)
-    problems = check.check_h4(
-        fe_rules, rules_mirror(monkeypatch, fe_rules, THRESHOLD_SPECS=specs), frozenset()
-    ).problems
+    problems = check.check_h4(fe_rules, rules_mirror(monkeypatch, fe_rules, THRESHOLD_SPECS=specs)).problems
     assert [problem.split(":")[0] for problem in problems] == [
         "wall.minThicknessMm.ruleCode",
         "wall.minThicknessMm.min",
@@ -355,7 +330,7 @@ def test_h4_min_max_or_rule_code_mismatch_fails(monkeypatch: pytest.MonkeyPatch,
 def test_h4_catalog_missing_a_name_fails(monkeypatch: pytest.MonkeyPatch, fe_rules: dict[str, Any]) -> None:
     """Danh mục thiếu `THRESHOLD_SPECS` → hỏng."""
     name = mirror(monkeypatch, "danh_muc_thieu_b0_07", RULE_CODES=tuple(fe_rules["codes"]))
-    assert check.check_h4(fe_rules, name, frozenset()).problems == ("danh_muc_thieu_b0_07 thiếu THRESHOLD_SPECS",)
+    assert check.check_h4(fe_rules, name).problems == ("danh_muc_thieu_b0_07 thiếu THRESHOLD_SPECS",)
 
 
 # -- H5 ------------------------------------------------------------------------------------------
@@ -367,15 +342,9 @@ def h5(build: Path, data: check.Inputs) -> check.CheckResult:
     return check.check_h5(data, verdicts)
 
 
-def test_h5_not_applicable_before_streams_exist(contract_build: Path) -> None:
-    """S1/S2 chưa mount, không khung nào, B4-01 chưa hợp nhất → `không áp dụng`."""
-    assert h5(contract_build, inputs()).status == STATUS_NA
-
-
-def test_h5_fails_when_owner_merged_without_streams(contract_build: Path, tmp_path: Path) -> None:
-    """B4-01 đã hợp nhất mà S1/S2 chưa mount → hỏng."""
-    data = check.Inputs(rows=ROWS, mounted=[], merged=repo_with_changes(tmp_path, "B4-01"))
-    assert h5(contract_build, data).status == STATUS_FAIL
+def test_h5_fails_without_streams(contract_build: Path) -> None:
+    """S1/S2 chưa mount và không khung nào → `hỏng`."""
+    assert h5(contract_build, inputs()).status == STATUS_FAIL
 
 
 def test_h5_mounted_stream_without_events_fails(contract_build: Path) -> None:
@@ -444,7 +413,7 @@ def test_run_checks_passes_on_consistent_inputs(contract_build: Path) -> None:
         "H4",
         "H5",
     ]
-    assert {item.status for item in results} <= {STATUS_OK, STATUS_NA}
+    assert {item.status for item in results if item.name != "H5"} == {STATUS_OK}  # H5 cần luồng đã mount
     assert results[3].summary == "1 mẫu response"
 
 
@@ -464,7 +433,7 @@ def test_real_repo_check_runs_through(
     lines = [line.split(" | ") for line in table if line.count(" | ") == 2][1:]
     rows = {name.strip(): status.strip() for name, status, _ in lines}
     assert len(rows) == 8
-    assert set(rows.values()) <= {STATUS_OK, STATUS_FAIL, STATUS_NA}
+    assert set(rows.values()) <= {STATUS_OK, STATUS_FAIL}
     assert [rows[name] for name in ("Smoke", "Bản đồ đủ", "Thao tác đã mount")] == [STATUS_OK] * 3
     assert table[-1].startswith("thời gian:")
     assert (tmp_path / "build" / "runner.ts").is_file(), "--build-dir phải được giữ lại để gỡ lỗi"

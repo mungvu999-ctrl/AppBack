@@ -67,6 +67,8 @@ _READ_CONCURRENCY: Final = 4
 """Số kết quả đọc lấy cùng lúc (như N52)."""
 _BUILDERS: Final = ThreadPoolExecutor(max_workers=2, thread_name_prefix="set-building")
 """Luồng giải riêng: quá hạn không dừng được luồng đang chạy, nên số luồng là trần CPU của route này."""
+_PYRAMID_HIPS: Final = 4
+"""Số nét hip của mái tháp: bốn hip chụm một đỉnh, không có nóc."""
 
 type _Page = tuple[str, int]
 
@@ -84,6 +86,8 @@ class BuildingSource:
     reviewed_storey: int | None = None
     targeted: bool = False
     """Người duyệt đã gán hình vào một tầng (có sẵn hay mới) ở N59: hai hình như vậy là hai tầng khác nhau (T-04)."""
+    hip: bool = False
+    """Nét vector của hình cho gợi ý mái bốn mái (`machine.roofLines.hint == "hip"`, NHA-13)."""
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,20 @@ class BuildingInputs:
     decisions: Decisions | None
     existing: Mapping[str, int] = field(default_factory=dict)
     units: UnitCounts | None = None
+
+
+def _hip_hint(machine: object) -> bool:
+    """`machine.roofLines` của hình cho thấy một mái bốn mái trọn vẹn; JSONB vắng, chưa đọc hay sai hình dạng → `False`.
+
+    Gợi ý `hip` (≥ 2 nét hip) chưa đủ: hai nét hip chụm nhau mà không có nóc là hai nét gạch vật liệu tường chắn mái
+    (PDF vẽ nét gạch dài rồi cắt theo khung, bộ đọc vector không áp khung cắt) trên một mái bằng. Mái bốn mái thật có
+    nóc nối hai đầu trong của hip, hoặc bốn hip chụm đỉnh (mái tháp).
+    """
+    lines = machine.get("roofLines") if isinstance(machine, Mapping) else None
+    if not isinstance(lines, Mapping) or lines.get("hint") != "hip":
+        return False
+    hips, ridges = lines.get("hips"), lines.get("ridges")
+    return (isinstance(ridges, int) and ridges >= 1) or (isinstance(hips, int) and hips >= _PYRAMID_HIPS)
 
 
 async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
@@ -119,6 +137,7 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
             row.kind_confidence,
             row.storey_no if row.storey_confidence == USER_CONFIDENCE else None,
             row.target_mode in ("floor", "newFloor"),
+            _hip_hint(row.machine),
         )
         for row in rows
     ]
@@ -197,6 +216,7 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
         existing=inputs.existing,
         units=inputs.units,
         targeted={source.view_id for source in plans if source.targeted},
+        hip_views=[source.view_id for source in sure if source.kind == "roof" and source.hip],
     )
 
 

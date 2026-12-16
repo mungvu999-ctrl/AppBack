@@ -85,14 +85,40 @@ def test_real_views_accuracy_and_no_silent_error(geometry: bool, min_rate: float
     assert right >= min_rate * len(views), (right, len(views))
 
 
-@pytest.mark.parametrize("vid", ["DM-457__f08_section", "DM-457__f09_section", "DM-457__f10_section"])
-def test_misread_note_title_is_overridden_by_level_stack(vid: str) -> None:
-    """Mặt cắt không tên: "SIKA FLOOR" bị chọn làm tên (FLOOR -> mặt bằng) nhưng chồng cốt đứng thắng."""
+@pytest.mark.parametrize(
+    ("vid", "reason"),
+    [
+        ("DM-457__f08_section", "TITLE_OVERRIDDEN_BY_LEVELS"),
+        ("DM-457__f09_section", "CONTENT_ONLY"),
+        ("DM-457__f10_section", "CONTENT_ONLY"),
+    ],
+)
+def test_untitled_section_with_level_stack_is_not_a_plan(vid: str, reason: str) -> None:
+    """Mặt cắt không tên. f08: "SIKA FLOOR" bị chọn làm tên (FLOOR -> mặt bằng) nhưng chồng cốt đứng thắng.
+
+    f09, f10: ghi chú "mau vang sang" từng bị sửa thành tên giả "MAT BANG SANG"; nay không có tên, chồng cốt tự quyết.
+    """
     for geometry in (False, True):
         got = _classify(vid, geometry=geometry)
         assert got.kind in ("section", "elevation")
-        assert got.reason == "TITLE_OVERRIDDEN_BY_LEVELS"
+        assert got.reason == reason
         assert got.confidence < 0.7
+
+
+def test_roof_plan_with_scattered_levels_keeps_its_title() -> None:
+    """Mặt bằng mái ghi cốt nóc, mép mái rải theo vị trí mái (không theo chiều cao): vẫn là mái, đủ chắc để làm
+    nguồn mái (>= 0,8). Cốt xếp đúng chiều cao dưới tên "mái" thì vẫn là hình đứng như cũ."""
+    title = line("MAT BANG MAI", 800, 1000, 1200, 1040)
+    marks = [
+        line("+3.450", 600, 150, 660, 180),
+        line("+9.866", 900, 420, 960, 450),
+        line("+6.900", 1100, 760, 1160, 790),
+        line("+2.550", 500, 900, 560, 930),
+    ]
+    got = classify_page([title, *filler(30), *marks], SIZE)
+    assert (got.kind, got.confidence, got.reason) == ("roof", 0.85, "TITLE_WEAK_AGREE")
+    stacked = classify_page([title, *filler(30), *stack("+9.866", "+6.900", "+3.450", "+0.000")], SIZE)
+    assert (stacked.kind, stacked.reason) == ("elevation", "TITLE_OVERRIDDEN_BY_LEVELS")
 
 
 def test_titled_section_with_level_stack_is_confident() -> None:
@@ -222,6 +248,13 @@ def test_cover_does_not_override_confirmed_title_or_crowded_page() -> None:
 
 
 # ---------------------------------------------------------------- cốt không đủ làm dấu hiệu đứng
+def test_floor_plan_with_room_and_balcony_levels_keeps_its_title() -> None:
+    """Cốt phòng, WC, ban công của một sàn cộng ±0.000 của bảng ký hiệu: hai sàn, vẫn là mặt bằng (KIEM-8-CAN căn 3)."""
+    title = line("MAT BANG TANG 2", 800, 1000, 1200, 1040)
+    got = classify_page([title, *filler(30), *stack("±0.000", "+3.900", "+3.880", "+3.800")], SIZE)
+    assert (got.kind, got.confidence, got.reason) == ("plan", 0.85, "TITLE_WEAK_AGREE")
+
+
 @pytest.mark.parametrize(
     "values",
     [("±0.000", "±0.000", "±0.000", "-0.050"), ("+0.000", "+0.450", "+0.900"), ("+0.000", "+3.600")],

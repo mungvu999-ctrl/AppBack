@@ -27,7 +27,8 @@ from apps.ml.runtime.tasks_util import (
     run_step,
     step_failed,
 )
-from apps.ml.runtime.tests.helpers import FailingReads, infer_payload, some_id
+from apps.ml.runtime.tests.helpers import FailingReads, enable_warm_refs, infer_payload, some_id, storage_ref
+from apps.ml.runtime.warm_refs import remembered_refs
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.errors import AppError
 from packages.messaging import run_cancel
@@ -212,6 +213,32 @@ async def test_run_step_reports_the_model_version_on_every_path(local_storage: L
         ("completed", None, ref.version_id),
         ("failed", "MODEL_NOT_FOUND", ref.version_id),
     ]
+
+
+async def test_run_step_remembers_the_model_only_after_prepare_loaded_it(
+    local_storage: LocalDiskStorage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Model của bước được nhớ cho lượt làm ấm sau (PERF-14) chỉ khi `prepare` nạp xong: bước không `prepare` hay
+    `prepare` từ chối thì trí nhớ không đổi."""
+    enable_warm_refs(monkeypatch, tmp_path)
+    ref = storage_ref(b"walls")
+    payload = infer_payload(model_ref=ref)
+    await put_page(local_storage, payload)
+    sent = Sent()
+
+    async def refuse(item: InferStepPayload) -> None:
+        """Chuẩn bị từ chối: model không còn trong kho."""
+        raise PermanentError("MODEL_NOT_FOUND")
+
+    async def loaded(item: InferStepPayload) -> None:
+        """Chuẩn bị xong: model đã nạp."""
+
+    await run_step(payload, walls_step, storage=local_storage, send=sent)
+    await run_step(payload, walls_step, storage=local_storage, prepare=refuse, send=sent)
+    assert remembered_refs() == {}
+    await run_step(payload, walls_step, storage=local_storage, prepare=loaded, send=sent)
+    assert remembered_refs() == {"wallSegmentation": ref}
+    assert [result.status for _, result in sent.calls] == ["completed", "failed", "completed"]
 
 
 def _png_header_only(width: int, height: int) -> bytes:

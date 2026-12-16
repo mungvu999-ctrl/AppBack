@@ -181,6 +181,9 @@ _EN_PLAN_WORD = re.compile(r"\bPLAN\b|FLOOR|\bROOF\b")
 _DETAIL = re.compile(r"CHI TIET|\bDETAIL")
 _ROOF = re.compile(r"\bROOF|\bMAI\b")
 _SITE = re.compile(r"\bSITE\b|LOCATION|KHU DAT|THUA DAT|TONG THE|TONG MAT BANG")
+# "MẶT BẰNG ĐỊNH VỊ CÔNG TRÌNH" là khu đất; "ĐỊNH VỊ TƯỜNG TẦNG 1" nêu tầng nên vẫn là mặt bằng tầng đó.
+_SETTING_OUT = re.compile(r"\bDINH VI\b")
+_STOREY_WORD = re.compile(r"\b(?:TANG|LAU|TRET|TUM|LUNG|HAM)\b")
 _BASEMENT = re.compile(r"\bHAM\b|BASEMENT|CELLAR|UNDERGROUND")
 _TUM = re.compile(r"\bTUM\b")
 _ATTIC = re.compile(r"\bAP MAI\b|ATTIC")
@@ -228,6 +231,8 @@ def _kind_of(n: str) -> Kind | None:
         return "site"
     if _ROOF.search(n) and not (_TUM.search(n) or _ATTIC.search(n) or _TERRACE.search(n)):
         return "roof"
+    if _SETTING_OUT.search(n) and not _STOREY_WORD.search(n) and _storey_of(n) == (None, None, False):
+        return "site"
     return "plan"
 
 
@@ -341,6 +346,9 @@ _VOCAB_TEXT = (
     " FOURTH FIFTH SIXTH MAIN LEVEL"
 )
 _VOCAB = frozenset(_VOCAB_TEXT.split())
+# Âm tiết tiếng Việt thật cách TANG/TRET/PLAN một chữ: "hành lang", "trên cầu thang", "hạng mục", "lấy sáng".
+_REAL_WORDS = frozenset(("HANG", "LANG", "THANG", "TRANG", "SANG", "NANG", "DANG", "VANG", "MANG", "TREN", "TREO"))
+_REAL_WORDS |= {"PHAN"}
 _VOWEL_DROPS = (
     (re.compile(r"\bM\w?T ?BNG"), "MAT BANG"),
     (re.compile(r"\bM\w?T ?D\w?NG ?TR\w?C?"), "MAT DUNG TRUC"),
@@ -400,10 +408,15 @@ def _near_keys(word: str) -> tuple[str, ...]:
 def _snap_word(word: str, prev: str, nxt: str) -> str:
     """Từ khoá cách `word` một lần sửa (từ >= 3 chữ), không thì giữ nguyên; `prev`/`nxt` là từ lân cận.
 
-    Từ đã là từ thật của bộ đọc (`_VOCAB`, ví dụ TIET) không bao giờ bị sửa.
+    Từ đã là từ thật của bộ đọc (`_VOCAB`, ví dụ TIET) không bao giờ bị sửa. Âm tiết tiếng Việt thật (`_REAL_WORDS`)
+    chỉ được sửa khi ngay sau BANG và trước một số ("MAT BANG LANG 2" là tầng 2), hay giữa MAT và TANG ("MAT HANG
+    TANG 1"): "màu vàng" không phải "mặt bằng".
     """
     if len(word) < 3 or word in _VOCAB:
         return word
+    if word in _REAL_WORDS and not (prev == "BANG" and nxt[:1].isdigit()):
+        between = prev == "MAT" and _near_by_one_edit(nxt, "TANG") and _near_by_one_edit(word, "BANG")
+        return "BANG" if between else word
     for key in _near_keys(word):
         if len(word) == 3 and not nxt[:1].isdigit():
             continue
@@ -618,7 +631,9 @@ def _rank(c: _Line, items: list[_Line], med: float, size: tuple[float, float]) -
 def _add_storey(best: _Line, items: list[_Line]) -> _Line:
     """Mặt bằng plain chưa có tầng: nối dòng tầng nằm sát dưới hoặc bên phải (tên hai dòng)."""
     info = parse_title(best.text)
-    if not info or info.kind != "plan" or info.variant != "plain" or info.storey is not None:
+    if not info or info.variant != "plain" or info.storey is not None:
+        return best
+    if info.kind != "plan" and not (info.kind == "site" and _SETTING_OUT.search(best.n)):  # "ĐỊNH VỊ TƯỜNG" / "TẦNG 2"
         return best
     if not _KIND_WORD.search(best.n):
         return best

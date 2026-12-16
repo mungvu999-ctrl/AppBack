@@ -4,11 +4,11 @@
 
 Đọc `tools/contract/APPFRONT_SHA`; biến môi trường `APPFRONT_DIR`, `CONTRACT_NODE_DIR`,
 `CONTRACT_SAMPLES_DIR` (mẫu golden); dòng hợp đồng (`docs/contracts/openapi.json` + `cases.toml` của module)
-và `changes/` qua `tools.charter`; thao tác đã mount qua `operations()` của B0-06.
+qua `tools.charter`; thao tác đã mount qua `operations()` của B0-06.
 
-In tám kiểm theo thứ tự, mỗi kiểm `đạt` / `hỏng` / `không áp dụng` kèm lý do, rồi chi tiết
-của kiểm hỏng; thoát 1 khi có kiểm hỏng, runner hỏng hay mẫu hỏng. "Không áp dụng" chỉ khi
-prompt chủ của kiểm chưa hợp nhất (BE-00 §12: H3 ← B1-02, H4 ← B3-05, H5 ← B4-01).
+In tám kiểm theo thứ tự, mỗi kiểm `đạt` / `hỏng` kèm lý do, rồi chi tiết của kiểm hỏng;
+thoát 1 khi có kiểm hỏng, runner hỏng hay mẫu hỏng. Thiếu phần của chủ kiểm (H3 ← B1-02,
+H4 ← B3-05, H5 ← B4-01) là `hỏng`.
 """
 
 import argparse
@@ -25,7 +25,7 @@ from types import ModuleType
 from typing import Any, Final
 
 from apps.api.core.openapi import operations
-from tools.charter import BindRow, load_bind_rows, merged_prompts
+from tools.charter import BindRow, load_bind_rows
 from tools.contract import h3, h4
 from tools.contract.runner_client import (
     AppFrontMissingError,
@@ -36,7 +36,7 @@ from tools.contract.runner_client import (
     run_command,
 )
 from tools.contract.samples import EventSample, HttpSample, SampleError, bad_datetimes, load_samples
-from tools.verify.steps import STATUS_FAIL, STATUS_NA, STATUS_OK
+from tools.verify.steps import STATUS_FAIL, STATUS_OK
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 SHA_FILE: Final = Path(__file__).resolve().parent / "APPFRONT_SHA"
@@ -81,7 +81,6 @@ class Inputs:
 
     rows: Mapping[str, BindRow]
     mounted: Sequence[Mounted]
-    merged: frozenset[str]
     samples: Sequence[HttpSample] = ()
     events: Sequence[EventSample] = ()
     require_all: bool = False
@@ -104,7 +103,6 @@ def gather_inputs() -> Inputs:
     return Inputs(
         rows=contract_rows(),
         mounted=mounted_operations(),
-        merged=frozenset(merged_prompts(REPO_ROOT)),
         samples=http,
         events=events,
         require_all=True,
@@ -116,11 +114,9 @@ def verdict(name: str, problems: Sequence[str], summary: str) -> CheckResult:
     return CheckResult(name, STATUS_FAIL if problems else STATUS_OK, summary, tuple(problems))
 
 
-def not_yet(name: str, owner: str, merged: frozenset[str], missing: str) -> CheckResult:
-    """Phần của `owner` chưa có: `không áp dụng` khi chủ chưa hợp nhất, `hỏng` khi đã (BE-00 §12)."""
-    if owner in merged:
-        return CheckResult(name, STATUS_FAIL, f"{owner} đã hợp nhất mà {missing}", (f"{owner}: {missing}",))
-    return CheckResult(name, STATUS_NA, f"{owner} chưa hợp nhất — {missing}")
+def not_yet(name: str, owner: str, missing: str) -> CheckResult:
+    """Phần của `owner` chưa có: luôn `hỏng` — mọi chủ đã hợp nhất từ lâu, không suy từ `changes/*.md`."""
+    return CheckResult(name, STATUS_FAIL, f"{owner}: {missing}", (f"{owner}: {missing}",))
 
 
 def schema_modules(build_dir: Path) -> list[str]:
@@ -225,23 +221,23 @@ def mirror_module(name: str) -> ModuleType | None:
         raise
 
 
-def check_h3(fe: Mapping[str, Any], module_name: str, merged: frozenset[str]) -> CheckResult:
+def check_h3(fe: Mapping[str, Any], module_name: str) -> CheckResult:
     """H3: ma trận quyền FE ↔ `packages.domain.permissions` (B1-02)."""
     mirror = mirror_module(module_name)
     if mirror is None:
-        return not_yet("H3", H3_OWNER, merged, f"chưa có {module_name}")
+        return not_yet("H3", H3_OWNER, f"chưa có {module_name}")
     problems = h3.compare_permissions(fe, mirror)
     return verdict("H3", problems, f"{len(fe['keys'])} khoá, {len(fe['roles'])} vai")
 
 
-def check_h4(fe: Mapping[str, Any], module_name: str, merged: frozenset[str]) -> CheckResult:
+def check_h4(fe: Mapping[str, Any], module_name: str) -> CheckResult:
     """H4: đúng 25 mã FE (luôn kiểm), rồi mã và khoá ngưỡng ↔ `apps.api.rules.catalog` (B3-05)."""
     problems = h4.fe_count_problems(fe)
     catalog = mirror_module(module_name)
     if catalog is not None:
         problems += h4.compare_rules(fe, catalog)
     elif not problems:
-        return not_yet("H4", H4_OWNER, merged, f"FE {len(fe['codes'])} mã; chưa có {module_name}")
+        return not_yet("H4", H4_OWNER, f"FE {len(fe['codes'])} mã; chưa có {module_name}")
     return verdict("H4", problems, f"{len(fe['codes'])} mã, {len(fe['thresholds'])} khoá ngưỡng")
 
 
@@ -250,7 +246,7 @@ def check_h5(inputs: Inputs, verdicts: Sequence[Mapping[str, Any]]) -> CheckResu
     streams = {op for op, row in inputs.rows.items() if row.case_type == STREAM_TYPE}
     mounted = sorted(streams & {item.op for item in inputs.mounted})
     if not mounted and not inputs.events:
-        return not_yet("H5", H5_OWNER, inputs.merged, "S1/S2 chưa mount")
+        return not_yet("H5", H5_OWNER, "S1/S2 chưa mount")
     recorded = {event.operation_id for event in inputs.events}
     problems = [
         f"{e.file}: {e.operation_id} không phải luồng Loại S" for e in inputs.events if e.operation_id not in streams
@@ -297,8 +293,8 @@ def run_checks(build_dir: Path, inputs: Inputs) -> list[CheckResult]:
         check_mounted(inputs),
         check_h1(samples, http_verdicts, shapes, inputs),
         check_context(http_verdicts),
-        check_h3(run_command(build_dir, "permissions", {}), PERMISSIONS_MODULE, inputs.merged),
-        check_h4(run_command(build_dir, "rules", {}), RULES_MODULE, inputs.merged),
+        check_h3(run_command(build_dir, "permissions", {}), PERMISSIONS_MODULE),
+        check_h4(run_command(build_dir, "rules", {}), RULES_MODULE),
         check_h5(inputs, event_verdicts),
     ]
 

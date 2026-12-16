@@ -173,6 +173,52 @@ async def test_unsure_roof_kind_is_not_a_roof_source(
     assert roof["pitchDeg"]["source"] == "default"
 
 
+async def test_hip_lines_of_a_sure_roof_view_decide_the_form(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """`machine.roofLines.hint` của hình mái đã chắc là `hip` → dạng mái `hip`, nguồn `roofPlan`, hết câu hỏi M-18;
+    hình mái chưa chắc thì nét của nó không được dùng."""
+    stage, seeded = await _house(db_session, local_storage)
+    roof_plan = seeded.views[2]
+    roof_plan.machine = {"roofLines": {"status": "ok", "hint": "hip", "hips": 4}}
+    await db_session.commit()
+    proposal = (await _get(api_client, stage, seeded))["proposal"]
+    assert proposal["roofs"][0]["form"] == {
+        "value": "hip",
+        "confidence": 0.6,
+        "source": "roofPlan",
+        "viewIds": [roof_plan.id],
+    }
+    assert not [hit for hit in proposal["violations"] if hit["code"] == "M-18"]
+    roof_plan.kind_confidence = 0.5
+    await db_session.commit()
+    assert (await _get(api_client, stage, seeded))["proposal"]["roofs"][0]["form"]["source"] != "roofPlan"
+
+
+@pytest.mark.parametrize(
+    ("lines", "decides"),
+    [
+        ({"hint": "hip", "hips": 2, "ridges": 1}, True),
+        ({"hint": "hip", "hips": 2, "ridges": 0}, False),  # hai nét gạch tường chắn mái trên mái bằng (can02)
+        ({"hint": "hip", "hips": 2}, False),
+        ({"hint": None, "hips": 1, "ridges": 0}, False),
+    ],
+)
+async def test_hip_lines_need_a_ridge_or_a_pyramid(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    local_storage: LocalDiskStorage,
+    lines: dict[str, object],
+    decides: bool,
+) -> None:
+    """Hai nét hip không có nóc không đủ để gọi là mái bốn mái: dạng mái không lấy từ hình mái."""
+    stage, seeded = await _house(db_session, local_storage)
+    seeded.views[2].machine = {"roofLines": {"status": "ok", **lines}}
+    await db_session.commit()
+    form = (await _get(api_client, stage, seeded))["proposal"]["roofs"][0]["form"]
+    assert (form["source"] == "roofPlan") is decides
+
+
 async def test_crop_decides_which_text_belongs_to_a_view(
     api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
 ) -> None:

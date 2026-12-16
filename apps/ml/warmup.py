@@ -1,13 +1,16 @@
 """Làm ấm tiến trình con của worker `ml` (PERF-03 P3): lượt chạy đầu sau khởi động chậm thêm ~50 s.
 
 Ba thứ nạp lười gây chậm: phiên ONNX (`load_onnx`), bộ dò chữ `_detector()` của OCR và lượt
-tối ưu đồ thị đầu tiên của ORT. Ở `worker_process_init` mỗi con nạp sẵn mọi bản **ghim** có
-ONNX trong `ML_MODELS_DIR` (cùng checksum nên lượt thật trúng cache của `load_onnx`), dựng
-bộ dò và chạy một lượt suy luận giả nhỏ cho mỗi phiên.
+tối ưu đồ thị đầu tiên của ORT. Ở `worker_process_init` mỗi con nạp sẵn model của từng họ qua
+`load_onnx` (cùng checksum nên lượt thật trúng cache phiên), dựng bộ dò và chạy một lượt suy
+luận giả nhỏ cho mỗi phiên.
 
-`ml` không đọc DB (BE-00 §2.1) nên không biết bản storage nào đang kích hoạt: các bản đó vẫn
-nạp ở lượt đầu. Lỗi khi làm ấm chỉ ghi cảnh báo — worker vẫn lên. `ML_WARMUP=0` tắt hẳn
-(test/CI, `ml-train`); `ML_BACKEND=fake` không có gì để làm ấm.
+`ml` không đọc DB (BE-00 §2.1) nên không biết bản nào đang kích hoạt; nó nhớ `ModelRef` của
+lượt thật gần nhất theo họ (`runtime.warm_refs`, PERF-14). Họ đã có ref nhớ thì làm ấm đúng ref
+đó; họ chưa có (volume mới, họ chưa chạy lần nào) thì làm ấm mọi bản **ghim** có ONNX trong
+`ML_MODELS_DIR` như trước. Lỗi khi làm ấm (tệp nhớ hỏng, model đã xoá khỏi kho, lệch checksum)
+chỉ ghi cảnh báo — worker vẫn lên. `ML_WARMUP=0` tắt hẳn (test/CI, `ml-train`); `ML_BACKEND=fake`
+không có gì để làm ấm.
 """
 
 import logging
@@ -22,6 +25,7 @@ from numpy.typing import NDArray
 from apps.ml.runtime.loader import load_onnx
 from apps.ml.runtime.settings import get_ml_settings
 from apps.ml.runtime.tasks_util import infer_context
+from apps.ml.runtime.warm_refs import remembered_refs
 from apps.ml.text.reader import _detect, _detector
 from packages.messaging.tasks import runner
 from packages.ml_contracts.payloads import ModelRef
@@ -64,6 +68,31 @@ def _warm_ocr_detector() -> None:
     _detect(_detector(), np.full((WARMUP_PAGE_PX, WARMUP_PAGE_PX, 3), 255, dtype=np.uint8))
 
 
+def _targets(models_dir: Path) -> list[tuple[str, ModelRef]]:
+    """`(tên trong log, ref)` theo thứ tự nạp: bản ghim của họ chưa có ref nhớ, rồi các ref nhớ **sau cùng**.
+
+    LRU phiên của `load_onnx` chỉ giữ `SESSION_CACHE_SIZE` (3) phiên: ref nhớ là model lượt thật sẽ xin nên
+    phải là thứ còn lại trong cache; bản ghim của họ đã có ref nhớ thì không nạp (không ai dùng, chỉ đẩy phiên
+    cần ra). Mỗi họ một ref nhớ nên khi cả ba họ đã chạy, làm ấm nạp đúng ba phiên đang dùng.
+    """
+    remembered = remembered_refs()
+    targets = [
+        (
+            name,
+            ModelRef(
+                version_id=WARMUP_VERSION_ID,
+                family=pin.family,
+                weights_key=None,
+                pinned_name=name,
+                checksum_sha256=pin.onnx_sha256,
+            ),
+        )
+        for name, pin in PINNED.items()
+        if pin.onnx_sha256 is not None and pin.family not in remembered and (models_dir / f"{name}.onnx").is_file()
+    ]
+    return targets + [(ref.pinned_name or str(ref.version_id), ref) for ref in remembered.values()]
+
+
 def warm_up() -> list[str]:
     """Làm ấm mọi thứ làm được, trả tên những gì đã ấm; lỗi của từng mục chỉ ghi cảnh báo."""
     settings = get_ml_settings()
@@ -71,17 +100,8 @@ def warm_up() -> list[str]:
         return []
     warmed: list[str] = []
     models_dir = Path(settings.ml_models_dir)
-    for name, pin in PINNED.items():
-        if pin.onnx_sha256 is None or not (models_dir / f"{name}.onnx").is_file():
-            continue
+    for name, ref in _targets(models_dir):
         try:
-            ref = ModelRef(
-                version_id=WARMUP_VERSION_ID,
-                family=pin.family,
-                weights_key=None,
-                pinned_name=name,
-                checksum_sha256=pin.onnx_sha256,
-            )
             session = runner().run(load_onnx(infer_context().storage, ref, models_dir=models_dir))
             _warm_session(session)
             warmed.append(name)

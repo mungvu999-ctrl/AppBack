@@ -119,6 +119,12 @@ def _touch(root: Path, rel: str) -> None:
     path.write_text("", encoding="utf-8")
 
 
+def _touch_gate_files(root: Path) -> None:
+    """File điều kiện của bước 6-8: thiếu chúng là `hỏng`, nên lượt `verify` đầy đủ trên repo giả cần đủ."""
+    for rel in ("packages/db/migrate_check.py", "tools/contract/check.py", "apps/api/core/openapi.py"):
+        _touch(root, rel)
+
+
 # --- bước 1-4 -----------------------------------------------------------------------
 
 
@@ -291,24 +297,21 @@ def test_5b_case_gate_hỏng(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize(
-    ("fn", "cond", "owner"),
+    ("fn", "cond"),
     [
-        (steps.step_migrations, "packages/db/migrate_check.py", "B0-03"),
-        (steps.step_contract, "tools/contract/check.py", "B0-07"),
-        (steps.step_openapi, "apps/api/core/openapi.py", "B0-06"),
+        (steps.step_migrations, "packages/db/migrate_check.py"),
+        (steps.step_contract, "tools/contract/check.py"),
+        (steps.step_openapi, "apps/api/core/openapi.py"),
     ],
 )
-def test_bước_6_8_không_áp_dụng_rồi_hỏng_rồi_chạy(
+def test_bước_6_8_hỏng_rồi_chạy(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     fn: Callable[[], steps.StepOutcome],
     cond: str,
-    owner: str,
 ) -> None:
-    """Bước 6-8: không áp dụng khi thiếu file điều kiện, hỏng khi chủ đã hợp nhất, chạy khi có file."""
+    """Bước 6-8: hỏng khi thiếu file điều kiện (không gọi lệnh nào), chạy khi có file."""
     fake = _fake(monkeypatch)
-    assert fn().status == steps.STATUS_NA
-    _touch(repo, f"changes/{owner}.md")
     assert fn().status == steps.STATUS_FAIL
     assert fake.calls == []
     _touch(repo, cond)
@@ -1158,6 +1161,7 @@ def test_verify_làm_ấm_node_modules_trước_bước_5(
     node_dir = tmp_path / "contract-node"
     monkeypatch.setenv("CONTRACT_NODE_DIR", str(node_dir))
     monkeypatch.delenv("CONTRACT_SAMPLES_DIR", raising=False)
+    _touch_gate_files(repo)
     fake = _fake(monkeypatch)
     monkeypatch.setattr(runner_client, "ensure_node_modules", _warm(fake))
     assert steps.main(["verify", *argv]) == 0
@@ -1171,6 +1175,7 @@ def test_verify_không_bước_cần_runner_thì_không_làm_ấm(
 ) -> None:
     """`--steps` không gồm 5 hay 7 → không đụng `npm`, không đổi volume."""
     monkeypatch.delenv("CONTRACT_SAMPLES_DIR", raising=False)
+    _touch_gate_files(repo)
     fake = _fake(monkeypatch)
     monkeypatch.setattr(runner_client, "ensure_node_modules", _warm(fake))
     assert steps.main(["verify", *argv]) == 0

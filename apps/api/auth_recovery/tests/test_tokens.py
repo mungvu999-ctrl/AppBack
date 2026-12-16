@@ -126,6 +126,23 @@ async def test_issue_token_supersedes_previous_same_purpose_only(
     assert invite.superseded_at is None
 
 
+async def test_issue_token_supersedes_expired_unused_token(
+    db_session: AsyncSession, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Token hết hạn mà chưa dùng vẫn giữ chỗ trong `ACTIVE_UNIQUE`: phát lại phải vô hiệu nó, không ném lỗi."""
+    _patch_send(monkeypatch)
+    user = await make_user(db_session)
+    expired, _ = await seed_token(
+        db_session, user_id=user.id, purpose="invite", clock=fake_clock, ttl=timedelta(seconds=-1)
+    )
+    fresh = await issue_token(db_session, user_id=user.id, purpose="invite", clock=fake_clock)
+    await db_session.commit()
+    await db_session.refresh(expired)
+    assert expired.superseded_at is not None
+    assert fresh.superseded_at is None
+    assert await _active_count(db_session, user_id=user.id, purpose="invite", clock=fake_clock) == 1
+
+
 async def test_issue_token_expires_at_matches_purpose_ttl(
     db_session: AsyncSession, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -530,6 +530,30 @@ def test_material_alone_means_a_sloped_roof_by_convention() -> None:
     )
 
 
+def test_hip_lines_on_the_roof_plan_decide_the_form() -> None:
+    """Hình mái có nét hip: dạng `hip` nguồn `roofPlan` nên M-18 không hỏi nữa; `i=2%` cạnh đó là sê nô, độ dốc theo
+    quy ước của ngói và T-07 vẫn hỏi nó. Có trị số mái dốc thì dùng trị số đó."""
+    roofs = [_view("r0", _ROOF_PLAN, "MÁI NGÓI", "i=2%")]
+    proposal = propose_building(_stack(*_TWO), roofs=roofs, order_known=True, hip_views=["r0"])
+    (roof,) = proposal.roofs
+    assert _measured(roof.form) == ("hip", "roofPlan", 0.6, ("r0",))
+    assert _measured(roof.pitch_deg) == (30.0, "convention", 0.4, ())
+    assert roof.overhang_mm.value == 300
+    assert not hits(proposal, "M-18")
+    assert (("f1",), ("roofPitchDeg", "convention")) in hits(proposal, "T-07")
+    read = propose_building(_stack(*_TWO), roofs=[_view("r0", _ROOF_PLAN, "25°")], order_known=True, hip_views=["r0"])
+    assert (read.roofs[0].form.value, _measured(read.roofs[0].pitch_deg)) == ("hip", (25.0, "roofPlan", 0.8, ("r0",)))
+    bare = propose_building(_stack(*_TWO), roofs=[_view("r0", _ROOF_PLAN)], order_known=True, hip_views=["r0"])
+    assert (bare.roofs[0].form.value, _measured(bare.roofs[0].pitch_deg)) == ("hip", (30.0, "default", 0.3, ()))
+
+
+def test_hip_lines_do_not_slope_the_roof_of_a_tum() -> None:
+    """Tum không ghi độ dốc vẫn nhận mái bằng: nét hip của bộ thường thuộc mái bên dưới tum."""
+    views = [*_stack(*_TWO), _view("t0", "MẶT BẰNG TUM", "+6.600", position=2)]
+    proposal = propose_building(views, roofs=[_view("r0", _ROOF_PLAN)], order_known=True, hip_views=["r0"])
+    assert [roof.form.value for roof in proposal.roofs] == ["flat", "flat"]
+
+
 def test_pitch_below_the_material_minimum_is_hinted() -> None:
     """Ngói ở 15 % (8,5°) thấp hơn ngưỡng 2½:12: gợi ý M-09 kèm ngưỡng."""
     assert hits(_roofed("MÁI NGÓI", "i=15%"), "M-09") == [(("f1",), (8.5, 11.8, "tile"))]

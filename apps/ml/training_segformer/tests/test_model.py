@@ -118,6 +118,7 @@ def test_load_base_model__hf_offline_env_forced() -> None:
             "import apps.ml.training_segformer.model",
             "import huggingface_hub.constants as c",
             "assert os.environ['HF_HUB_OFFLINE'] == '1' and os.environ['TRANSFORMERS_OFFLINE'] == '1'",
+            "assert os.environ['USE_HUB_KERNELS'] == '0'",
             "assert c.HF_HUB_OFFLINE is True",
         ]
     )

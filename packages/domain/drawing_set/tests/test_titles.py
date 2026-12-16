@@ -134,6 +134,8 @@ _TITLES = [
     ("MAËT ÑÖÙNG CHÍNH ( COÙ SAÂN THÖÔÏNG )", "elevation", None, None, "plain"),
     ("SITE PLAN", "site", None, None, "plain"),
     ("MẶT BẰNG TỔNG THỂ", "site", None, None, "plain"),
+    ("MẶT BẰNG ĐỊNH VỊ CÔNG TRÌNH (LÔ GÓC)", "site", None, None, "plain"),
+    ("MẶT BẰNG ĐỊNH VỊ TƯỜNG TẦNG 1", "plan", 1, "tang", "plain"),
     ("CHI TIẾT CỬA ĐI D1", "detail", None, None, "other"),
     ("CHI TIẾT CẦU THANG", "detail", None, None, "other"),
     ("CHI TIẾT CỬA", "detail", None, None, "other"),
@@ -513,6 +515,19 @@ def test_pick_title_keeps_vietnamese_detail(text: str, kind: str, storey: object
     assert info is not None
     assert (info.kind, info.storey) == (kind, storey)
     assert view_kind([*SMALL, line(text, 300, 500, 900, 560)], SIZE).kind == kind
+
+
+@pytest.mark.parametrize("text", ["tren cau thang", "HANH LANG", "HANG MUC", "O KINH LAY SANG", "phia tren", "THANG 1"])
+def test_vietnamese_notes_do_not_become_storey_titles(text: str) -> None:
+    """Âm tiết thật cách TANG/TRET một chữ giữ nguyên: ghi chú không thành tên mặt bằng, "tầng trệt" giả."""
+    assert titles._better(text) == text
+    assert parse_title(text) is None
+
+
+def test_real_word_is_still_repaired_in_the_storey_slot() -> None:
+    """Sau BANG và trước một số thì đó là chữ TẦNG đọc sai, dù trùng một âm tiết thật."""
+    assert titles._better("MAT BANG LANG 2") == "MAT BANG TANG 2"
+    assert titles._snap("MAT HANG TANG 1") == "MAT BANG TANG 1"
 
 
 def test_snap_still_repairs_ocr_damage() -> None:

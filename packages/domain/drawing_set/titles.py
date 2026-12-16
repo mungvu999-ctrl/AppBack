@@ -181,6 +181,9 @@ _EN_PLAN_WORD = re.compile(r"\bPLAN\b|FLOOR|\bROOF\b")
 _DETAIL = re.compile(r"CHI TIET|\bDETAIL")
 _ROOF = re.compile(r"\bROOF|\bMAI\b")
 _SITE = re.compile(r"\bSITE\b|LOCATION|KHU DAT|THUA DAT|TONG THE|TONG MAT BANG")
+# "MẶT BẰNG ĐỊNH VỊ CÔNG TRÌNH" là khu đất; "ĐỊNH VỊ TƯỜNG TẦNG 1" nêu tầng nên vẫn là mặt bằng tầng đó.
+_SETTING_OUT = re.compile(r"\bDINH VI\b")
+_STOREY_WORD = re.compile(r"\b(?:TANG|LAU|TRET|TUM|LUNG|HAM)\b")
 _BASEMENT = re.compile(r"\bHAM\b|BASEMENT|CELLAR|UNDERGROUND")
 _TUM = re.compile(r"\bTUM\b")
 _ATTIC = re.compile(r"\bAP MAI\b|ATTIC")
@@ -224,7 +227,7 @@ def _kind_of(n: str) -> Kind | None:
         return "other"
     if not (_VN_PLAN_WORD.search(n) or _EN_PLAN_WORD.search(n)):
         return "detail" if _DETAIL.search(n) else None
-    if _SITE.search(n):
+    if _SITE.search(n) or (_SETTING_OUT.search(n) and not _STOREY_WORD.search(n)):
         return "site"
     if _ROOF.search(n) and not (_TUM.search(n) or _ATTIC.search(n) or _TERRACE.search(n)):
         return "roof"
@@ -341,6 +344,8 @@ _VOCAB_TEXT = (
     " FOURTH FIFTH SIXTH MAIN LEVEL"
 )
 _VOCAB = frozenset(_VOCAB_TEXT.split())
+# Âm tiết tiếng Việt thật cách TANG/TRET/PLAN một chữ: "hành lang", "trên cầu thang", "hạng mục", "lấy sáng".
+_REAL_WORDS = frozenset(("HANG", "LANG", "THANG", "TRANG", "SANG", "NANG", "DANG", "VANG", "MANG", "TREN", "PHAN"))
 _VOWEL_DROPS = (
     (re.compile(r"\bM\w?T ?BNG"), "MAT BANG"),
     (re.compile(r"\bM\w?T ?D\w?NG ?TR\w?C?"), "MAT DUNG TRUC"),
@@ -400,12 +405,16 @@ def _near_keys(word: str) -> tuple[str, ...]:
 def _snap_word(word: str, prev: str, nxt: str) -> str:
     """Từ khoá cách `word` một lần sửa (từ >= 3 chữ), không thì giữ nguyên; `prev`/`nxt` là từ lân cận.
 
-    Từ đã là từ thật của bộ đọc (`_VOCAB`, ví dụ TIET) không bao giờ bị sửa.
+    Từ đã là từ thật của bộ đọc (`_VOCAB`, ví dụ TIET) không bao giờ bị sửa. Âm tiết tiếng Việt thật (`_REAL_WORDS`)
+    chỉ thành từ khoá tầng khi ngay sau BANG và trước một số ("MAT BANG LANG 2" là tầng 2).
     """
     if len(word) < 3 or word in _VOCAB:
         return word
+    storey_slot = prev == "BANG" and nxt[:1].isdigit()
     for key in _near_keys(word):
         if len(word) == 3 and not nxt[:1].isdigit():
+            continue
+        if word in _REAL_WORDS and key not in _NEED_MAT and not storey_slot:
             continue
         after_mat = _near_by_one_edit(prev, "MAT") and len(prev) <= 4
         if key in _NEED_MAT and not after_mat and not (key == "BANG" and _near_by_one_edit(nxt, "TANG")):

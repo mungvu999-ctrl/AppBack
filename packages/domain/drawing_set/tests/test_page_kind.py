@@ -238,6 +238,13 @@ def test_cover_does_not_override_confirmed_title_or_crowded_page() -> None:
 
 
 # ---------------------------------------------------------------- cốt không đủ làm dấu hiệu đứng
+def test_floor_plan_with_room_and_balcony_levels_keeps_its_title() -> None:
+    """Cốt phòng, WC, ban công của một sàn cộng ±0.000 của bảng ký hiệu: hai sàn, vẫn là mặt bằng (KIEM-8-CAN căn 3)."""
+    title = line("MAT BANG TANG 2", 800, 1000, 1200, 1040)
+    got = classify_page([title, *filler(30), *stack("±0.000", "+3.900", "+3.880", "+3.800")], SIZE)
+    assert (got.kind, got.confidence, got.reason) == ("plan", 0.85, "TITLE_WEAK_AGREE")
+
+
 @pytest.mark.parametrize(
     "values",
     [("±0.000", "±0.000", "±0.000", "-0.050"), ("+0.000", "+0.450", "+0.900"), ("+0.000", "+3.600")],

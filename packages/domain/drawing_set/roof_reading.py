@@ -7,12 +7,14 @@ hay cốt parapet: muốn ghép từ khoá với con số phải biết vị tr�
 ghi ở `changes/NHA-05b.md`).
 """
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
 from packages.domain.drawing_set.level_words import level_role
+from packages.domain.drawing_set.levels import levels_from_texts
 from packages.domain.drawing_set.proposal import SectionView
 from packages.domain.drawing_set.slope import Slope, parse_slope
 from packages.domain.drawing_set.titles import OcrText, fold
@@ -92,11 +94,14 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
     material: MaterialRead | None = None
     drains = False
     for source, view_ids, texts in pages:
+        ground = max((mark.y for mark in levels_from_texts(texts)), default=math.inf)
         for item in texts:
             folded = fold(item.text)
             slope = _slope(item.text, folded)
             if slope is not None and source == "section" and slope.ambiguous:
                 slope = None  # `1:2`, `1:5` trên mặt cắt thường là tỉ lệ của chi tiết
+            if slope is not None and source == "section" and slope.notation == "in_12" and item.box[1] > ground:
+                slope = None  # dưới cốt thấp nhất là khung tên: "12 / 12" là số tờ, không phải dốc 45°
             if slope is not None and (source not in best or _rank(slope) > _rank(best[source].slope)):
                 best[source] = PitchRead(slope, source, view_ids)
             name = next((name for name, pattern in _MATERIALS if pattern.search(folded)), None)

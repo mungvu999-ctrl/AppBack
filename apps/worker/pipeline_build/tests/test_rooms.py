@@ -20,6 +20,7 @@ from apps.worker.pipeline_build.rooms import (
     _merge_fragments,
     _open_space_labels,
     _outline_points,
+    _rim_outlines,
     build_furniture,
     build_rooms,
     room_confidence,
@@ -712,6 +713,18 @@ def test_window_box_closes_glass_partition_from_a_stub_inside_it(fake_clock: Fak
     window = (DetectionPx(label="window", box=_box(0, 1950, 3000, 2050), confidence=0.7),)
     assert len(_rooms_of(walls, (), fake_clock)) == 1
     assert len(_rooms_of(walls, window, fake_clock)) == 2
+
+
+@pytest.mark.parametrize(("depth_mm", "strips"), [(400, 0), (1500, 1)])
+def test_rim_strip_thinner_than_a_railing_depth_is_not_a_loggia(depth_mm: int, strips: int) -> None:
+    """Dải kín ba mặt sau nhà sâu 1,5 m là lô gia; sâu 0,4 m chỉ là mép vỏ phình ra nên không thành phòng."""
+    back = 4000 + depth_mm
+    shell = [(0, 0), (6000, 0), (6000, 4000), (0, 4000), (0, 0)]
+    rail = [(0, 4000), (0, back), (6000, back), (6000, 4000)]
+    lines = [shapely.LineString(pair) for path in (shell, rail) for pair in itertools.pairwise(path)]
+    room = [Point(x=x, y=y) for x, y in shell[:-1]]
+
+    assert len(_rim_outlines(lines, [room])) == strips
 
 
 def test_walled_rim_strip_becomes_a_loggia(fake_clock: FakeClock) -> None:

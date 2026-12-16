@@ -5,7 +5,7 @@ Gương `classify()` của `F:/runs/dwglab/muc3/kernel/classify.py` (tên hình 
 dùng lại `titles.pick_title`/`parse_title` của HS-01 cho phần chữ. Số đo: `changes/K-14.md`.
 
 Khác kernel có chủ ý:
- * Dấu hiệu cốt đứng đòi thêm sự khác nhau về giá trị: >= 3 cốt phân biệt (làm tròn 0,1 m), trải >= 2,5 m và
+ * Dấu hiệu cốt đứng đòi thêm sự khác nhau về giá trị: >= 3 sàn (cốt cách nhau dưới 0,12 m là một), trải >= 2,5 m và
    trải dọc >= 0,35 chiều cao trang. Kernel chỉ đếm >= 3 cốt trải dọc, nên mặt bằng có vài dấu "±0.000" rải rác
    dễ bị coi là mặt cắt.
  * Cầu thang/cửa/cửa sổ/phòng/tường đến từ bộ dò của pipeline (`PageGeometry`), không phải nhãn đáp án như kernel.

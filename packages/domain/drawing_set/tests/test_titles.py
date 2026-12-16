@@ -135,7 +135,11 @@ _TITLES = [
     ("SITE PLAN", "site", None, None, "plain"),
     ("MẶT BẰNG TỔNG THỂ", "site", None, None, "plain"),
     ("MẶT BẰNG ĐỊNH VỊ CÔNG TRÌNH (LÔ GÓC)", "site", None, None, "plain"),
+    ("MẶT BẰNG ĐỊNH VỊ CỘT", "site", None, None, "plain"),
     ("MẶT BẰNG ĐỊNH VỊ TƯỜNG TẦNG 1", "plan", 1, "tang", "plain"),
+    ("MẶT BẰNG ĐỊNH VỊ TƯỜNG TANG2", "plan", 2, "tang", "plain"),
+    ("MẶT BẰNG ĐỊNH VỊ TƯỜNG SÂN THƯỢNG", "plan", "roof_terrace", None, "plain"),
+    ("MẶT BẰNG ĐỊNH VỊ XÀ GỒ MÁI", "roof", None, None, "plain"),
     ("CHI TIẾT CỬA ĐI D1", "detail", None, None, "other"),
     ("CHI TIẾT CẦU THANG", "detail", None, None, "other"),
     ("CHI TIẾT CỬA", "detail", None, None, "other"),
@@ -517,11 +521,33 @@ def test_pick_title_keeps_vietnamese_detail(text: str, kind: str, storey: object
     assert view_kind([*SMALL, line(text, 300, 500, 900, 560)], SIZE).kind == kind
 
 
-@pytest.mark.parametrize("text", ["tren cau thang", "HANH LANG", "HANG MUC", "O KINH LAY SANG", "phia tren", "THANG 1"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tren cau thang",
+        "HANH LANG",
+        "HANG MUC",
+        "O KINH LAY SANG",
+        "phia tren",
+        "THANG 1",
+        "DEN TREO TUONG",
+        "SON MAU VANG NHAT",
+        "GACH 600X600 MAU SANG",
+        "SAT TREN Y 12 A 60",
+    ],
+)
 def test_vietnamese_notes_do_not_become_storey_titles(text: str) -> None:
     """Âm tiết thật cách TANG/TRET một chữ giữ nguyên: ghi chú không thành tên mặt bằng, "tầng trệt" giả."""
     assert titles._better(text) == text
     assert parse_title(text) is None
+
+
+def test_setting_out_title_takes_the_storey_on_the_next_line() -> None:
+    """Tên hai dòng "MẶT BẰNG ĐỊNH VỊ TƯỜNG" / "TẦNG 2": mặt bằng tầng 2, không phải khu đất."""
+    title = line("MAT BANG DINH VI TUONG", 300, 500, 900, 560)
+    info = parse_title(pick_title([*SMALL, title, line("TANG 2", 500, 575, 700, 630)], SIZE).text)
+    assert info is not None
+    assert (info.kind, info.storey) == ("plan", 2)
 
 
 def test_real_word_is_still_repaired_in_the_storey_slot() -> None:

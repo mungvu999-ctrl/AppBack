@@ -85,13 +85,23 @@ def test_real_views_accuracy_and_no_silent_error(geometry: bool, min_rate: float
     assert right >= min_rate * len(views), (right, len(views))
 
 
-@pytest.mark.parametrize("vid", ["DM-457__f08_section", "DM-457__f09_section", "DM-457__f10_section"])
-def test_misread_note_title_is_overridden_by_level_stack(vid: str) -> None:
-    """Mặt cắt không tên: "SIKA FLOOR" bị chọn làm tên (FLOOR -> mặt bằng) nhưng chồng cốt đứng thắng."""
+@pytest.mark.parametrize(
+    ("vid", "reason"),
+    [
+        ("DM-457__f08_section", "TITLE_OVERRIDDEN_BY_LEVELS"),
+        ("DM-457__f09_section", "CONTENT_ONLY"),
+        ("DM-457__f10_section", "CONTENT_ONLY"),
+    ],
+)
+def test_untitled_section_with_level_stack_is_not_a_plan(vid: str, reason: str) -> None:
+    """Mặt cắt không tên. f08: "SIKA FLOOR" bị chọn làm tên (FLOOR -> mặt bằng) nhưng chồng cốt đứng thắng.
+
+    f09, f10: ghi chú "mau vang sang" từng bị sửa thành tên giả "MAT BANG SANG"; nay không có tên, chồng cốt tự quyết.
+    """
     for geometry in (False, True):
         got = _classify(vid, geometry=geometry)
         assert got.kind in ("section", "elevation")
-        assert got.reason == "TITLE_OVERRIDDEN_BY_LEVELS"
+        assert got.reason == reason
         assert got.confidence < 0.7
 
 

@@ -4,12 +4,17 @@ Dữ liệu tổng hợp: căn nhà mẫu của `packages/testing/factories/stac
 đáp án đúng biết trước. Chưa đo trên tầng thật ở đây (xem `changes/NHA-11a.md`).
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from packages.domain.spatial.model import SpatialLayer
-from packages.testing.factories.stacking import house, wall
-from packages.vision.stacking.floors import MAX_SIDE_MM, MM_PER_PX, Frame, frame, observe, stack_floors
+from packages.testing.factories.stacking import XY, house, shifted, wall
+from packages.vision.stacking import floors
+from packages.vision.stacking.floors import MAX_SIDE_MM, MM_PER_PX, Frame, fine_shift, frame, observe, stack_floors
+from packages.vision.stacking.pair import stack_pair
 
 LOW, UP = "L-0000000001", "L-0000000002"
 
@@ -77,3 +82,58 @@ def test_stack_floors_has_no_answer_for_an_empty_floor_or_an_oversized_frame() -
     far, axes = house(UP, dx=MAX_SIDE_MM, suffix="U")
     result = stack_floors(lower, (far, axes))
     assert (result.shift_mm, result.confidence) == (None, 0.0)
+
+
+def test_stack_floors_refines_below_the_check_grid() -> None:
+    """Độ dời lẻ (13, 338), tường theo cả hai hướng → trong 5 mm ở cả hai trục; mọi trường khác giữ như `stack_pair`."""
+    lower = house(LOW)
+    upper = house(UP, dx=-13, dy=-338, suffix="U")
+    result = stack_floors(lower, upper)
+    assert result.shift_mm is not None
+    assert abs(result.shift_mm[0] - 13) <= 5
+    assert abs(result.shift_mm[1] - 338) <= 5
+    box = frame(lower[0], upper[0])
+    assert box is not None
+    raw = stack_pair(observe(*lower, box), observe(*upper, box))
+    assert raw.shift_mm is not None
+    assert replace(result, shift_mm=raw.shift_mm) == raw
+
+
+def test_fine_shift_keeps_the_grid_answer_without_enough_matched_wall() -> None:
+    """Chỉ 1 m tường khớp (< `FINE_MIN_POINTS` điểm trong 150 mm) → giữ đáp án lưới dù dời 15 mm khớp hơn; 7 m: dời."""
+    lower, _ = house(LOW)
+    stub = SpatialLayer(walls=(wall(UP, 1, (-15, 1000), (-15, 2000)),), openings=(), rooms=(), furniture=())
+    assert fine_shift(lower, stub, (0, 0)) == (0, 0)
+    longer = SpatialLayer(walls=(wall(UP, 1, (-15, 1000), (-15, 8000)),), openings=(), rooms=(), furniture=())
+    assert fine_shift(lower, longer, (0, 0)) == (15, 0)
+
+
+def test_fine_shift_thins_samples_on_a_floor_with_many_walls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """300 tường: số cặp điểm - đoạn mỗi ứng viên không quá trần, đáp án vẫn đúng độ dời thật."""
+    segments = [((x, y), (x + 1500, y + 900 * (x % 2))) for x in range(0, 30000, 2001) for y in range(0, 40000, 2000)]
+    lower, upper = _layer(LOW, segments, 0, 0), _layer(UP, segments, -15, 10)
+    pairs: list[int] = []
+    real = floors._nearest
+
+    def counted(points: NDArray[np.float64], segs: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Đếm số cặp của mỗi lượt chấm."""
+        pairs.append(len(points) * len(segs))
+        return real(points, segs)
+
+    monkeypatch.setattr(floors, "_nearest", counted)
+    assert fine_shift(lower, upper, (0, 0)) == (15, -10)
+    assert max(pairs) <= floors.FINE_MAX_PAIRS
+
+
+def _layer(level_id: str, segments: list[tuple[XY, XY]], dx: int, dy: int) -> SpatialLayer:
+    """Lớp chỉ có tường theo `segments`, dời (dx, dy) mm."""
+    walls = tuple(wall(level_id, i, shifted(a, dx, dy), shifted(b, dx, dy)) for i, (a, b) in enumerate(segments))
+    return SpatialLayer(walls=walls, openings=(), rooms=(), furniture=())
+
+
+def test_fine_shift_does_not_let_the_minority_axis_drift() -> None:
+    """Sáu tường ngang dài, hai tường đứng ngắn: x vẫn đúng (trung vị để x trôi); đáp án gốc lẻ (3, -7) vẫn dò được."""
+    rows = [((0, y), (10000, y)) for y in range(0, 6000, 1000)]
+    segments = [*rows, ((3000, 0), (3000, 1000)), ((7000, 2000), (7000, 3000))]
+    lower, upper = _layer(LOW, segments, 0, 0), _layer(UP, segments, -18, 12)
+    assert fine_shift(lower, upper, (3, -7)) == (18, -12)

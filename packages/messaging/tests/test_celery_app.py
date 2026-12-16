@@ -28,6 +28,7 @@ from packages.messaging.celery_app import (
     queue_for,
     reset_producer_app,
     route_task,
+    send_periodic_now,
     send_task,
     start_metrics_exporter,
     stop_metrics_exporter,
@@ -232,6 +233,39 @@ def test_send_task_countdown_sets_an_eta_and_default_sends_none(messaging_env: N
     finally:
         client.delete(*QUEUES)
         client.close()
+
+
+def test_send_periodic_now_queues_one_argless_message_on_the_prefix_queue(messaging_env: None) -> None:
+    """`send_periodic_now` đặt đúng một thông điệp không đối số lên hàng theo tiền tố, như beat gửi."""
+    client = broker_redis_sync(get_messaging_settings())
+    try:
+        client.delete(*QUEUES)
+        send_periodic_now("default.drawing_set.assemble")
+
+        (raw,) = client.lrange(DEFAULT_QUEUE, 0, -1)
+        message = json.loads(raw)
+        assert message["headers"]["task"] == "default.drawing_set.assemble"
+        assert message["headers"]["eta"] is None
+        assert client.llen("pipeline.cpu") == 0
+    finally:
+        client.delete(*QUEUES)
+        client.close()
+
+
+def test_send_periodic_now_reports_an_unreachable_broker_as_dependency_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C13: broker không nối được → 503 + `retry_after`, như `send_task`."""
+    monkeypatch.setenv("REDIS_BROKER_URL", refused_url("redis"))
+    monkeypatch.setenv("REDIS_CACHE_URL", refused_url("redis"))
+    reset_messaging_settings_cache()
+    reset_producer_app()
+
+    with pytest.raises(AppError) as caught:
+        send_periodic_now("default.drawing_set.assemble")
+
+    assert caught.value.code is DEPENDENCY_UNAVAILABLE
+    reset_messaging_settings_cache()
 
 
 def test_send_task_reports_an_unreachable_broker_as_dependency_unavailable(

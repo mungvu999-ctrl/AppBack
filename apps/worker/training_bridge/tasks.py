@@ -25,7 +25,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.admin_ml_registry.registry import register_trained_version, request_evaluation, set_evaluation
-from apps.worker.training_bridge.errors import MODEL_CHECKSUM_MISMATCH, TRAINING_METRICS_MISSING
+from apps.worker.training_bridge.errors import (
+    MODEL_CHECKSUM_MISMATCH,
+    TRAINING_HEARTBEAT_LOST,
+    TRAINING_METRICS_MISSING,
+)
 from apps.worker.training_bridge.messages import trained_version_label
 from apps.worker.training_bridge.settings import get_training_settings
 from packages.core.clock import Clock, SystemClock
@@ -45,6 +49,7 @@ from packages.ml_contracts.payloads import (
     TrainingMetricsPayload,
 )
 from packages.storage.port import ObjectInfo, ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 
 async def arm_cancel_key(job_id: str) -> None:
@@ -67,6 +72,11 @@ HEARTBEAT_TASK: Final = "default.training_bridge.heartbeat"
 METRICS_TASK: Final = "default.training_bridge.metrics"
 LOG_TASK: Final = "default.training_bridge.log"
 FINISHED_TASK: Final = "default.training_bridge.finished"
+FINISHED_BACKOFF_S: Final = (10, 60, 300, 900, 1800)
+"""Bậc lùi riêng của `finished` (~51 phút, thang mặc định chỉ ~6 phút): đây là thông điệp duy nhất mang kết quả của
+cả lượt huấn luyện, hết lượt là mất bản model. Lịch mất nhịp tim có thể chốt job trước lượt thử lại thành công;
+`_sweep_verdict_revisable` cho `finished(succeeded)` muộn sửa lại phán đoán đó (NO-811) — thang này (~51 phút) phải
+nằm trong `training_purge_after_s` (mặc định 1 giờ) để trọng số chưa bị dọn."""
 EVALUATION_DONE_TASK: Final = "default.training_bridge.evaluation_done"
 
 WEIGHTS_FORMAT: Final = "onnx"
@@ -111,7 +121,7 @@ async def run_training_heartbeat(
 ) -> None:
     """Một nhịp tim: `queued` → `running`, `running|cancelling` → mốc nhịp + `current_epoch`.
 
-    `current_epoch` chỉ tiến (`max`): thứ tự giao không được bảo đảm (CASE §4 J02) nên một
+    `current_epoch` chỉ tiến (`max`): thứ tự giao không được bảo đảm (case J02) nên một
     nhịp cũ tới sau không được kéo tiến trình lùi. `epoch` ngoài `0…epochs` là payload hỏng.
     """
     async with session_scope(sessionmaker) as db:
@@ -329,6 +339,24 @@ async def _finish_succeeded(
     job.result_model_version_id = version_id
 
 
+def _sweep_verdict_revisable(job: TrainingJobRow, payload: TrainingFinishedPayload, clock: Clock) -> bool:
+    """`finished(succeeded)` muộn được ghi đè `failed` `TRAINING_HEARTBEAT_LOST` không (NO-811).
+
+    Runner trả claim khi gửi `finished`, nhịp tim ngừng, nên một `finished` phải thử lại quá
+    `training_heartbeat_timeout_s` thua lịch quét, lịch chốt `failed` theo **phán đoán** "runner
+    chết". Kết quả thật của runner thắng phán đoán đó khi trọng số chắc còn: artifact chưa dọn
+    và `ended_at` còn trong `training_purge_after_s`. Không đua với lịch dọn: lịch đó giữ chỗ
+    (`artifacts_purged_at`) dưới khoá hàng **trước** khi xoá (`jobs._purge_one`), hàm này đọc job
+    dưới `FOR UPDATE` — bên nào commit trước, bên kia thấy và lùi. Mọi trạng thái cuối khác giữ
+    luật J06 (bỏ `finished` thừa).
+    """
+    if payload.status != "succeeded" or job.status != "failed" or job.failure_code != TRAINING_HEARTBEAT_LOST:
+        return False
+    purge_after = timedelta(seconds=get_training_settings().training_purge_after_s)
+    # CHECK của bảng: trạng thái cuối luôn có `ended_at`.
+    return job.artifacts_purged_at is None and clock.now() - cast("datetime", job.ended_at) < purge_after
+
+
 async def run_finish_training_job(
     sessionmaker: async_sessionmaker[AsyncSession],
     storage: ObjectStorage,
@@ -338,8 +366,10 @@ async def run_finish_training_job(
     """Chốt một job; `stat` chạy **trước** giao dịch (K36: không giữ kết nối DB khi chạm kho).
 
     Job đã kết thúc → đặt lại `cancel_key` rồi bỏ: một `finished` tới hai lần không được ghi
-    lại bản model hay đổi mã lỗi đã chốt (J06). `succeeded` khi job đang `cancelling` thành
-    `cancelled` — người dùng đã huỷ, trọng số của lượt đó bị bỏ.
+    lại bản model hay đổi mã lỗi đã chốt (J06). Ngoại lệ duy nhất: `succeeded` muộn sửa lại
+    `TRAINING_HEARTBEAT_LOST` do lịch quét đoán (`_sweep_verdict_revisable`, NO-811).
+    `succeeded` khi job đang `cancelling` thành `cancelled` — người dùng đã huỷ, trọng số của
+    lượt đó bị bỏ.
     """
     info = await storage.stat(payload.weights_key) if payload.status == "succeeded" and payload.weights_key else None
     async with session_scope(sessionmaker) as db:
@@ -347,7 +377,9 @@ async def run_finish_training_job(
         if job is None:
             _ignore(FINISHED_TASK, payload.job_id, "job_missing")
             return
-        if job.status in FINISHED_STATUSES:
+        if _sweep_verdict_revisable(job, payload, clock):
+            _log.warning("training_heartbeat_lost_revised", extra={"job_id": job.id})
+        elif job.status in FINISHED_STATUSES:
             await arm_cancel_key(job.id)
             _ignore(FINISHED_TASK, job.id, "job_finished", status=job.status)
             return
@@ -373,18 +405,6 @@ async def run_record_model_evaluation(
         )
     if not written:
         _log.info("training_evaluation_skipped", extra={"version_id": payload.version_id, "status": payload.status})
-
-
-def open_storage(clock: Clock) -> ObjectStorage:
-    """Kho thật của tiến trình worker; `None` cho `CoreSettings` vì worker không ký URL (NO-085).
-
-    `minio` nhập trễ: nó là phụ thuộc nặng mà mọi lượt dò module `apps.worker.*` phải nạp nếu
-    nhập ở đầu file (khuôn `apps/worker/datasets/tasks.py`).
-    """
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
 
 
 def _on_job_failed(payload: TrainingHeartbeatPayload | TrainingMetricsPayload | TrainingLogPayload, code: str) -> None:
@@ -424,11 +444,13 @@ async def record_training_log(payload: TrainingLogPayload) -> None:
     await run_training_log(worker_sessionmaker(), SystemClock(), payload)
 
 
-@define_task(name=FINISHED_TASK, payload=TrainingFinishedPayload, on_failed=_on_finished_failed)
+@define_task(
+    name=FINISHED_TASK, payload=TrainingFinishedPayload, on_failed=_on_finished_failed, backoff=FINISHED_BACKOFF_S
+)
 async def finish_training_job(payload: TrainingFinishedPayload) -> None:
     """Task mỏng: kho thật + `worker_sessionmaker()` rồi gọi lõi."""
     clock = SystemClock()
-    await run_finish_training_job(worker_sessionmaker(), open_storage(clock), clock, payload)
+    await run_finish_training_job(worker_sessionmaker(), open_worker_storage(clock), clock, payload)
 
 
 @define_task(name=EVALUATION_DONE_TASK, payload=EvaluationDonePayload, on_failed=_on_evaluation_failed)

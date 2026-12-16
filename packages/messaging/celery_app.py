@@ -15,11 +15,13 @@ from typing import Any, Final
 
 import kombu.exceptions
 from celery import Celery
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import setup_logging, worker_process_init, worker_process_shutdown
 from celery.utils.log import current_process_index  # type: ignore[attr-defined]  # celery-types 0.26 thiếu hàm này
 from pydantic import BaseModel
 
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
+from packages.core.logging import configure_logging
+from packages.core.settings import LogSettings
 from packages.messaging.redis import DEPENDENCY_ERRORS, DEPENDENCY_RETRY_AFTER, ProcessLocal
 from packages.messaging.settings import MessagingSettings, get_messaging_settings
 from packages.observability.exporter import MetricsExporter, start_exporter
@@ -100,6 +102,17 @@ def create_celery(name: str, settings: MessagingSettings | None = None) -> Celer
     )
     os.environ[AFTER_COMMIT_INLINE_ENV] = "1"
     return app
+
+
+@setup_logging.connect
+def install_masked_logging(**_: object) -> None:
+    """Log của worker/beat đi qua handler đã che của `packages.core.logging`, theo `LOG_LEVEL`/`LOG_JSON` (NHA-41).
+
+    Có receiver thì Celery bỏ hẳn phần tự cấu hình logger gốc (định dạng riêng, mất `extra`, không che bí mật).
+    Gắn ở đây để `worker` và `ml` cùng nhận (R-07); `LogSettings` chứ không `CoreSettings` vì ảnh `ml` không cầm
+    `SECRET_KEY`. Worker thử của pytest gỡ receiver này trong lúc dựng (`packages/testing/fixtures/messaging.py`).
+    """
+    configure_logging(LogSettings())
 
 
 _exporter: MetricsExporter | None = None
@@ -194,15 +207,19 @@ def reset_producer_app() -> None:
     _producer.reset()
 
 
-def send_task(name: str, payload: BaseModel) -> None:
+def send_task(name: str, payload: BaseModel, *, countdown: float | None = None) -> None:
     """Gửi một task theo tên; hàng đợi suy từ tiền tố (BE-00 §7).
 
     Gọi **sau khi commit** (`on_after_commit`, K17): worker có thể nhận thông điệp
     trước khi giao dịch của người gửi kết thúc. Broker không nối được → 503
     `DEPENDENCY_UNAVAILABLE`, task gọi nó thử lại như lỗi tạm (J02).
+
+    `countdown` (giây, tuỳ chọn): task chạy sớm nhất sau ngần ấy giây (ETA của Celery; worker giữ thông điệp
+    chưa ack tới hạn, nên phải nhỏ hơn `celery_visibility_timeout_s` để khỏi bị giao lại). Task nhận nó phải
+    idempotent — giao lặp vẫn có thể xảy ra (NO-565: `drawing_set.publish` trễ làm lưới an toàn).
     """
     body: Mapping[str, object] = payload.model_dump(mode="json")
     try:
-        producer_app().send_task(name, args=[body], queue=queue_for(name), retry=False)
+        producer_app().send_task(name, args=[body], queue=queue_for(name), retry=False, countdown=countdown)
     except BROKER_CONNECTION_ERRORS as exc:
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=DEPENDENCY_RETRY_AFTER) from exc

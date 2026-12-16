@@ -14,7 +14,7 @@ from apps.api.core.wire import WireModel, WireRequest
 from apps.api.project_settings.read import ProjectSettingsValue
 from packages.core.text import clean_text
 
-BuildingType = Literal["residential", "commercial", "industrial", "mixed", "other"]
+BuildingType = Literal["residential", "commercial", "industrial", "office", "mixed", "other"]  # office: BUG-58
 LengthUnit = Literal["mm", "m"]
 SceneStyle = Literal["am-ap", "hien-dai-sang", "go-am", "toi-gian", "sang-trong-toi"]
 

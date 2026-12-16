@@ -57,6 +57,7 @@ from packages.ml_contracts.artifacts import ObjectsResult, encode_mask, objects_
 from packages.ml_contracts.datasets import DATASET_MAX_BYTES, SampleMeta, split_for
 from packages.storage.keys import dataset_version_prefix
 from packages.storage.port import ObjectStorage
+from packages.storage.settings import open_worker_storage
 from packages.vision.preprocess.sniff import sniff_kind
 
 if TYPE_CHECKING:
@@ -521,7 +522,8 @@ async def run_build_dataset_version(
     `sample_max_bytes` chỉ để test hạ trần dataset xuống vài trăm byte; đường thật luôn dùng
     `DATASET_MAX_BYTES` của `ml_contracts` (một trần, một nguồn).
     """
-    lock = SafeLock(safe_redis(), f"datasets:build:{version_id}", ttl_ms=LOCK_TTL_MS)
+    client = safe_redis()  # dựng mới mỗi lượt nên đóng trong `finally` (R-24)
+    lock = SafeLock(client, f"datasets:build:{version_id}", ttl_ms=LOCK_TTL_MS)
     try:
         async with lock.hold(LOCK_RENEW_MS) as token:
             await _build_held(
@@ -536,6 +538,8 @@ async def run_build_dataset_version(
         _log.info("dataset_build_busy", extra={"version_id": version_id})
     except (LockLost, _StoppedError) as exc:
         _log.warning("dataset_build_stopped", extra={"version_id": version_id, "reason": type(exc).__name__})
+    finally:
+        await client.aclose()
 
 
 async def run_fail_dataset_version(
@@ -557,18 +561,6 @@ async def run_fail_dataset_version(
         await storage.delete_prefix(version_prefix(version_id))
 
 
-def open_storage(clock: Clock) -> ObjectStorage:
-    """Kho thật của tiến trình worker; `None` cho `CoreSettings` vì worker không ký URL (NO-085).
-
-    `create_storage` nhập trễ: `minio` là phụ thuộc nặng mà mọi lượt dò module `apps.worker.*`
-    sẽ phải nạp nếu nhập ở đầu file (khuôn `apps/api/library/assets.py`).
-    """
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
-
-
 async def _fail_with_process_resources(version_id: str, code: str) -> None:
     """Chốt `failed` bằng tài nguyên thật của tiến trình, dựng **trong** vòng sự kiện.
 
@@ -576,7 +568,9 @@ async def _fail_with_process_resources(version_id: str, code: str) -> None:
     nên nó không dựng được ở ngoài `runner().run(...)` — gọi ở đó ném `RuntimeError`.
     """
     clock = SystemClock()
-    await run_fail_dataset_version(worker_sessionmaker(), open_storage(clock), clock, version_id=version_id, code=code)
+    await run_fail_dataset_version(
+        worker_sessionmaker(), open_worker_storage(clock), clock, version_id=version_id, code=code
+    )
 
 
 def _on_build_failed(payload: BuildDatasetVersionPayload, code: str) -> None:
@@ -594,5 +588,5 @@ async def build_dataset_version(payload: BuildDatasetVersionPayload) -> None:
     """Hàm task mỏng: dựng tài nguyên thật rồi gọi lõi (khuôn `apps/api/auth_recovery/jobs.py`)."""
     clock = SystemClock()
     await run_build_dataset_version(
-        worker_sessionmaker(), open_storage(clock), clock, version_id=payload.dataset_version_id
+        worker_sessionmaker(), open_worker_storage(clock), clock, version_id=payload.dataset_version_id
     )

@@ -65,6 +65,9 @@ class UploadRow(Base, TimestampMixin):
     """Vùng cắt của tầng trên tờ nhiều mặt bằng: 4 góc TL,TR,BR,BL theo tỉ lệ trang gốc; `NULL` = cả trang."""
     page_auto: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     """#5 không nhận `pageIndex` từ client (BENCH3D-07): #7 được tự chọn trang bản vẽ; `NULL` = lượt cũ, giữ trang."""
+    removed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """Lúc người dùng gỡ bản vẽ của tầng (BUG-59/60, `drawings/remove.py`): N7 bỏ qua, N51 trả 404; `NULL` = chưa gỡ.
+    Cột riêng chứ không thêm giá trị vào `UPLOAD_STATUSES`: tập đó dùng chung với `drawing_sets`."""
     created_by: Mapped[str] = mapped_column(Text)
 
     __table_args__ = (
@@ -126,6 +129,8 @@ class PipelineRunRow(Base, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     ended_at: Mapped[datetime | None] = mapped_column(default=None)
     superseded_by: Mapped[str | None] = mapped_column(Text, default=None)
+    step_ended_at: Mapped[Any] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)
+    """`{bước: ISO giờ xong/hỏng}` (QA-11) — mốc từng bước cho tab Nhật ký; lượt cũ `NULL`."""
 
     __table_args__ = (
         CheckConstraint(one_of("status", RUN_STATUSES), name="status"),

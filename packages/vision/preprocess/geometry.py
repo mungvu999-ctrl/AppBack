@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from packages.domain.spatial.area import js_round
 from packages.vision.preprocess.errors import VisionError
 from packages.vision.preprocess.types import (
     DEFAULT_MAX_PIXELS,
@@ -41,11 +42,6 @@ _HOUGH_THETA_STEPS: Final = 900
 _AXIS_TOLERANCE_PX: Final = 2.0
 
 
-def js_round(value: float) -> int:
-    """`Math.round` của JS (`floor(x + 0.5)`): nửa luôn làm tròn lên, khác `round` của Python."""
-    return math.floor(value + 0.5)
-
-
 @dataclass(frozen=True, slots=True)
 class WorkingImage:
     """Ảnh xám BT.601 thu nhỏ `INTER_AREA` để cạnh dài ≤ 2.000 px (ảnh nhỏ hơn giữ nguyên).
@@ -69,7 +65,7 @@ def working_gray(img: RgbImage) -> WorkingImage:
     return WorkingImage(np.asarray(small, dtype=np.uint8), scale)
 
 
-def _fit_size(width: int, height: int, max_pixels: int) -> tuple[int, int]:
+def fit_size(width: int, height: int, max_pixels: int) -> tuple[int, int]:
     """Kích thước lớn nhất ≤ `max_pixels` giữ gần đúng tỉ lệ; không vượt thì giữ nguyên.
 
     Tính bằng số nguyên (`isqrt`, chia lấy nguyên) nên `rộng · cao ≤ max_pixels` là bất
@@ -90,7 +86,7 @@ def cap_pixels(pixels: NDArray[np.uint8], max_pixels: int) -> tuple[NDArray[np.u
     ghép phép co vào homography. Không vượt trần → trả nguyên mảng vào, `1.0, 1.0`.
     """
     height, width = int(pixels.shape[0]), int(pixels.shape[1])
-    new_w, new_h = _fit_size(width, height, max_pixels)
+    new_w, new_h = fit_size(width, height, max_pixels)
     if (new_w, new_h) == (width, height):
         return pixels, 1.0, 1.0
     resized = cv2.resize(pixels, (new_w, new_h), interpolation=cv2.INTER_AREA)
@@ -390,7 +386,7 @@ def _warp_matrix_to_cap(
     Nhân trái bằng `diag(sx, sy, 1)` tương đương `compose` với phép co, nhưng không
     phải dựng `Homography` trung gian chỉ để vứt đi.
     """
-    out_w, out_h = _fit_size(width, height, max_pixels)
+    out_w, out_h = fit_size(width, height, max_pixels)
     if (out_w, out_h) == (width, height):
         return matrix, width, height
     shrink = np.diag([out_w / width, out_h / height, 1.0])

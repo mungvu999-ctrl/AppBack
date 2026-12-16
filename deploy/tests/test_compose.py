@@ -384,6 +384,20 @@ def test_compose_ml_env_has_no_signing_or_cache_vars(env: str) -> None:
         assert not leaked, f"{env}/{service_name}: không được truyền {leaked}"
 
 
+@pytest.mark.parametrize("env", ENVS)
+def test_compose_ml_reaches_broker_only_as_acl_user(env: str) -> None:
+    """NHA-47: `ml`/`ml-gpu` nối redis-broker bằng `REDIS_ML_BROKER_URL` (người dùng ACL `ml`), không bằng URL
+    `default` của api/worker; redis-broker chạy `broker.sh` dựng ACL, nhận cả hai mật khẩu."""
+    services = _resolved_services(env)
+    for service_name in _ML_SERVICES_BY_ENV[env]:
+        url = (services[service_name].get("environment") or {}).get("REDIS_BROKER_URL", "")
+        assert url.startswith("${REDIS_ML_BROKER_URL:?"), f"{env}/{service_name}: REDIS_BROKER_URL={url!r}"
+    broker = services["redis-broker"]
+    assert broker.get("entrypoint") == ["sh", "/deploy/redis/broker.sh"], f"{env}: redis-broker không dựng ACL"
+    assert {"REDIS_APP_PASSWORD", "REDIS_ML_PASSWORD"} <= set(broker.get("environment") or {})
+    assert "../redis/ml.acl:/deploy/redis/ml.acl:ro" in broker.get("volumes", [])
+
+
 def test_compose_prod_ml_env_file_is_not_appback_env() -> None:
     """`prod` `ml`/`ml-gpu`: `env_file` đúng `/etc/appback/ml.env`, không bao giờ
     `appback.env` (NO-085). Gỡ biến khỏi `environment:` chưa đủ: `env_file` nạp NGUYÊN

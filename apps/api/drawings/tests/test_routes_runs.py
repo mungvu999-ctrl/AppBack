@@ -82,6 +82,10 @@ async def test_drawings_list_pipeline_runs__C01(
     assert top["startedAt"].endswith("Z")
     assert top["updatedAt"].endswith("Z")
     assert "endedAt" not in top  # K33: lượt hỏng không có `endedAt`
+    # QA-11: mốc của bước đã hỏng có mặt; lượt chưa qua bước nào vắng khoá (W2).
+    assert list(top["stepEndedAt"]) == [FIRST_STEP]
+    assert top["stepEndedAt"][FIRST_STEP].endswith("Z")
+    assert "stepEndedAt" not in body["items"][1]
     assert body["items"][2]["supersededBy"] == newer.id
     assert body["items"][1]["step"] == FIRST_STEP
 

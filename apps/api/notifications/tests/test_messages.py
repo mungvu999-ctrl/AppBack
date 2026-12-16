@@ -25,22 +25,6 @@ def test_messages__table() -> None:
     assert messages.project_invite(None) == "Bạn vừa được thêm vào dự án"
     assert messages.ai_completed() == "Hệ thống AI đã xử lý xong bản vẽ"
     assert messages.ai_completed("Chung cư Sông Hàn") == "Dự án Chung cư Sông Hàn: Hệ thống AI đã xử lý xong bản vẽ"
-    assert messages.violation_found(3) == "Phát hiện 3 vi phạm luật ở"
-
-
-@pytest.mark.parametrize(
-    ("count", "text"), [(1, "1"), (999, "999"), (1000, "1.000"), (1234, "1.234"), (1234567, "1.234.567")]
-)
-def test_messages__violation_found_groups_thousands_with_dots(count: int, text: str) -> None:
-    """Từ 1 000 nhóm nghìn bằng dấu chấm."""
-    assert messages.violation_found(count) == f"Phát hiện {text} vi phạm luật ở"
-
-
-@pytest.mark.parametrize("count", [0, -1])
-def test_messages__violation_found_rejects_non_positive(count: int) -> None:
-    """`count < 1` là lỗi lập trình."""
-    with pytest.raises(ValueError, match="count"):
-        messages.violation_found(count)
 
 
 @pytest.mark.parametrize("actor", ["", "   ", ZWSP, RLO + BEL])
@@ -58,7 +42,7 @@ def test_messages__project_invite_cleans_and_nfc_the_name() -> None:
 def test_messages__no_sentence_ends_with_a_label() -> None:
     """FE nối `objectLabel` sau câu, nên không câu nào được kết thúc bằng nhãn truyền vào."""
     sentences = [messages.project_invite(label) for label in LABELS]
-    sentences += [messages.project_invite(None), messages.ai_completed(), messages.violation_found(2)]
+    sentences += [messages.project_invite(None), messages.ai_completed()]
     sentences += [messages.ai_failed(), messages.ai_failed("Chung cư Sông Hàn")]
     assert not any(
         sentence.endswith(label) for sentence in sentences for label in ("Chung cư Sông Hàn", "tầng trệt", "tầng 2")
@@ -85,13 +69,13 @@ def test_messages__ai_completed_cleans_project_name() -> None:
 
 def test_messages__fixed_sentences_start_uppercase() -> None:
     """Luật chữ A6 của FE: câu cố định (không mở bằng tên người) viết hoa chữ đầu."""
-    for sentence in (messages.project_invite(None), messages.ai_completed(), messages.violation_found(1)):
+    for sentence in (messages.project_invite(None), messages.ai_completed()):
         assert sentence[0].isupper(), sentence
 
 
 def test_messages__all_sentences_are_nfc() -> None:
     """Mọi câu ở dạng NFC."""
-    for sentence in (messages.project_invite("Lê Minh"), messages.ai_completed(), messages.violation_found(12)):
+    for sentence in (messages.project_invite("Lê Minh"), messages.ai_completed()):
         assert sentence == nfc(sentence)
 
 

@@ -47,6 +47,7 @@ def _floor_out(row: FloorRow, area_m2: Decimal | None, drawings: Mapping[str, Se
         area_m2=float(round(area_m2, 2)) if area_m2 is not None else None,
         drawings=list(drawings.get(str(row.pk), ())),
         hidden_in_3d=row.hidden_in_3d,
+        is_section=True if row.is_section else None,
     )
 
 
@@ -107,6 +108,19 @@ async def floor_outs_with_pk(
 ) -> list[tuple[int, FloorOut]]:
     """Như `floor_outs` nhưng mỗi tầng đi kèm `FloorRow.pk`, cùng thứ tự và cùng một câu SQL."""
     return (await _load_floor_outs(db, [project_id], floor_pks=floor_pks, app=app))[project_id]
+
+
+async def floor_versions(
+    db: AsyncSession, *, project_id: str, level_ids: Sequence[str] | None = None
+) -> dict[str, int]:
+    """`{level_id: version}` của tầng chưa xoá (BUG-36), lọc `level_ids` nếu có — dây mang nó qua header, không qua
+    `FloorOut`, vì `FloorSchema` của FE là `.strict()`: một khoá mới trong thân làm FE hiện tại hỏng đọc."""
+    stmt = select(FloorRow.level_id, FloorRow.version).where(
+        FloorRow.project_id == project_id, FloorRow.deleted_at.is_(None)
+    )
+    if level_ids is not None:
+        stmt = stmt.where(FloorRow.level_id.in_(level_ids))
+    return {level_id: version for level_id, version in (await db.execute(stmt)).all()}
 
 
 async def get_floor(db: AsyncSession, *, project_id: str, level_id: str, for_update: bool = False) -> FloorRow | None:

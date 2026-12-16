@@ -1343,3 +1343,37 @@ def test_merge_fragments__edge_plus_point_contact_without_long_closers(
     kept = [([Point(x=x, y=y) for x, y in outline], area) for outline, area in pair]
     merged = _merge_fragments(kept, np.array([], dtype=object), (), (), ())
     assert merged == kept
+
+
+def _house(clock: FakeClock, dx: float, width: float, depth: float) -> list[Wall]:
+    """Vỏ nhà kín `width` x `depth` mm, góc trái trên tại (`dx`, 0)."""
+    return [
+        _wall(clock, (dx, 0), (dx + width, 0)),
+        _wall(clock, (dx + width, 0), (dx + width, depth)),
+        _wall(clock, (dx + width, depth), (dx, depth)),
+        _wall(clock, (dx, depth), (dx, 0)),
+    ]
+
+
+def test_gap_closers__side_cluster_frame_not_closed_to_envelope(fake_clock: FakeClock) -> None:
+    """NHA-61, DW-354 trệt: khung chữ U đứng riêng trong nhà (khung gạch chéo quanh sofa tô nhầm thành tường), hai
+    chân dừng cách tường ngoài 1 m (< `ROOM_GAP_CLOSE_MM`). Cụm phụ → không đoạn nối, nhà còn một phòng 40 m²
+    thay vì phòng giả trong khung."""
+    frame = [
+        _wall(fake_clock, (2000, 4000), (2000, 1500)),
+        _wall(fake_clock, (2000, 1500), (4500, 1500)),
+        _wall(fake_clock, (4500, 1500), (4500, 4000)),
+    ]
+    walls = [*_house(fake_clock, 0, 8000, 5000), *frame]
+    assert _gap_closers(walls, ()) == []
+    rooms = build_rooms(walls, (), (), level_id=LEVEL_ID, scaling=_IDENTITY, clock=fake_clock, dropped=Counter())
+    assert [round(room.area_m2) for room in rooms] == [40]
+
+
+def test_gap_closers__main_cluster_is_per_plan_region(fake_clock: FakeClock) -> None:
+    """Tờ hai mặt bằng cách nhau > `FAR_CLUSTER_GAP_MM`: nhà nhỏ là vùng riêng, cụm dài nhất của vùng đó là cụm chính,
+    nên khe chữ T của nó vẫn khép (cụm chính tính trên cả tờ thì nhà nhỏ thành cụm phụ, mất phòng)."""
+    big = _house(fake_clock, 0, 12000, 8000)
+    small = [*_house(fake_clock, 20000, 6000, 3000), _wall(fake_clock, (23000, 500), (23000, 3000))]
+    closers = _gap_closers([*big, *small], ())
+    assert [[tuple(round(v) for v in p) for p in line.coords] for line in closers] == [[(23000, 500), (23000, -1)]]

@@ -1,9 +1,9 @@
 /**
  * Bản đồ `operationId → schema FE` mà H1 dùng để giải response 2xx (B0-07 [2]).
  *
- * Mỗi dòng không phải v2 của BE-BIND §1 (kể cả S1, S2) và §2 có **đúng một** mục;
- * `check.py` hỏng khi thiếu hay thừa mục ("bản đồ đủ"). Hợp đồng cũ lấy theo cột
- * "Schema FE" của BE-BIND, hợp đồng mới theo cột Response của HOP-DONG-MOI §2–§8.
+ * Mỗi dòng hợp đồng (`tools/charter.py`, kể cả S1, S2) có **đúng một** mục;
+ * `check.py` hỏng khi thiếu hay thừa mục ("bản đồ đủ"). Hợp đồng cũ lấy schema FE sẵn có,
+ * hợp đồng mới theo cột Response của HOP-DONG-MOI §2–§8.
  * Module nhập thẳng file (`@/api/schemas/<file>`, HOP-DONG-MOI §9), không qua
  * `export *` của `index.ts`, trừ các schema cũ vốn khai **trong** `index.ts`.
  *
@@ -24,6 +24,7 @@ const INDEX = '@/api/schemas/index';
 const ADMIN_ML = '@/api/schemas/adminMl';
 const USERS = '@/api/schemas/users';
 const VERSIONS = '@/api/schemas/versions';
+const DRAWING_SET = '@/api/schemas/drawingSet';
 
 const EMPTY: SchemaMapEntry = { shape: 'empty' };
 
@@ -38,7 +39,7 @@ function array(module: string, exportName: string): SchemaMapEntry {
 }
 
 export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
-  /* -- BE-BIND §1, hợp đồng cũ -------------------------------------------- */
+  /* -- Hợp đồng cũ -------------------------------------------------------- */
 
   // #1. Response đăng nhập không có thân: FE bỏ qua thân (`src/api/client.ts:590-597`,
   // `postWithoutBody` ở `:695-704`) và lấy phiên bằng refresh (`src/lib/auth/session.ts`
@@ -96,11 +97,12 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   streams_open_progress: object(INDEX, 'ProgressSchema'), // S1
   streams_open_notifications: object('@/api/schemas/notifications', 'NotificationSchema'), // S2
 
-  /* -- BE-BIND §2, hợp đồng mới (HOP-DONG-MOI §2–§8) ----------------------- */
+  /* -- Hợp đồng mới (HOP-DONG-MOI §2–§8) --------------------------------- */
 
   projects_list_summaries: object('@/api/schemas/projectSummaries', 'ProjectSummaryPageSchema'), // N1
   members_add_member: object(INDEX, 'UserSchema'), // N3 (response `UserSchema` cũ)
   members_remove_member: object(INDEX, 'UserSchema'), // N4
+  members_update_member: object(INDEX, 'UserSchema'), // SHR-02 (đổi vai dự án)
   settings_read_settings: object('@/api/schemas/projectSettings', 'ProjectSettingsSchema'), // N5
   settings_replace_settings: object('@/api/schemas/projectSettings', 'ProjectSettingsSchema'), // N6
   drawings_list_latest_uploads: object('@/api/schemas/uploads', 'LatestFloorUploadPageSchema'), // N7
@@ -139,12 +141,35 @@ export const SCHEMA_MAP: Readonly<Record<string, SchemaMapEntry>> = {
   share_links_open: object('@/api/client', 'SharedModelSchema'), // N38 (FIX-2436)
   share_links_export: object('@/api/schemas/spatialGraph', 'SpatialGraphDocumentSchema'), // N39 (FIX-SHARE)
   drawings_page_thumbnails: object('@/api/schemas/uploads', 'PageThumbnailsSchema'), // N41 (UX41 U05)
+  drawings_rerun_upload: object(INDEX, 'ProgressSchema'), // N51 (K-06) — `Progress` `pending` như #8
+  drawings_remove_drawing: EMPTY, // BUG-59/60 (204) — gỡ bản vẽ đang dùng của tầng
+  // NO-885: xem trước lượt gỡ (số chỗ sửa tay sẽ mất); schema FE `.strict()` từ NO-888 (AppFront #161).
+  drawings_read_removal: object('@/api/schemas/drawingRemoval', 'DrawingRemovalPreviewSchema'),
+  drawings_cancel_upload: object(INDEX, 'ProgressSchema'), // N53 (K-24) — `Progress` sau huỷ (`failed` + `PIPELINE_CANCELLED`)
   lighting_bake_start_bake: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N42 (LB-01)
   lighting_bake_read_latest: object('@/api/schemas/lightingBake', 'LightingBakeSchema'), // N43 (LB-01)
   lighting_bake_download_file: EMPTY, // N44 (LB-01) — thân nhị phân, miễn H1 (BE-00 §12 bước 7)
+  lighting_bake_read_availability: object('@/api/schemas/lightingBake', 'LightingBakeAvailabilitySchema'), // N50 (K-09)
+  // N62–N64 (M1-01): FE chưa có schema → bản strict của harness; N64 thân nhị phân, miễn H1 như N44.
+  model_export_start_export: object('./strict/modelExport', 'ModelExportStrictSchema'), // N62 (200/202)
+  model_export_read_latest: object('./strict/modelExport', 'ModelExportStrictSchema'), // N63
+  model_export_download_file: EMPTY, // N64
   spatial_read_dimension_strings: object('@/api/schemas/quality', 'DimensionStringsSchema'), // N45 (QT-SCALE-API)
   spatial_read_detected_geometry: object('@/api/schemas/quality', 'DetectedGeometrySchema'), // N46 (QT-SCALE-API)
   design_director_read_state: object('@/api/schemas/designConcept', 'DesignConceptStateSchema'), // N47 (AID-01)
   design_director_select_concept: object('@/api/schemas/designConcept', 'DesignConceptSchema'), // N48 (AID-01)
+  // N52 (HS-03). Schema FE cố ý không `.strict()` (bảng phụ): giải bằng bản strict riêng của harness (L4-N07, W16).
+  drawing_sets_read_house_proposal: object('./strict/houseProposal', 'HouseProposalStrictSchema'),
+  // NHA-06a: FE chưa có schema cho route này (NHA-06c), nên giải bằng bản strict của harness.
+  drawing_sets_read_building: object('./strict/houseProposal', 'SetBuildingStrictSchema'),
   projects_cancel_create_project: object(INDEX, 'ProjectSchema'), // N40
+  // N54–N61 (K-32a): schema FE strict (L4-N07), giải thẳng bằng schema của FE.
+  drawing_sets_create_set: object(DRAWING_SET, 'DrawingSetSchema'), // N54 (201)
+  drawing_sets_upload_chunk: object(DRAWING_SET, 'DrawingSetFileSchema'), // N55
+  drawing_sets_complete_set: object(DRAWING_SET, 'DrawingSetSchema'), // N56
+  drawing_sets_read_set: object(DRAWING_SET, 'DrawingSetSchema'), // N57
+  drawing_sets_list_sets: object(DRAWING_SET, 'DrawingSetSummaryPageSchema'), // N58 (W22)
+  drawing_sets_replace_views: object(DRAWING_SET, 'DrawingSetSchema'), // N59
+  drawing_sets_confirm_set: object(DRAWING_SET, 'DrawingSetSchema'), // N60
+  drawing_sets_delete_set: object(DRAWING_SET, 'DrawingSetSchema'), // N61
 };

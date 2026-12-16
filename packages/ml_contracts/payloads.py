@@ -133,6 +133,11 @@ class InferStepPayload(MlPayload):
     model: ModelRef
     px_per_paper_mm: Annotated[float, Field(ge=1, le=100, allow_inf_nan=False)] | None = None
     vectors_key: ObjectKey | None = None
+    detect_stairs: bool = False
+    """Dự án có ≥ 2 tầng không phải mặt cắt (NHA-54): bước đồ đạc giữ lớp `stair`; bước khác bỏ qua.
+
+    Vắng ở thông điệp cũ → tắt như trước (căn hộ một tầng, `apps.ml.objects.labels.DISABLED_LABELS`).
+    """
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:

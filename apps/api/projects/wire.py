@@ -72,6 +72,8 @@ class FloorOut(WireModel):
     """`FloorSchema` — chỉ khai ở đây, B2-03 là nơi dựng (cổng `project.floors`).
 
     `hiddenIn3d` (FE3D-B3) luôn có trên dây; mặc định `false` chỉ cho chỗ dựng tay (test, fake).
+    `isSection` (K-31, HS-03) chỉ có khi `true` (dòng là mặt cắt), vắng khi không (W2): FE cũ strict vẫn đọc được
+    mọi tầng thường; FE phải khai khoá tuỳ chọn này trước khi BE lên `main`.
     """
 
     id: str
@@ -82,6 +84,7 @@ class FloorOut(WireModel):
     area_m2: float | None = None
     drawings: list[DrawingOut]
     hidden_in_3d: bool = Field(default=False, alias="hiddenIn3d")
+    is_section: bool | None = None
 
 
 class ProjectOut(WireModel):
@@ -126,6 +129,8 @@ class ProjectSummaryOut(WireModel):
     default_floor_id: str | None = None
     has_scale: bool | None = None
     job_active: bool | None = None
+    unreviewed_count: Annotated[int, Field(ge=0)] | None = None
+    """BUG-29: mục AI chưa duyệt của cả dự án (tường, ô mở, phòng, đồ đạc, kích thước); `status="done"` chỉ khi 0."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +152,8 @@ class ProjectRollup:
     has_scale: bool = True
     """`False` khi một tầng đã chạy pipeline chưa có tỉ lệ `human`/`pipeline` (U07)."""
     job_active: bool = False
+    unreviewed: int = 0
+    """BUG-29: tổng `unreviewed_total` của các tầng (bỏ tầng ẩn và mặt cắt)."""
     """Có tầng đang có lượt pipeline `pending|running` (U10)."""
 
 
@@ -205,4 +212,5 @@ def project_summary_out(project: Project, rollup: ProjectRollup, members: Sequen
         default_floor_id=rollup.default_floor_id,
         has_scale=rollup.has_scale,
         job_active=rollup.job_active,
+        unreviewed_count=rollup.unreviewed,
     )

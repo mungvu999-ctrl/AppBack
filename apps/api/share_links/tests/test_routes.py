@@ -1,14 +1,20 @@
 """Quyền máy chủ cho xuất mô hình và liên kết chia sẻ: từng vai, 404 trước 403, hết hạn, thu hồi."""
 
-from datetime import timedelta
+import secrets
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.project_settings.tests.support import headers_of, seed_project
+from apps.api.share_links.router import CREATE_RATE_LIMIT, MAX_ACTIVE_LINKS
+from packages.core.ids import new_id
+from packages.core.settings import reset_settings_cache
 from packages.db.models.auth import User
 from packages.db.models.projects import Project
+from packages.db.models.share_links import ShareLinkRow
 from packages.testing.factories.auth import make_user
 from packages.testing.fixtures.clock import FakeClock
 
@@ -54,6 +60,10 @@ async def test_share_links_roles_and_lifecycle(api_client: httpx.AsyncClient, db
     token = link["url"].rsplit("/", 1)[1]
     assert len(token) >= 40
 
+    refused = await api_client.post(path, headers=headers_of(engineer), json={"password": "bi-mat-123"})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["field"] == "password"
+
     listed = await api_client.get(path, headers=headers_of(admin))
     assert [item["id"] for item in listed.json()] == [link["id"]]
 
@@ -70,6 +80,15 @@ async def test_share_links_roles_and_lifecycle(api_client: httpx.AsyncClient, db
     assert revoked.json()["status"] == "revoked"
     gone = await api_client.get(f"/api/share/{token}")
     assert (gone.status_code, gone.json()["code"], gone.json()["reason"]) == (404, "NOT_FOUND", "revoked")
+
+
+async def test_share_link_empty_password_is_accepted(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
+    """`password: ""` không phải mật khẩu → 201, `passwordProtected=false` (chỉ chuỗi khác rỗng bị 422)."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    path = f"/api/projects/{project.id}/share-links"
+    created = await api_client.post(path, headers=headers_of(engineer), json={"password": ""})
+    assert created.status_code == 201, created.text
+    assert created.json()["passwordProtected"] is False
 
 
 async def test_share_link_expired_and_unknown_token(
@@ -93,7 +112,7 @@ async def test_share_link_expired_and_unknown_token(
 
 
 # ---------------------------------------------------------------------------
-# Case theo tên (CASE.md §2.2): N39 export (Đ), #47 list (Đ), #48 create (G), #49 revoke (G), N38 open (C)
+# Case theo tên (cổng case): N39 export (Đ), #47 list (Đ), #48 create (G), #49 revoke (G), N38 open (C)
 # ---------------------------------------------------------------------------
 
 
@@ -195,12 +214,13 @@ async def test_share_links_list__C15(
 
 
 async def test_share_links_list__C17(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
-    """Liên kết không nhãn, không hạn, chưa thu hồi → vắng các khoá tuỳ chọn."""
+    """Liên kết không nhãn, chưa thu hồi → vắng các khoá tuỳ chọn (`expiresAt` luôn có: mặc định +7 ngày)."""
     project, _, engineer, _, _ = await _setup(db_session)
     await _create_link(api_client, project, engineer)
     item = (await api_client.get(_links_path(project), headers=headers_of(engineer))).json()[0]
-    for key in ("expiresAt", "revokedAt", "viewpointCode", "label"):
+    for key in ("revokedAt", "viewpointCode", "label"):
         assert key not in item
+    assert "expiresAt" in item
     assert None not in item.values()
 
 
@@ -210,13 +230,13 @@ async def test_share_links_create__C01(api_client: httpx.AsyncClient, db_session
     response = await api_client.post(
         _links_path(project),
         headers=headers_of(engineer),
-        json={"permission": "comment", "label": "Khách hàng", "viewpointCode": "vp-1"},
+        json={"permission": "view", "label": "Khách hàng", "viewpointCode": "vp-1"},
     )
     assert response.status_code == 201, response.text
     link = response.json()
     assert (link["status"], link["permission"], link["label"], link["viewpointCode"]) == (
         "active",
-        "comment",
+        "view",
         "Khách hàng",
         "vp-1",
     )
@@ -271,13 +291,14 @@ async def test_share_links_create__C08(
 
 
 async def test_share_links_create__C17(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
-    """Thân rỗng → vắng `expiresAt`, `revokedAt`, `viewpointCode`, `label`; không `null`."""
+    """Thân rỗng → vắng `revokedAt`, `viewpointCode`, `label` (có `expiresAt` mặc định); không `null`."""
     project, _, engineer, _, _ = await _setup(db_session)
     response = await api_client.post(_links_path(project), headers=headers_of(engineer), json={})
     assert response.status_code == 201
     link = response.json()
-    for key in ("expiresAt", "revokedAt", "viewpointCode", "label"):
+    for key in ("revokedAt", "viewpointCode", "label"):
         assert key not in link
+    assert "expiresAt" in link
     assert None not in link.values()
 
 
@@ -328,11 +349,11 @@ async def test_share_links_revoke__C08(api_client: httpx.AsyncClient, db_session
 
 
 async def test_share_links_revoke__C17(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
-    """Thu hồi liên kết không nhãn, không hạn → vắng `expiresAt`, `viewpointCode`, `label`."""
+    """Thu hồi liên kết không nhãn → vắng `viewpointCode`, `label`."""
     project, admin, engineer, _, _ = await _setup(db_session)
     link = await _create_link(api_client, project, engineer)
     body = (await api_client.delete(f"{_links_path(project)}/{link['id']}", headers=headers_of(admin))).json()
-    for key in ("expiresAt", "viewpointCode", "label"):
+    for key in ("viewpointCode", "label"):
         assert key not in body
     assert None not in body.values()
 
@@ -348,3 +369,160 @@ async def test_share_links_open__C01(api_client: httpx.AsyncClient, db_session: 
     assert body["link"] == link
     assert body["projectName"] == project.name
     assert body["graph"]["floorRevisions"] == []
+
+
+async def test_share_links_open_hides_building_address__L6N06(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """L6-N06: dự án có địa chỉ -> tuyến công khai vắng `address`, còn tuyến có đăng nhập vẫn trả."""
+    admin = await make_user(db_session, role="admin")
+    project = await seed_project(db_session, owner=admin, address="12 Đường Mẫu, Quận 1")
+    exported = await api_client.post(f"/api/projects/{project.id}/exports", headers=headers_of(admin), json={})
+    assert exported.json()["graph"]["building"]["address"] == "12 Đường Mẫu, Quận 1"
+    link = await _create_link(api_client, project, admin, label="khách")
+    response = await api_client.get(f"/api/share/{link['url'].rsplit('/', 1)[1]}")
+    assert response.status_code == 200, response.text
+    building = response.json()["graph"]["graph"]["building"]
+    assert "address" not in building
+    assert "12 Đường Mẫu" not in response.text
+    assert building["name"] == project.name
+
+
+# ---------------------------------------------------------------------------
+# L1-N06 — `url` dựng từ PUBLIC_BASE_URL, không từ Host
+# ---------------------------------------------------------------------------
+
+CUSTOM_ORIGIN = "https://app.example.test:8443"
+
+
+async def test_share_link_url_uses_public_base_url_with_port(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`PUBLIC_BASE_URL` có cổng → `url` giữ đúng origin đó ở tạo, liệt kê và mở công khai; `Host` giả không lọt vào."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    monkeypatch.setenv("PUBLIC_BASE_URL", CUSTOM_ORIGIN)
+    reset_settings_cache()
+    forged = {**headers_of(engineer), "Host": "evil.example"}
+
+    created = await api_client.post(_links_path(project), headers=forged, json={})
+    assert created.status_code == 201, created.text
+    link = created.json()
+    assert link["url"].startswith(f"{CUSTOM_ORIGIN}/share/")
+    assert "evil.example" not in link["url"]
+
+    listed = await api_client.get(_links_path(project), headers=forged)
+    assert [item["url"] for item in listed.json()] == [link["url"]]
+
+    token = link["url"].rsplit("/", 1)[1]
+    opened = await api_client.get(f"/api/share/{token}", headers={"Host": "evil.example"})
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["link"]["url"] == link["url"]
+
+
+# ---------------------------------------------------------------------------
+# L6-N05 — giới hạn liên kết MỚI: hạn mặc định/trần, 50 liên kết hiệu lực, quyền chỉ `view`, hạn mức tạo
+# ---------------------------------------------------------------------------
+
+
+def _insert_link(
+    db: AsyncSession,
+    clock: FakeClock,
+    project: Project,
+    user: User,
+    *,
+    permission: str = "view",
+    expires_at: datetime | None = None,
+    revoked_at: datetime | None = None,
+) -> ShareLinkRow:
+    """Thêm thẳng một dòng (đường cũ không giới hạn: liên kết cũ không hạn, `comment`, ...)."""
+    row = ShareLinkRow(
+        id=new_id("shl", clock),
+        project_id=project.id,
+        token=secrets.token_urlsafe(32),
+        permission=permission,
+        created_by=user.id,
+        expires_at=expires_at,
+        revoked_at=revoked_at,
+    )
+    db.add(row)
+    return row
+
+
+async def test_share_links_create_default_expiry_is_seven_days__L6N05(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """`expiresAt` vắng -> hạn = bây giờ + 7 ngày, trả ở thân 201 và ở danh sách."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    link = await _create_link(api_client, project, engineer)
+    assert datetime.fromisoformat(link["expiresAt"]) == fake_clock.now() + timedelta(days=7)
+    listed = (await api_client.get(_links_path(project), headers=headers_of(engineer))).json()
+    assert listed[0]["expiresAt"] == link["expiresAt"]
+
+
+async def test_share_links_create_expiry_bounds__L6N05(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """+90 ngày nhận; +91 ngày, hiện tại, quá khứ -> 422 `VALIDATION` `field: "expiresAt"` và không tạo dòng."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    path = _links_path(project)
+    now = fake_clock.now()
+    ok = await _create_link(api_client, project, engineer, expiresAt=(now + timedelta(days=90)).isoformat())
+    assert datetime.fromisoformat(ok["expiresAt"]) == now + timedelta(days=90)
+    for bad in (now + timedelta(days=91), now, now - timedelta(days=1)):
+        response = await api_client.post(path, headers=headers_of(engineer), json={"expiresAt": bad.isoformat()})
+        assert response.status_code == 422, response.text
+        assert (response.json()["code"], response.json()["field"]) == ("VALIDATION", "expiresAt")
+    assert len((await api_client.get(path, headers=headers_of(engineer))).json()) == 1
+
+
+async def test_share_links_create_refuses_comment__L6N05(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """`permission: "comment"` mới -> 422 `field: "permission"`; liên kết `comment` cũ không hạn vẫn mở được (200)."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    response = await api_client.post(_links_path(project), headers=headers_of(engineer), json={"permission": "comment"})
+    assert response.status_code == 422, response.text
+    assert (response.json()["code"], response.json()["field"]) == ("VALIDATION", "permission")
+    legacy = _insert_link(db_session, fake_clock, project, engineer, permission="comment")
+    await db_session.commit()
+    opened = await api_client.get(f"/api/share/{legacy.token}")
+    assert opened.status_code == 200, opened.text
+    link = opened.json()["link"]
+    assert (link["permission"], link["status"]) == ("comment", "active")
+    assert "expiresAt" not in link
+
+
+async def test_share_links_create_active_limit__L6N05(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """Đủ 50 liên kết hiệu lực (kể cả cũ không hạn) -> 422 `SHARE_LINK_LIMIT_REACHED`; thu hồi/hết hạn không tính."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    now = fake_clock.now()
+    _insert_link(db_session, fake_clock, project, engineer)  # liên kết cũ không hạn: vẫn tính
+    for _ in range(MAX_ACTIVE_LINKS - 1):
+        _insert_link(db_session, fake_clock, project, engineer, expires_at=now + timedelta(days=1))
+    _insert_link(db_session, fake_clock, project, engineer, revoked_at=now)
+    _insert_link(db_session, fake_clock, project, engineer, expires_at=now - timedelta(days=1))
+    await db_session.commit()
+    path = _links_path(project)
+    full = await api_client.post(path, headers=headers_of(engineer), json={})
+    assert full.status_code == 422, full.text
+    assert full.json()["code"] == "SHARE_LINK_LIMIT_REACHED"
+    listed = (await api_client.get(path, headers=headers_of(engineer))).json()
+    active = next(item for item in listed if item["status"] == "active")
+    assert (await api_client.delete(f"{path}/{active['id']}", headers=headers_of(engineer))).status_code == 200
+    assert (await api_client.post(path, headers=headers_of(engineer), json={})).status_code == 201
+    other = await seed_project(db_session, owner=engineer)
+    assert (await api_client.post(_links_path(other), headers=headers_of(engineer), json={})).status_code == 201
+
+
+async def test_share_links_create__C11(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
+    """Quá `CREATE_RATE_LIMIT` lượt tạo trong một cửa sổ -> 429 `RATE_LIMITED` + `Retry-After`."""
+    project, _, engineer, _, _ = await _setup(db_session)
+    path = _links_path(project)
+    for _ in range(CREATE_RATE_LIMIT):
+        assert (await api_client.post(path, headers=headers_of(engineer), json={})).status_code == 201
+    response = await api_client.post(path, headers=headers_of(engineer), json={})
+    assert response.status_code == 429, response.text
+    assert response.json()["code"] == "RATE_LIMITED"
+    assert "retry-after" in response.headers

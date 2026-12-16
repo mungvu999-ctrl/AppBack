@@ -30,7 +30,7 @@ class MlEnvSettings(BaseSettings):
 
 class MlSettings(BaseSettings):
     """`ML_DEVICE`, `ML_BACKEND`, `ML_MODELS_DIR` (ảnh `ml` nhúng bản ghim ở đây), `ML_ORT_THREADS`, `ML_WARMUP`,
-    `ML_INFER_CONCURRENCY`."""
+    `ML_WARM_REFS_DIR`, `ML_INFER_CONCURRENCY`."""
 
     model_config = SettingsConfigDict(extra="ignore", env_file=None)
 
@@ -43,6 +43,9 @@ class MlSettings(BaseSettings):
     """Số tiến trình con của worker `ml` (`apps.ml.celery_main`); `--concurrency` ở lệnh thắng (`ml-train`/`ml-gpu`)."""
     ml_warmup: bool = True
     """`ML_WARMUP=0` bỏ làm ấm ở `worker_process_init` (`apps.ml.warmup`, PERF-03 P3)."""
+    ml_warm_refs_dir: str = "/tmp/ml-warm-refs"  # noqa: S108 — volume bền `ml-tmp` của dịch vụ gắn ở `/tmp` (base.yml)
+    """Nơi nhớ model vừa dùng của từng họ cho lượt làm ấm sau khởi động lại (`apps.ml.runtime.warm_refs`, PERF-14);
+    phải nằm trên đĩa còn sau khi container khởi động lại, không thì lượt đầu lại nạp nguội."""
 
 
 @cache

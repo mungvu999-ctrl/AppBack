@@ -80,6 +80,55 @@ async def test_floors_patch_spatial_floor__C01_hidden_in_3d(
     assert row.hidden_in_3d is False
 
 
+async def test_floors_patch_spatial_floor__C01_is_section(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """HS-03: `isSection` lưu vào dòng tầng, kéo ẩn khỏi 3D; bỏ dấu không tự hiện lại; thân nói rõ thì theo thân."""
+    owner = await make_user(db_session, role="engineer")
+    project = await seed_project(db_session, owner=owner)
+    floor = await make_floor(db_session, project=project, order=0)
+    await db_session.commit()
+    path = spatial_path(project.id, floor.level_id)
+
+    marked = await api_client.patch(path, json={"isSection": True}, headers=headers_of(owner))
+    assert (marked.status_code, marked.json()["hiddenIn3d"]) == (200, True)
+    assert marked.json()["isSection"] is True  # K-31: `FloorOut` mang dấu khi `true`, vắng khi không
+    row = await live_floor_row(db_sessionmaker, project_id=project.id, level_id=floor.level_id)
+    assert row is not None
+    assert (row.is_section, row.hidden_in_3d) == (True, True)
+
+    cleared = await api_client.patch(path, json={"isSection": False}, headers=headers_of(owner))
+    assert cleared.json()["hiddenIn3d"] is True
+    assert "isSection" not in cleared.json()  # W2: bỏ dấu → khoá vắng, không `false`
+    shown = await api_client.patch(path, json={"isSection": True, "hiddenIn3d": False}, headers=headers_of(owner))
+    assert shown.json()["hiddenIn3d"] is False
+    row = await live_floor_row(db_sessionmaker, project_id=project.id, level_id=floor.level_id)
+    assert row is not None
+    assert (row.is_section, row.hidden_in_3d) == (True, False)
+
+
+async def test_floors_patch_spatial_floor__C01_is_section_resent(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """HS-03: gửi lại `isSection: true` cho dòng đã là mặt cắt không ẩn lại tầng người dùng đã cho hiện,
+    không ghi nhật ký."""
+    owner = await make_user(db_session, role="engineer")
+    project = await seed_project(db_session, owner=owner)
+    floor = await make_floor(db_session, project=project, order=0)
+    await db_session.commit()
+    path = spatial_path(project.id, floor.level_id)
+
+    await api_client.patch(path, json={"isSection": True}, headers=headers_of(owner))
+    shown = await api_client.patch(path, json={"hiddenIn3d": False}, headers=headers_of(owner))
+    assert shown.json()["hiddenIn3d"] is False
+    resent = await api_client.patch(path, json={"isSection": True}, headers=headers_of(owner))
+    assert (resent.status_code, resent.json()["hiddenIn3d"]) == (200, False)
+    assert len(await activity_rows(db_sessionmaker, actor_id=owner.id, kind=ActivityKind.FLOOR_EDIT)) == 2
+    row = await live_floor_row(db_sessionmaker, project_id=project.id, level_id=floor.level_id)
+    assert row is not None
+    assert (row.is_section, row.hidden_in_3d) == (True, False)
+
+
 @pytest.mark.parametrize(
     "bad_overrides",
     [
@@ -90,6 +139,8 @@ async def test_floors_patch_spatial_floor__C01_hidden_in_3d(
         {"hiddenIn3d": "true"},
         {"hiddenIn3d": 1},
         {"hiddenIn3d": None},
+        {"isSection": "true"},
+        {"isSection": None},
     ],
 )
 async def test_floors_patch_spatial_floor__C02(
@@ -357,3 +408,49 @@ async def test_floors_patch_spatial_floor__elevation_rounding_out_of_tolerance(
     )
     assert response.status_code == 422
     assert response.json()["field"] == "elevationMm"
+
+
+async def test_floors_patch_spatial_floor__C09(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:
+    """BUG-36: hai thẻ cùng sửa — `If-Match` cũ → 409 `VERSION_CONFLICT` kèm `currentVersion`, không ghi;
+    `If-Match` đúng → 200 với `ETag` mới; #12 phát `X-Floor-Versions`; vắng `If-Match` vẫn last-write-wins."""
+    owner = await make_user(db_session, role="engineer")
+    project = await seed_project(db_session, owner=owner)
+    floor = await make_floor(db_session, project=project, order=0, height_mm=3300)
+    await db_session.commit()
+    path = spatial_path(project.id, floor.level_id)
+    listed = await api_client.get(floors_path(project.id), headers=headers_of(owner))
+    base = listed.headers["X-Floor-Versions"].split("=")[1]
+    assert listed.headers["X-Floor-Versions"] == f"{floor.level_id}={base}"
+
+    tab_a = await api_client.patch(
+        path, json={"heightMm": 3500}, headers={**headers_of(owner), "If-Match": f'"{base}"'}
+    )
+    assert tab_a.status_code == 200
+    assert tab_a.headers["ETag"] == f'"{int(base) + 1}"'
+    tab_b = await api_client.patch(
+        path, json={"heightMm": 4000}, headers={**headers_of(owner), "If-Match": f'W/"{base}"'}
+    )
+    assert tab_b.status_code == 409
+    assert (tab_b.json()["code"], tab_b.json()["currentVersion"]) == ("VERSION_CONFLICT", int(base) + 1)
+    assert tab_b.json()["remoteChanges"] == []
+
+    reread = await api_client.get(floors_path(project.id), headers=headers_of(owner))
+    assert reread.json()[0]["heightMm"] == 3500
+    legacy = await api_client.patch(path, json={"heightMm": 4000}, headers=headers_of(owner))
+    assert (legacy.status_code, legacy.json()["heightMm"], legacy.headers["ETag"]) == (200, 4000, f'"{int(base) + 2}"')
+
+
+@pytest.mark.parametrize("raw", ['"abc"', "3,4", 'W/""'])
+async def test_patch_floor_rejects_malformed_if_match(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, raw: str
+) -> None:
+    """`If-Match` không phải phiên bản số → 422 `field: "ifMatch"`; `*` coi như vắng."""
+    owner = await make_user(db_session, role="engineer")
+    project = await seed_project(db_session, owner=owner)
+    floor = await make_floor(db_session, project=project, order=0)
+    await db_session.commit()
+    path = spatial_path(project.id, floor.level_id)
+    bad = await api_client.patch(path, json={"name": "X"}, headers={**headers_of(owner), "If-Match": raw})
+    assert (bad.status_code, bad.json()["field"]) == (422, "ifMatch")
+    star = await api_client.patch(path, json={"name": "X"}, headers={**headers_of(owner), "If-Match": "*"})
+    assert star.status_code == 200

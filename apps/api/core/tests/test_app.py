@@ -60,6 +60,29 @@ def _no_verifier_module(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_module, "_verifier_module_exists", lambda: False)
 
 
+def test_serve_configures_logging_before_building_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`serve` (điểm vào uvicorn) bật log đã che theo cấu hình nền rồi mới dựng app (NHA-41)."""
+    settings = _settings("dev")
+    built = FastAPI()
+    calls: list[tuple[str, CoreSettings]] = []
+
+    def record_logging(given: CoreSettings) -> None:
+        """Ghi lần bật log thay vì thay handler của logger gốc (pytest cần giữ handler của nó)."""
+        calls.append(("log", given))
+
+    def record_app(given: CoreSettings) -> FastAPI:
+        """Ghi lần dựng app; trả một app rỗng."""
+        calls.append(("app", given))
+        return built
+
+    monkeypatch.setattr(app_module, "get_core_settings", lambda: settings)
+    monkeypatch.setattr(app_module, "configure_logging", record_logging)
+    monkeypatch.setattr(app_module, "create_app", record_app)
+
+    assert app_module.serve() is built
+    assert calls == [("log", settings), ("app", settings)]
+
+
 def test_deny_all_when_no_auth_module(monkeypatch: pytest.MonkeyPatch) -> None:
     """Chưa có module auth: `dev`/`ci`/`test` chạy với verifier từ chối mọi token."""
     _no_verifier_module(monkeypatch)

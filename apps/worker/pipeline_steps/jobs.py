@@ -10,11 +10,11 @@ from typing import Final
 from apps.worker.pipeline_steps.purge import run_pipeline_artifact_purge
 from apps.worker.pipeline_steps.settings import get_steps_settings
 from apps.worker.pipeline_steps.sweep import run_stuck_pipeline_sweep
-from packages.core.clock import Clock, SystemClock
+from packages.core.clock import SystemClock
 from packages.db.engine import worker_sessionmaker
 from packages.messaging import periodic
 from packages.messaging.redis import broker_redis
-from packages.storage.port import ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 SWEEP_TASK: Final = "default.pipeline_steps.sweep_stuck_runs"
 SWEEP_EVERY: Final = timedelta(minutes=5)
@@ -22,19 +22,15 @@ PURGE_TASK: Final = "default.pipeline_steps.purge_run_artifacts"
 PURGE_EVERY: Final = timedelta(hours=24)
 
 
-def _storage(clock: Clock) -> ObjectStorage:
-    """Kho thật dựng từ biến môi trường; nhập trễ như `pipeline_orchestrate.tasks` (K22)."""
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, clock)
-
-
 @periodic(SWEEP_TASK, every=SWEEP_EVERY)
 async def sweep_stuck_pipeline_runs() -> None:
-    """Hàm lịch: quét bù lượt chạy kẹt bằng giờ thật."""
+    """Hàm lịch: quét bù lượt chạy kẹt bằng giờ thật; client broker dựng mới mỗi lượt nên đóng ở đây (R-24)."""
     batch = get_steps_settings().PIPELINE_SWEEP_BATCH
-    await run_stuck_pipeline_sweep(worker_sessionmaker(), broker_redis(), SystemClock(), batch=batch)
+    broker = broker_redis()
+    try:
+        await run_stuck_pipeline_sweep(worker_sessionmaker(), broker, SystemClock(), batch=batch)
+    finally:
+        await broker.aclose()
 
 
 @periodic(PURGE_TASK, every=PURGE_EVERY)
@@ -42,4 +38,4 @@ async def purge_pipeline_run_artifacts() -> None:
     """Hàm lịch: dọn artifact `runs/` quá hạn giữ."""
     clock = SystemClock()
     batch = get_steps_settings().PIPELINE_SWEEP_BATCH
-    await run_pipeline_artifact_purge(worker_sessionmaker(), _storage(clock), clock, batch=batch)
+    await run_pipeline_artifact_purge(worker_sessionmaker(), open_worker_storage(clock), clock, batch=batch)

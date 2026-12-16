@@ -1,4 +1,4 @@
-"""`remote_changes_since` và `human_removals` trên Postgres thật (B3-03 [8], H2 Phase 0).
+"""`remote_changes_since`, `human_removals`, `manual_edit_count` trên Postgres thật (B3-03 [8], H2 Phase 0, NO-885).
 
 Bốn bất biến của thân 409: một mục mỗi `(entity_id, field)` mang giá trị **mới nhất**,
 thứ tự `(revision, id)`, cắt bớt thì bỏ mục cũ nhất, và trường bị gỡ ra `MISSING` chứ
@@ -8,16 +8,19 @@ không `None`. Bia mộ: chỉ xoá của người, xoá rồi ghi lại thì kh
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.spatial_read.tests._helpers import make_scene
-from apps.api.spatial_write.changes import human_removals, remote_changes_since
+from apps.api.spatial_write.changes import human_removals, manual_edit_count, remote_changes_since
 from apps.api.spatial_write.jobs import run_change_log_compaction
 from packages.core.errors import MISSING, SYSTEM_PIPELINE
 from packages.db.models.floors import FloorRow
+from packages.db.models.projects import Project
 from packages.domain.rules_ai import Removed
 from packages.domain.spatial import DELETED, FieldChange, Point, Segment, vertex_id
 from packages.testing.factories.auth import make_user
+from packages.testing.factories.drawings import make_upload
 from packages.testing.factories.spatial import make_change_rows, make_floor_document
 from packages.testing.fixtures.clock import FakeClock
 
@@ -222,4 +225,98 @@ async def test_human_removals_survives_compaction(
     deleted = await run_change_log_compaction(db_sessionmaker, fake_clock, batch=100)
 
     assert deleted == 1
+    assert await human_removals(db_session, floor_pk=floor_pk) == _EXPECTED
+
+
+async def _removal_at(db: AsyncSession, floor_pk: int, at: datetime) -> None:
+    """Một lượt tải của tầng đã gỡ lúc `at` — mốc `since_drawing_removal` (NO-885)."""
+    floor = (await db.execute(select(FloorRow).where(FloorRow.pk == floor_pk))).scalar_one()
+    project = (await db.execute(select(Project).where(Project.id == floor.project_id))).scalar_one()
+    upload = await make_upload(db, project=project, floor=floor, status="complete")
+    upload.removed_at = at
+    await db.flush()
+
+
+async def test_manual_edit_count_counts_each_human_touched_entity_once(
+    db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """Đầu tường quy về tường; tường sửa hai trường đếm một; dòng của pipeline không đếm; phòng người xoá đếm."""
+    floor_pk = await _floor_with_log(
+        db_session,
+        fake_clock,
+        [
+            ([*_wall_created((0, 0), (4000, 0)), *_ROOM_CREATED], True),
+            (
+                [
+                    FieldChange(vertex_id(WALL, "end"), "vertex", "x", 5000),
+                    FieldChange(WALL, "wall", "height_mm", 2700),
+                ],
+                False,
+            ),
+            ([FieldChange(ROOM, "room", DELETED, MISSING)], False),
+            ([FieldChange("W-WALL0000002", "wall", "thickness_mm", 150)], True),
+        ],
+    )
+
+    assert await manual_edit_count(db_session, floor_pk=floor_pk) == 2
+
+
+async def test_manual_edit_count_is_zero_for_pipeline_only_floor(
+    db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """Tầng chỉ có kết quả AI: không có gì của người sẽ mất."""
+    floor_pk = await _floor_with_log(db_session, fake_clock, [([*_wall_created((0, 0), (4000, 0))], True)])
+
+    assert await manual_edit_count(db_session, floor_pk=floor_pk) == 0
+
+
+async def test_manual_edit_count_starts_after_last_drawing_removal(
+    db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """Sửa trước mốc và lượt xoá sạch đúng mốc không đếm; sửa sau mốc (bản vẽ mới) đếm."""
+    floor_pk = await _floor_with_log(db_session, fake_clock, [([FieldChange(WALL, "wall", "height_mm", 2700)], False)])
+    fake_clock.advance(timedelta(hours=1))
+    await _removal_at(db_session, floor_pk, fake_clock.now())
+    person = await make_user(db_session, name="Người sửa")
+    for revision, changes in (
+        (2, [FieldChange(WALL, "wall", DELETED, MISSING)]),
+        (3, [FieldChange(ROOM, "room", "name", "Khách")]),
+    ):
+        await make_change_rows(
+            db_session,
+            floor_pk=floor_pk,
+            revision=revision,
+            changes=changes,
+            changed_by=person.id,
+            changed_by_name=person.name,
+            clock=fake_clock,
+        )
+        fake_clock.advance(timedelta(minutes=5))
+
+    assert await manual_edit_count(db_session, floor_pk=floor_pk) == 1
+
+
+async def test_human_removals_expire_with_drawing_removal(db_session: AsyncSession, fake_clock: FakeClock) -> None:
+    """Bia mộ trước mốc và lượt xoá sạch đúng mốc không chặn pipeline dựng lại; xoá sau mốc vẫn là bia mộ."""
+    floor_pk = await _floor_with_log(
+        db_session, fake_clock, [([*_wall_created((0, 0), (5000, 0)), *_ROOM_CREATED], True), (_DELETIONS, False)]
+    )
+    assert await human_removals(db_session, floor_pk=floor_pk) == _EXPECTED
+
+    fake_clock.advance(timedelta(hours=1))
+    await _removal_at(db_session, floor_pk, fake_clock.now())
+    assert await human_removals(db_session, floor_pk=floor_pk) == Removed()
+
+    person = await make_user(db_session, name="Người xoá sau")
+    fake_clock.advance(timedelta(hours=1))
+    for revision, changes in ((3, [*_wall_created((0, 0), (5000, 0)), *_ROOM_CREATED]), (4, _DELETIONS)):
+        await make_change_rows(
+            db_session,
+            floor_pk=floor_pk,
+            revision=revision,
+            changes=changes,
+            changed_by=person.id,
+            changed_by_name=person.name,
+            clock=fake_clock,
+        )
     assert await human_removals(db_session, floor_pk=floor_pk) == _EXPECTED

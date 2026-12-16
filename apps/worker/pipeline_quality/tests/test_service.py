@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Final, NoReturn, cast
 
 import pytest
+from shapely import Polygon
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -21,11 +22,13 @@ from apps.api.drawings.runs import reset_sync_bus_cache, start_run
 from apps.api.floors.settings import get_floors_settings
 from apps.api.spatial_read.codec import document_to_json
 from apps.api.spatial_read.documents import load_document
+from apps.worker.pipeline_build.build import AreaLabel
 from apps.worker.pipeline_orchestrate.pins import load_pins
 from apps.worker.pipeline_persist.errors import PIPELINE_RESULT_INVALID
 from apps.worker.pipeline_persist.tests.helpers import open_run_at_build, put_layer, sample_built
 from apps.worker.pipeline_quality import service, tasks
-from apps.worker.pipeline_quality.report import QUALITY_ARTIFACT
+from apps.worker.pipeline_quality.checks import GeometryCheck
+from apps.worker.pipeline_quality.report import QUALITY_ARTIFACT, RunQualityReport
 from apps.worker.pipeline_quality.service import fail_quality, run_quality
 from apps.worker.pipeline_quality.tests.helpers import Arranged, open_run_at_quality
 from packages.core.ids import new_id
@@ -41,7 +44,7 @@ from packages.messaging.streams import EventBus, upload_stream
 from packages.messaging.tasks import PermanentError
 from packages.storage.keys import run_artifact
 from packages.storage.port import ObjectStorage
-from packages.storage.settings import reset_storage_settings_cache
+from packages.storage.settings import open_worker_storage, reset_storage_settings_cache
 from packages.testing.fixtures.clock import FakeClock
 
 CPU_QUEUE: Final = "pipeline.cpu"
@@ -317,13 +320,13 @@ async def test_fail_quality__records_failed_and_noops_when_run_gone(
 def test_tasks_storage__builds_local_backend_from_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage_env: None
 ) -> None:
-    """`tasks.open_storage()` dựng kho thật từ `STORAGE_BACKEND=local` (K22 nhập trễ)."""
+    """`open_worker_storage()` của task dựng kho thật từ `STORAGE_BACKEND=local` (K22 nhập trễ)."""
     monkeypatch.setenv("STORAGE_BACKEND", "local")
     monkeypatch.setenv("STORAGE_LOCAL_ROOT", str(tmp_path / "objects"))
     reset_storage_settings_cache()
     tasks.reset_quality_storage()
     try:
-        storage = tasks.open_storage()
+        storage = open_worker_storage()
         assert storage is not None
     finally:
         tasks.reset_quality_storage()
@@ -432,7 +435,11 @@ async def test_run_quality_records_scale_basis_from_layer_json(
         scale_checks={"anisotropic": {"x": 10.0, "y": 11.0}},
         label_orientation={"vertical": 4, "horizontal": 0},
         area_notes=(900.0,),
+        page_unavailable=True,
     )
+    room = built.layer.rooms[0]
+    centre = Polygon([(p.x, p.y) for p in room.outline]).representative_point()
+    built = replace(built, area_labels=(AreaLabel(round(centre.x), round(centre.y), float(room.area_m2) * 3),))
     await put_layer(local_storage, arranged, built.to_json())
 
     assert await run_quality(arranged.payload, sessionmaker=db_sessionmaker, storage=local_storage, clock=fake_clock)
@@ -442,6 +449,8 @@ async def test_run_quality_records_scale_basis_from_layer_json(
     assert "ROTATED_PLAN" in cast("list[str]", summary["checks"])  # BENCH3D-14: hướng nhãn của `layer.json` tới kiểm
     assert "ROTATED_PLAN" not in cast("list[str]", summary["criticalChecks"])
     assert "AREA_TEXT_MISMATCH" in cast("list[str]", summary["criticalChecks"])  # BENCH3D-24: số m² của `layer.json`
+    assert "ROOM_AREA_TEXT_MISMATCH" in cast("list[str]", summary["checks"])  # K-16: nhãn m² có vị trí của `layer.json`
+    assert cast("list[str]", summary["criticalChecks"])[-1] == "PAGE_RASTER_UNAVAILABLE"  # L2-N02: cờ của `layer.json`
 
     broken = await open_run_at_quality(db_sessionmaker, local_storage, fake_clock)
     await put_layer(local_storage, broken, b"{}")
@@ -498,3 +507,40 @@ async def test_run_quality__design_concept_failure_does_not_break_the_run(
     assert outcome == "completed"
     status, step, _ = await _run_row(db_sessionmaker, arranged.run_id)
     assert (status, step) == ("completed", "qualityCheck")
+
+
+def _report_with(*checks: GeometryCheck) -> RunQualityReport:
+    return RunQualityReport(
+        run_id="run",
+        revision=1,
+        confidence_threshold=0.5,
+        issues=(),
+        has_critical=False,
+        low_confidence={},
+        checks=checks,
+    )
+
+
+def test_summary__notice_checks_carry_ids_of_non_critical_checks_only() -> None:
+    """NO-488: `noticeChecks` = kiểm `critical:false` trong danh sách trắng; critical và mã ngoài danh sách bị loại."""
+    report = _report_with(
+        GeometryCheck("OPENING_SIZE_IMPLAUSIBLE", False, {"doors": 2, "openingIds": ("O-1", "O-2")}),
+        GeometryCheck("ROOM_AREA_TEXT_MISMATCH", False, {"rooms": 1, "roomIds": ("R-1",)}),
+        GeometryCheck("ROTATED_PLAN", False, {"share": 0.5}),
+        GeometryCheck("ROOMS_WITHOUT_DOOR", False, {"doorlessRooms": 1, "roomIds": ("R-9",)}),
+        GeometryCheck("OPEN_ENVELOPE", True, {"share": 0.9}),
+    )
+    summary = service._summary(report, None)
+    assert summary["noticeChecks"] == [
+        {"code": "OPENING_SIZE_IMPLAUSIBLE", "entityIds": ["O-1", "O-2"]},
+        {"code": "ROOM_AREA_TEXT_MISMATCH", "entityIds": ["R-1"]},
+    ]
+    assert summary["criticalChecks"] == ["OPEN_ENVELOPE"]
+
+
+def test_summary__no_notice_checks_key_when_only_critical_or_no_checks() -> None:
+    """NO-488: không kiểm nhắc nào → vắng khoá (như lượt cũ), không `[]`."""
+    assert "noticeChecks" not in service._summary(_report_with(), None)
+    assert "noticeChecks" not in service._summary(
+        _report_with(GeometryCheck("OPEN_ENVELOPE", True, {"share": 0.9})), None
+    )

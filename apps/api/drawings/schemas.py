@@ -153,9 +153,10 @@ LatestFloorUploadPage = CursorPage[LatestFloorUploadOut]
 class PipelineRunOut(WireModel):
     """Mục N7b: một lượt chạy pipeline của một tầng (màn Nhật ký lượt xử lý, UIFIX-B7).
 
-    `step` + `progressPercent` cùng nghĩa với `Progress` (BE-BIND §4): FE tự dựng các giai
+    `step` + `progressPercent` cùng nghĩa với `Progress`: FE tự dựng các giai
     đoạn từ chúng. `startedAt`/`endedAt`/`errorCode`/`supersededBy` vắng khoá khi chưa có (W2).
     Lượt `failed` **không** có `endedAt` (K33): giờ dừng của nó là `updatedAt`.
+    `stepEndedAt` (QA-11): giờ xong (hay hỏng) của từng bước đã qua; vắng với lượt cũ.
     """
 
     run_id: str
@@ -171,7 +172,21 @@ class PipelineRunOut(WireModel):
     started_at: WireDatetime | None = None
     ended_at: WireDatetime | None = None
     superseded_by: str | None = None
+    step_ended_at: dict[str, WireDatetime] | None = None
 
 
 PipelineRunPage = CursorPage[PipelineRunOut]
 """Response N7b: `{items, nextCursor?}` (W22), lượt mới nhất trước."""
+
+
+MANUAL_EDIT_COUNT_MAX: Final = 2_147_483_647
+"""Trần của `?manualEditCount=` (int32): xa mọi số thực thể một tầng, chặn số khổng lồ ở biên (R-17)."""
+
+
+class DrawingRemovalOut(WireModel):
+    """Xem trước lượt gỡ bản vẽ của một tầng (NO-885): số chỗ sửa tay sẽ mất, 0 = gỡ không mất gì của người.
+
+    FE hiện "N chỗ sửa tay sẽ mất" khi số này > 0 rồi gửi đúng số ấy vào `?manualEditCount=` của lượt gỡ.
+    """
+
+    manual_edit_count: int = Field(ge=0)

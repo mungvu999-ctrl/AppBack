@@ -1,19 +1,22 @@
 """App Celery: định tuyến theo tiền tố, cấu hình theo hiến chương, và đường gửi task."""
 
+import json
 import logging
 import os
 import socket
 import subprocess
 import sys
 import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from celery import _state as celery_state
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import setup_logging, worker_process_init, worker_process_shutdown
 
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.errors import AppError
+from packages.core.settings import LogSettings
 from packages.messaging import celery_app as celery_app_module
 from packages.messaging.celery_app import (
     AFTER_COMMIT_INLINE_ENV,
@@ -83,6 +86,19 @@ def test_queue_is_derived_from_the_task_name_prefix(name: str, queue: str) -> No
     """Tên task → hàng theo tiền tố."""
     assert queue_for(name) == queue
     assert route_task(name, [], {}, {}) == {"queue": queue}
+
+
+def test_celery_logging_reads_log_env_without_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Receiver `setup_logging` (NHA-41): log đã che theo `LOG_LEVEL`/`LOG_JSON`, không đòi `SECRET_KEY` (ảnh `ml`)."""
+    seen: list[LogSettings] = []
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("LOG_JSON", "false")
+    monkeypatch.setattr(celery_app_module, "configure_logging", seen.append)
+
+    setup_logging.send(sender=None)  # tín hiệu thật: receiver phải đã nối ở cấp module
+
+    assert [(s.log_level, s.log_json) for s in seen] == [("DEBUG", False)]
 
 
 def test_every_derived_queue_is_a_declared_queue() -> None:
@@ -195,6 +211,24 @@ def test_send_task_puts_one_message_on_the_queue_named_by_the_prefix(messaging_e
 
         assert queued_payloads(client, "pipeline.cpu") == [{"schema_version": 1, "run_id": "run_1"}]
         assert client.llen(DEFAULT_QUEUE) == 0
+    finally:
+        client.delete(*QUEUES)
+        client.close()
+
+
+def test_send_task_countdown_sets_an_eta_and_default_sends_none(messaging_env: None) -> None:
+    """NO-565: `countdown` đặt ETA (header `eta`) cách lúc gửi ngần ấy giây; không truyền thì không có ETA."""
+    client = broker_redis_sync(get_messaging_settings())
+    try:
+        client.delete(*QUEUES)
+        before = datetime.now(UTC)
+        send_task("pipeline.drawings.render", Ping(run_id="run_1"), countdown=600)
+        send_task("pipeline.drawings.render", Ping(run_id="run_2"))
+
+        newest, oldest = (json.loads(raw)["headers"] for raw in client.lrange("pipeline.cpu", 0, -1))
+        assert newest["eta"] is None
+        delay = datetime.fromisoformat(oldest["eta"]) - before
+        assert timedelta(seconds=599) <= delay <= timedelta(seconds=660)
     finally:
         client.delete(*QUEUES)
         client.close()

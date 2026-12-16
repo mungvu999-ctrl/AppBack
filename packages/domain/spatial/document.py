@@ -23,6 +23,8 @@ class LayerCounts:
     walls_total: int
     walls_reviewed: int
     area_m2: Decimal | None
+    unreviewed: int = 0
+    """BUG-29: mục AI chưa duyệt của cả tầng (tường, ô mở, phòng, đồ đạc, kích thước) — đúng tập màn Xuất đếm."""
 
 
 class ScaleAcceptance(BaseModel):
@@ -71,10 +73,16 @@ def entity_ids(layer: SpatialLayer) -> frozenset[str]:
     return frozenset(entity.id for entity in layer.entities())
 
 
-def layer_counts(layer: SpatialLayer) -> LayerCounts:
-    """Số tường, số tường đã duyệt và tổng diện tích các phòng (cộng mm² rồi làm tròn một lần)."""
+def layer_counts(layer: SpatialLayer, dimensions: Sequence[Dimension] = ()) -> LayerCounts:
+    """Số tường, số tường đã duyệt, tổng diện tích các phòng (cộng mm² rồi làm tròn một lần) và số mục AI chưa duyệt.
+
+    `unreviewed` (BUG-29) đếm `source="ai"` mà `reviewed=False` trên tường, ô mở, phòng, đồ đạc và `dimensions`; mái
+    có lý do riêng (`roofUnreviewed`) nên không tính. Mục người vẽ không bao giờ là "AI chưa xem qua".
+    """
+    items = (*layer.walls, *layer.openings, *layer.rooms, *layer.furniture, *dimensions)
     return LayerCounts(
         walls_total=len(layer.walls),
         walls_reviewed=sum(1 for wall in layer.walls if wall.reviewed),
         area_m2=total_area_m2([room.outline for room in layer.rooms]) if layer.rooms else None,
+        unreviewed=sum(1 for item in items if item.source == "ai" and not item.reviewed),
     )

@@ -13,6 +13,7 @@ from sqlalchemy.pool import QueuePool
 
 from apps.worker.pipeline_steps.purge import run_pipeline_artifact_purge
 from apps.worker.pipeline_steps.tests.helpers import RETENTION_S, Maker, build_scene
+from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.db.engine import create_engine, create_sessionmaker
 from packages.db.settings import DatabaseSettings
 from packages.storage.local import LocalDiskStorage
@@ -72,6 +73,26 @@ async def test_failed_run_over_retention_is_purged(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_latest_run_of_floor_is_kept_past_retention(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, status: str
+) -> None:
+    """Lượt mới nhất của tầng quá hạn giữ vẫn còn `runs/`: gợi ý tỉ lệ, đề xuất cả nhà còn đọc `text.json` (NHA-41)."""
+    scene = await build_scene(
+        db_sessionmaker,
+        local_storage,
+        fake_clock,
+        status=status,
+        age=timedelta(seconds=RETENTION_S + 86400),
+        latest=True,
+    )
+
+    await run_pipeline_artifact_purge(db_sessionmaker, local_storage, fake_clock, batch=100)
+
+    assert await _still_has_artifacts(local_storage, scene.run_prefix)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_batch_limits_rows_purged_per_call(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
@@ -87,6 +108,33 @@ async def test_batch_limits_rows_purged_per_call(
 
     purged = [not await _still_has_artifacts(local_storage, scene.run_prefix) for scene in scenes]
     assert sum(purged) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_storage_failure_on_one_row_skips_only_that_row(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kho hỏng ở một dòng (`AppError`): dòng đó giữ nguyên, chưa đánh dấu (lượt sau dọn được), dòng khác vẫn dọn."""
+    age = timedelta(seconds=RETENTION_S + 86400)
+    broken, healthy = [
+        await build_scene(db_sessionmaker, local_storage, fake_clock, status="completed", age=age) for _ in range(2)
+    ]
+    real_delete = local_storage.delete_prefix
+
+    async def failing_once(prefix: str) -> None:
+        """Object dưới tiền tố của `broken` không xoá được; tiền tố khác xoá thật."""
+        if prefix == broken.run_prefix:
+            raise DEPENDENCY_UNAVAILABLE.error(retry_after=5)
+        await real_delete(prefix)
+
+    monkeypatch.setattr(local_storage, "delete_prefix", failing_once)
+    await run_pipeline_artifact_purge(db_sessionmaker, local_storage, fake_clock, batch=100)
+
+    assert await _still_has_artifacts(local_storage, broken.run_prefix)
+    assert not await _still_has_artifacts(local_storage, healthy.run_prefix)
+    monkeypatch.setattr(local_storage, "delete_prefix", real_delete)
+    await run_pipeline_artifact_purge(db_sessionmaker, local_storage, fake_clock, batch=100)
+    assert not await _still_has_artifacts(local_storage, broken.run_prefix)
 
 
 class _GatedDelete(LocalDiskStorage):

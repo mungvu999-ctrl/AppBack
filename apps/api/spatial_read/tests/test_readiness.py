@@ -6,23 +6,27 @@ HTTP ở `test_routes_layer.py` (`__C01_readiness_*`).
 
 from collections.abc import Mapping
 from dataclasses import replace
+from typing import Literal, get_args
 
 import pytest
 from pydantic import ValidationError
 
-from apps.api.spatial_read.assemble import effective_scale_source
+from apps.api.spatial_read.assemble import effective_scale_source, level_reviewed
 from apps.api.spatial_read.documents import ScaleSource, empty_document
 from apps.api.spatial_read.readiness import (
     RunFacts,
+    notices_of,
     readiness_of,
     scale_basis_of,
     scale_snapshot_of,
     scale_state_of,
 )
+from apps.api.spatial_read.wire import ReadinessReason
 from packages.core.clock import SystemClock
 from packages.core.ids import new_id
 from packages.core.object_keys import model_prefix
 from packages.domain.spatial import ScaleAcceptance, SpatialLayer
+from packages.domain.spatial.model import Roof
 from packages.ml_contracts.families import MODEL_FAMILIES, ModelFamily
 from packages.ml_contracts.payloads import ModelRef
 from packages.testing.factories.pipeline_orchestrate import classic_ref
@@ -33,6 +37,7 @@ REVIEWED = sample_floor_layer(0, level_id=LEVEL_ID, reviewed=True)
 UNREVIEWED = sample_floor_layer(0, level_id=LEVEL_ID)
 CRITICAL: Mapping[str, object] = {"hasCritical": True, "criticalCount": 1, "lowConfidence": {}}
 CLEAN: Mapping[str, object] = {"hasCritical": False, "criticalCount": 0, "lowConfidence": {}}
+SECTION_ONLY: Mapping[str, object] = {**CLEAN, "sectionOnly": True}
 
 
 def _stored(family: ModelFamily) -> dict[str, object]:
@@ -103,6 +108,19 @@ def _run(*, summary: Mapping[str, object] | None = CLEAN, classic: tuple[ModelFa
             id="reviewed-but-scale-unresolved-keeps-all",
         ),
         pytest.param(RunFacts(pinned={}, quality_summary=None), "human", UNREVIEWED, "ready", (), id="no-pins-row"),
+        pytest.param(
+            _run(summary=SECTION_ONLY, classic=MODEL_FAMILIES), "pipeline", UNREVIEWED, "ready", (), id="section-only"
+        ),
+        pytest.param(
+            _run(
+                summary={**SECTION_ONLY, "criticalChecks": ["OPEN_ENVELOPE"], "hasCritical": True, "criticalCount": 1}
+            ),
+            "project_default",
+            UNREVIEWED,
+            "ready",
+            (),
+            id="section-only-never-blocks",
+        ),
     ],
 )
 def test_readiness_of_table(
@@ -224,6 +242,13 @@ GEOMETRY: Mapping[str, object] = {
             id="bad-list-with-integrity",
         ),
         pytest.param({**CLEAN, "criticalChecks": None}, (), None, id="null-is-valid"),
+        # L2-N02: mất raster trang → chế độ suy giảm, báo như kiểm hình học, sau các kiểm đã biết, trước mã lạ.
+        pytest.param(
+            {**CRITICAL, "criticalCount": 3, "criticalChecks": ["X", "PAGE_RASTER_UNAVAILABLE", "OPEN_ENVELOPE"]},
+            ("geometrySuspect",),
+            ("OPEN_ENVELOPE", "PAGE_RASTER_UNAVAILABLE", "X"),
+            id="page-raster-unavailable",
+        ),
     ],
 )
 def test_readiness_of_geometry_checks(
@@ -504,3 +529,176 @@ def test_scale_state_accepted_ignored_when_demoted() -> None:
     """Trang đổi (`effective` pipeline, `stored` human): `pageChanged` như cũ, cờ chấp nhận không đổi gì."""
     snapshot = ScaleAcceptance(basis="chain")
     assert scale_state_of("pipeline", "human", None, _LATER_DETERMINED, snapshot) == ("unresolved", ("pageChanged",))
+
+
+_OPENING = UNREVIEWED.openings[0].id
+_ROOM = UNREVIEWED.rooms[0].id
+_NOTICES: Mapping[str, object] = {
+    **CLEAN,
+    "noticeChecks": [
+        {"code": "ROOM_AREA_TEXT_MISMATCH", "entityIds": [_ROOM]},
+        {"code": "OPENING_SIZE_IMPLAUSIBLE", "entityIds": [_OPENING, "O-GONE"]},
+    ],
+}
+
+
+def test_readiness_notices__do_not_change_state_reasons_or_checks() -> None:
+    """NO-488: nhắc mức nhẹ đi kèm `ready`; `state`/`reasons`/`checks` y như lượt không có nhắc; thứ tự cố định."""
+    out = readiness_of(run=_run(summary=_NOTICES), scale_source="human", layer=UNREVIEWED)
+    base = readiness_of(run=_run(), scale_source="human", layer=UNREVIEWED)
+    assert (out.state, out.reasons, out.checks) == (base.state, base.reasons, base.checks) == ("ready", (), None)
+    assert out.notices is not None
+    assert [(n.code, n.entity_ids) for n in out.notices] == [
+        ("OPENING_SIZE_IMPLAUSIBLE", (_OPENING,)),  # id đã xoá bị lọc
+        ("ROOM_AREA_TEXT_MISMATCH", (_ROOM,)),
+    ]
+    assert base.notices is None
+
+
+def test_readiness_notices__alongside_a_blocking_reason() -> None:
+    """NO-488: tầng đang `needsReview` vì lý do khác vẫn mang nhắc."""
+    out = readiness_of(run=_run(summary=_NOTICES), scale_source="pipeline", layer=UNREVIEWED)
+    assert out.state == "needsReview"
+    assert out.reasons == ("scaleUnresolved",)
+    assert out.notices is not None
+    assert len(out.notices) == 2
+
+
+def test_readiness_notices__silenced_when_level_reviewed_or_section_only_or_no_run() -> None:
+    """NO-488: tầng đã duyệt, lượt mặt cắt, chưa có lượt → không `notices` (cùng luật với `geometrySuspect`)."""
+    assert readiness_of(run=_run(summary=_NOTICES), scale_source="human", layer=REVIEWED).notices is None
+    section = {**_NOTICES, "sectionOnly": True}
+    assert readiness_of(run=_run(summary=section), scale_source="human", layer=UNREVIEWED).notices is None
+    assert readiness_of(run=None, scale_source="human", layer=UNREVIEWED).notices is None
+
+
+def test_notices_of__drops_malformed_items_silently_and_never_raises_geometry_suspect() -> None:
+    """NO-488: `noticeChecks` hỏng dạng → bỏ im; mục lành còn lại giữ; mục hết id bị bỏ, mục vốn rỗng id giữ."""
+    summary = {
+        "noticeChecks": [
+            "x",
+            {"code": "", "entityIds": []},
+            {"code": 7, "entityIds": []},
+            {"code": "A", "entityIds": "R-1"},
+            {"code": "B", "entityIds": [1]},
+            {"code": "C", "entityIds": ["GONE"]},
+            {"code": "ROTATED_PLAN", "entityIds": []},
+            {"code": "NEW_CODE", "entityIds": [_ROOM]},
+            {"code": "NEW_CODE", "entityIds": []},
+        ]
+    }
+    assert [(n.code, n.entity_ids) for n in notices_of(summary, UNREVIEWED)] == [
+        ("ROTATED_PLAN", ()),
+        ("NEW_CODE", (_ROOM,)),
+    ]
+    for bad in (None, "x", 3, {"code": "A"}):
+        assert notices_of({"noticeChecks": bad}, UNREVIEWED) == ()
+    assert notices_of({}, UNREVIEWED) == ()
+    out = readiness_of(run=_run(summary={**CLEAN, "noticeChecks": "broken"}), scale_source="human", layer=UNREVIEWED)
+    assert (out.state, out.reasons, out.notices) == ("ready", (), None)
+
+
+# --------------------------------------------------------------------------- NHA-07b: mái máy dựng chưa duyệt (M-10)
+
+
+def _roofed(layer: SpatialLayer, *, source: Literal["ai", "human"], reviewed: bool) -> SpatialLayer:
+    """`layer` thêm một mái của nguồn `source`, đã duyệt hay chưa."""
+    roof = Roof(
+        id="RF-0000000000R1",
+        level_id=LEVEL_ID,
+        nodes=({"type": "roof"},),
+        confidence=0.6,
+        source=source,
+        reviewed=reviewed,
+    )
+    return layer.model_copy(update={"roofs": (roof,)})
+
+
+@pytest.mark.parametrize(
+    ("layer", "run", "state", "reasons"),
+    [
+        pytest.param(
+            _roofed(REVIEWED, source="ai", reviewed=False), _run(), "needsReview", ("roofUnreviewed",), id="ai"
+        ),
+        pytest.param(_roofed(REVIEWED, source="human", reviewed=True), _run(), "ready", (), id="approved"),
+        pytest.param(_roofed(REVIEWED, source="human", reviewed=False), _run(), "ready", (), id="hand-drawn"),
+        pytest.param(
+            _roofed(REVIEWED, source="ai", reviewed=False), None, "notEvaluated", ("roofUnreviewed",), id="no-run"
+        ),
+    ],
+)
+def test_ai_roof_must_be_reviewed_before_the_floor_is_ready(
+    layer: SpatialLayer, run: RunFacts | None, state: str, reasons: tuple[str, ...]
+) -> None:
+    """M-10: tầng có mái máy dựng chưa duyệt không `ready`; người duyệt (mái thành `human`, `reviewed`) thì `ready`.
+
+    Mái người vẽ tay chưa duyệt không tính: luật chỉ chặn đầu ra của máy. Là dữ kiện của tầng nên báo cả khi chưa
+    có lượt chạy, như `scaleUnresolved`.
+    """
+    out = readiness_of(run=run, scale_source="human", layer=layer)
+    assert (out.state, out.reasons) == (state, reasons)
+
+
+def test_one_ai_roof_among_reviewed_ones_is_enough() -> None:
+    """Nhiều mái: chỉ cần một mái máy dựng chưa duyệt là tầng chưa `ready`."""
+    approved = _roofed(REVIEWED, source="human", reviewed=True).roofs[0]
+    machine = _roofed(REVIEWED, source="ai", reviewed=False).roofs[0].model_copy(update={"id": "RF-0000000000R2"})
+    layer = REVIEWED.model_copy(update={"roofs": (approved, machine)})
+    assert readiness_of(run=_run(), scale_source="human", layer=layer).reasons == ("roofUnreviewed",)
+
+
+@pytest.mark.parametrize(
+    ("source", "reviewed", "state", "reasons"),
+    [
+        pytest.param("ai", False, "needsReview", ("roofUnreviewed",), id="ai-roof"),
+        pytest.param("human", True, "ready", (), id="approved-roof"),
+    ],
+)
+def test_section_only_run_still_checks_the_roof(
+    source: Literal["ai", "human"], reviewed: bool, state: str, reasons: tuple[str, ...]
+) -> None:
+    """NO-635: dòng mặt cắt (`sectionOnly`) bỏ qua lý do mức lượt, nhưng mái AI chưa duyệt trên nó không được im lặng
+    (luật M-10 xét trước); chỉ `roofUnreviewed`, không thêm lý do nào khác. Mái đã duyệt → `ready` như trước."""
+    layer = _roofed(UNREVIEWED, source=source, reviewed=reviewed)
+    out = readiness_of(run=_run(summary=SECTION_ONLY), scale_source="pipeline", layer=layer)
+    assert (out.state, out.reasons, out.checks) == (state, reasons, None)
+
+
+def test_unreviewed_ai_roof_does_not_bring_back_run_reasons() -> None:
+    """NO-606 (quyết định chủ ý): mặt bằng đã duyệt hết + mái AI chưa duyệt → chỉ `roofUnreviewed`. Mái không tính
+    vào "tầng đã duyệt" khi tắt lý do mức lượt, nên `criticalIssues`/`geometrySuspect`/`fallback*` không hiện lại;
+    `Level.reviewed` vẫn `False` (mái còn chưa duyệt) vì nó đọc `level_reviewed` trên cả lớp."""
+    layer = _roofed(REVIEWED, source="ai", reviewed=False)
+    summary = {**CRITICAL, "criticalChecks": ["OPEN_ENVELOPE"], "criticalCount": 2}
+    out = readiness_of(run=_run(summary=summary, classic=MODEL_FAMILIES), scale_source="human", layer=layer)
+    assert (out.state, out.reasons, out.checks) == ("needsReview", ("roofUnreviewed",), None)
+    assert level_reviewed(layer, "human") is False
+
+
+def test_roof_reason_comes_last_on_the_wire() -> None:
+    """Lý do mới đứng sau mọi lý do cũ: thứ tự cũ của dây không đổi."""
+    layer = _roofed(UNREVIEWED, source="ai", reviewed=False)
+    out = readiness_of(run=_run(summary=CRITICAL, classic=MODEL_FAMILIES), scale_source="pipeline", layer=layer)
+    assert out.reasons == (
+        "scaleUnresolved",
+        "criticalIssues",
+        "fallbackWallModel",
+        "fallbackObjectModel",
+        "fallbackTextModel",
+        "roofUnreviewed",
+    )
+
+
+def test_wire_enum_lists_exactly_the_reasons_the_rule_can_give() -> None:
+    """Enum trên dây = đúng bảy lý do hàm sinh ra; thêm lý do mà quên một phía thì test này đỏ (FE giải enum chặt)."""
+    assert sorted(get_args(ReadinessReason)) == sorted(
+        [
+            "scaleUnresolved",
+            "criticalIssues",
+            "geometrySuspect",
+            "fallbackWallModel",
+            "fallbackObjectModel",
+            "fallbackTextModel",
+            "roofUnreviewed",
+        ]
+    )

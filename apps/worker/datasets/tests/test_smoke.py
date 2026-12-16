@@ -2,7 +2,7 @@
 
 Khác `test_tasks.py`/`test_jobs.py` — nơi tài nguyên do test truyền vào — ở đây hàm được gọi
 **không tham số**, đúng như beat và worker gọi nó: `SystemClock`, `worker_sessionmaker()`,
-`open_storage()` và `runner()` thật. `process_env` chỉ trỏ biến môi trường của tiến trình sang DB
+`open_worker_storage()` và `runner()` thật. `process_env` chỉ trỏ biến môi trường của tiến trình sang DB
 test và kho trong `tmp_path`, nên vẫn là Postgres, Redis, kho thật (K23).
 """
 
@@ -151,7 +151,7 @@ def test_purge_dataset_orphans_smoke(local_storage: LocalDiskStorage, tmp_path: 
 def test_build_dataset_version_smoke(celery_test_app: object, broker: SyncRedis) -> None:
     """Task thật: không tầng nào đạt → `DATASET_EMPTY`, và `on_failed` chốt `failed` trên cùng vòng sự kiện.
 
-    Đây là ca duy nhất đi qua `build_dataset_version` → `open_storage` → `_on_build_failed` →
+    Đây là ca duy nhất đi qua `build_dataset_version` → `open_worker_storage` → `_on_build_failed` →
     `runner()` đúng như worker chạy; mọi test khác gọi lõi với tài nguyên của test.
     """
     version_id = asyncio.run(_seed_building(stalled=False))

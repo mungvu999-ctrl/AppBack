@@ -2,7 +2,7 @@
 
 import statistics
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Final
 
 import httpx
@@ -161,13 +161,47 @@ async def test_auth_request_password_reset__C28(
     assert len(tokens) == 1
     assert len(queued_payloads(broker, QUEUE)) == 1
 
-    fake_clock.advance(timedelta(minutes=16))
+    # AUTH-11: cooldown 60 s như nút "Gửi lại thư" — 30 s vẫn trong cửa sổ, 61 s thì cấp thư mới.
+    fake_clock.advance(timedelta(seconds=30))
+    assert (await _request_reset(auth_client, user.email)).status_code == 204
+    assert len(queued_payloads(broker, QUEUE)) == 1
+    fake_clock.advance(timedelta(seconds=31))
     third = await _request_reset(auth_client, user.email)
     assert third.status_code == 204
     fresh = await _active_tokens(db_session, user.id)
     assert len(fresh) == 1
     assert fresh[0].id != tokens[0].id
     assert len(queued_payloads(broker, QUEUE)) == 2
+
+
+async def test_auth_request_password_reset__account_cap_stops_mail(
+    auth_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SEC-14: quá `password_reset_account_max_per_hour` lượt trong giờ → vẫn 204 nhưng không token, không thư.
+
+    Mỗi lượt cách 61 s (qua cooldown 60 s) nên chỉ trần theo tài khoản chặn được lượt thứ ba; email khác không bị
+    ảnh hưởng (trần theo từng tài khoản, không chung).
+    """
+    monkeypatch.setenv("PASSWORD_RESET_ACCOUNT_MAX_PER_HOUR", "2")
+    reset_recovery_settings_cache()
+    broker = broker_redis_sync()
+    broker.delete(QUEUE)
+    user, other = await make_user(db_session), await make_user(db_session)
+    statuses: list[int] = []
+    sent_at: list[datetime] = []
+    for _ in range(3):
+        sent_at.append(fake_clock.now())
+        statuses.append((await _request_reset(auth_client, user.email)).status_code)
+        fake_clock.advance(timedelta(seconds=61))
+    capped_tokens = await _active_tokens(db_session, user.id)
+    statuses.append((await _request_reset(auth_client, other.email)).status_code)
+
+    assert statuses == [204] * 4
+    assert len(queued_payloads(broker, QUEUE)) == 3  # hai thư của `user` + một của `other`
+    assert len(capped_tokens) == 1
+    ttl = timedelta(minutes=get_recovery_settings().password_reset_ttl_min)
+    assert capped_tokens[0].expires_at == sent_at[1] + ttl  # token của lượt thứ hai, lượt thứ ba không thay nó
+    assert len(await _active_tokens(db_session, other.id)) == 1
 
 
 @pytest.mark.parametrize("status", ["pending", "disabled"])

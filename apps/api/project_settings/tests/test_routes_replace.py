@@ -40,7 +40,7 @@ async def test_settings_replace_settings__C01(api_client: httpx.AsyncClient, db_
         "snapToleranceMm": 40,
         "confidenceThreshold": 0.5,
         "defaultScaleMmPerPx": 2.5,
-        "detectFurniture": False,
+        "detectFurniture": True,
         "separateUnits": False,
     }
     second = await put_settings(api_client, project.id, owner, replace_body(1, snapToleranceMm=41))
@@ -51,6 +51,20 @@ async def test_settings_replace_settings__C01(api_client: httpx.AsyncClient, db_
     stored = await read_settings(db_session, project.id)
     assert (stored.revision, stored.snap_tolerance_mm, stored.notes) == (2, 41, None)
     assert isinstance(second.json()["confidenceThreshold"], float)
+
+
+async def test_settings_replace_settings__office_building_type(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """BUG-58: `buildingType: "office"` đi hết đường API tới CHECK của DB (`r20261203_qa_office`) → 200, đọc lại."""
+    owner, project = await seed_engineer_project(db_session)
+
+    response = await put_settings(api_client, project.id, owner, replace_body(0, buildingType="office"))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["buildingType"] == "office"
+    stored = await read_settings(db_session, project.id)
+    assert stored.building_type == "office"
 
 
 async def test_settings_replace_settings__rounding_and_writer(
@@ -139,7 +153,7 @@ async def test_settings_replace_settings__C01_scene_style(
 async def test_settings_replace_settings__C01_detect_furniture(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
-    """QT-FURN-TOGGLE: mặc định tắt; bật lưu và trả lại; PUT vắng khoá (hay `null`) giữ giá trị cũ; tắt lại được."""
+    """QT-FURN-TOGGLE (mặc định bật, NHA-42): bật lưu, trả lại; PUT vắng khoá/`null` giữ giá trị cũ; tắt lại được."""
     owner, project = await seed_engineer_project(db_session)
     on = await put_settings(api_client, project.id, owner, replace_body(0, detectFurniture=True))
     assert on.status_code == 200

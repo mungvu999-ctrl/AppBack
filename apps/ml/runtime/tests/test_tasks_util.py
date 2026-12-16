@@ -5,6 +5,7 @@ import os
 import struct
 import subprocess
 import sys
+import time
 import zlib
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,9 +27,11 @@ from apps.ml.runtime.tasks_util import (
     run_step,
     step_failed,
 )
-from apps.ml.runtime.tests.helpers import FailingReads, infer_payload, some_id
+from apps.ml.runtime.tests.helpers import FailingReads, enable_warm_refs, infer_payload, some_id, storage_ref
+from apps.ml.runtime.warm_refs import remembered_refs
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.errors import AppError
+from packages.messaging import run_cancel
 from packages.messaging.tasks import PermanentError
 from packages.ml_contracts._png import PNG_SIGNATURE, _chunk
 from packages.ml_contracts.artifacts import WallsResult, decode_mask, encode_mask, walls_from_json, walls_to_json
@@ -212,6 +215,32 @@ async def test_run_step_reports_the_model_version_on_every_path(local_storage: L
     ]
 
 
+async def test_run_step_remembers_the_model_only_after_prepare_loaded_it(
+    local_storage: LocalDiskStorage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Model của bước được nhớ cho lượt làm ấm sau (PERF-14) chỉ khi `prepare` nạp xong: bước không `prepare` hay
+    `prepare` từ chối thì trí nhớ không đổi."""
+    enable_warm_refs(monkeypatch, tmp_path)
+    ref = storage_ref(b"walls")
+    payload = infer_payload(model_ref=ref)
+    await put_page(local_storage, payload)
+    sent = Sent()
+
+    async def refuse(item: InferStepPayload) -> None:
+        """Chuẩn bị từ chối: model không còn trong kho."""
+        raise PermanentError("MODEL_NOT_FOUND")
+
+    async def loaded(item: InferStepPayload) -> None:
+        """Chuẩn bị xong: model đã nạp."""
+
+    await run_step(payload, walls_step, storage=local_storage, send=sent)
+    await run_step(payload, walls_step, storage=local_storage, prepare=refuse, send=sent)
+    assert remembered_refs() == {}
+    await run_step(payload, walls_step, storage=local_storage, prepare=loaded, send=sent)
+    assert remembered_refs() == {"wallSegmentation": ref}
+    assert [result.status for _, result in sent.calls] == ["completed", "failed", "completed"]
+
+
 def _png_header_only(width: int, height: int) -> bytes:
     """PNG chỉ có chữ ký + `IHDR` của khổ đã cho (không dữ liệu ảnh)."""
     return PNG_SIGNATURE + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
@@ -287,6 +316,53 @@ async def test_run_step_transient_errors_propagate(local_storage: LocalDiskStora
             payload, walls_step, storage=local_storage, send=Sent(DEPENDENCY_UNAVAILABLE.error(retry_after=5))
         )
     assert await local_storage.stat(f"{payload.artifact_prefix}walls.png") is not None
+
+
+async def test_run_step_stops_before_loading_anything_when_the_run_is_cancelled(
+    local_storage: LocalDiskStorage, caplog: pytest.LogCaptureFixture
+) -> None:
+    """K-24: task còn xếp hàng của lượt đã huỷ thoát ở điểm kiểm đầu — không nạp model, không gửi `step_done`."""
+    payload = infer_payload()
+    await put_page(local_storage, payload)
+    sent = Sent()
+    prepared: list[str] = []
+
+    async def prepare(p: InferStepPayload) -> None:
+        prepared.append(p.run_id)
+
+    with caplog.at_level(logging.INFO, logger="apps.ml.runtime.tasks_util"):
+        await run_step(
+            payload, walls_step, storage=local_storage, send=sent, prepare=prepare, cancelled=lambda run: True
+        )
+
+    assert (prepared, sent.calls) == ([], [])
+    assert await local_storage.stat(f"{payload.artifact_prefix}walls.png") is None
+    timings = [r.__dict__["status"] for r in caplog.records if r.getMessage() == "pipeline_step_timing"]
+    assert timings == ["cancelled"]
+
+
+async def test_run_step_stops_between_tiles_when_cancelled_mid_inference(local_storage: LocalDiskStorage) -> None:
+    """K-24: cờ cắm giữa lúc `fn` chạy (luồng phụ) → dừng ở `checkpoint()` kế tiếp, không ghi artifact."""
+    payload = infer_payload()
+    await put_page(local_storage, payload)
+    sent = Sent()
+    flag = {"cancelled": False}
+    tiles_done: list[int] = []
+
+    def tiled_step(image: NDArray[np.uint8], p: InferStepPayload, prepared: object) -> StepOutput:
+        for tile in range(10):
+            run_cancel.checkpoint()
+            tiles_done.append(tile)
+            if tile == 2:
+                flag["cancelled"] = True
+                time.sleep(run_cancel.CHECK_INTERVAL_S + 0.05)  # qua nhịp thưa để lần hỏi kế tiếp thật sự hỏi
+        return walls_step(image, p, prepared)
+
+    await run_step(payload, tiled_step, storage=local_storage, send=sent, cancelled=lambda run: flag["cancelled"])
+
+    assert tiles_done == [0, 1, 2]
+    assert sent.calls == []
+    assert await local_storage.stat(f"{payload.artifact_prefix}walls.png") is None
 
 
 def test_step_failed_is_a_define_task_on_failed() -> None:

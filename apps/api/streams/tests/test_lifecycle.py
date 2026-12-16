@@ -5,9 +5,9 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from apps.api.streams.lifecycle import UPLOAD_STREAM_TTL_S, finalize_upload_stream, finalize_upload_stream_sync
-from packages.messaging.redis import AsyncRedis, streams_redis_sync, sync_result
-from packages.messaging.streams import EventBus, SyncEventBus, upload_stream
+from apps.api.streams.lifecycle import UPLOAD_STREAM_TTL_S, finalize_upload_stream_sync
+from packages.messaging.redis import streams_redis_sync, sync_result
+from packages.messaging.streams import SyncEventBus, upload_stream
 from packages.testing.boundary import WORKER_BLOCKED
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[4]
@@ -27,15 +27,6 @@ def _python(code: str) -> subprocess.CompletedProcess[str]:
         timeout=120,
         check=False,
     )
-
-
-async def test_finalize_upload_stream_sets_the_ttl(event_bus: EventBus, streams_client: AsyncRedis) -> None:
-    """Lượt tải vào trạng thái cuối → stream hết hạn sau 24 giờ (BE-00 §7)."""
-    key = upload_stream(UPLOAD_ID)
-    await event_bus.publish(key, EVENT)
-    assert await streams_client.ttl(key) == -1
-    await finalize_upload_stream(event_bus, UPLOAD_ID)
-    assert 0 < await streams_client.ttl(key) <= UPLOAD_STREAM_TTL_S
 
 
 def test_finalize_upload_stream_sync_sets_the_ttl(messaging_env: None) -> None:

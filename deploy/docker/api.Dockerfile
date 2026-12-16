@@ -76,4 +76,4 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
 # DB_MAX_OVERFLOW + 5 pool claim): 4 × (5 + 3 + 5) = 52 < 60 trên 100 max_connections.
 # Trần SSE toàn cục được chia cho API_WORKERS trong apps/api/streams/settings.py.
 ENV API_WORKERS=4 DB_POOL_SIZE=5 DB_MAX_OVERFLOW=3
-CMD ["sh", "-c", "exec uvicorn apps.api.core.app:create_app --factory --workers ${API_WORKERS} --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS} --no-access-log"]
+CMD ["sh", "-c", "exec uvicorn apps.api.core.app:serve --factory --workers ${API_WORKERS} --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS} --no-access-log"]

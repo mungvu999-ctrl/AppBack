@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Final, Literal, Self, get_args
+from typing import Any, Final, Literal, NamedTuple, Self, get_args
 
 import numpy as np
 import shapely
@@ -24,7 +24,14 @@ from apps.worker.pipeline_build.arcs import explode_arcs, join_arcs
 from apps.worker.pipeline_build.clusters import Box, grow_region, wall_clusters
 from apps.worker.pipeline_build.constants import DROPPED_KEYS
 from apps.worker.pipeline_build.furniture_dedup import dedupe_furniture
-from apps.worker.pipeline_build.geometry import RoomCloser, Scaling, WallSet, build_walls, close_envelope_gaps
+from apps.worker.pipeline_build.geometry import (
+    DOOR_KIND_UNREAD,
+    RoomCloser,
+    Scaling,
+    WallSet,
+    build_walls,
+    close_envelope_gaps,
+)
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
@@ -66,6 +73,7 @@ from packages.ml_contracts.artifacts import (
 )
 from packages.vision.dimensions import pair_dimension_lines, parse_length_mm, parse_scale_note, wall_spans
 from packages.vision.dimensions.chains import CLUSTER_TOLERANCE, densest_cluster
+from packages.vision.stairs import TextBox, plan_stairs
 
 _log = logging.getLogger(__name__)
 
@@ -142,7 +150,9 @@ ScaleBasis = Literal["chain", "paired", "note", "door", "wallThickness", "defaul
 ước từ bề dày tường, hay tỉ lệ dự án. Chỉ nằm trong `layer.json`; API chưa trả."""
 
 _SCALE_BASES: Final = frozenset(get_args(ScaleBasis))
-_OPTIONAL_KEYS: Final = frozenset({"scaleBasis", "scaleChecks", "labelOrientation", "areaNotes"})
+_OPTIONAL_KEYS: Final = frozenset(
+    {"scaleBasis", "scaleChecks", "labelOrientation", "areaNotes", "areaLabels", "pageUnavailable", "textShape"}
+)
 """Khoá gốc tuỳ chọn: `layer.json` dựng trước QT-SCALE không có `scaleBasis` vẫn đọc được."""
 
 ScaleChecks = Mapping[str, Mapping[str, float]]
@@ -150,6 +160,17 @@ ScaleChecks = Mapping[str, Mapping[str, float]]
 `estimateSpread` {door, wallThickness} mm/px của hai ước. Chỉ ghi khi có; `anisotropic` đổi tỉ lệ chuỗi thành
 trung bình nhân hai trục khi hai cụm trục cùng sát khung tường chính (`_anisotropy`), `estimateSpread` không đổi
 tỉ lệ."""
+
+
+class AreaLabel(NamedTuple):
+    """K-16: một chữ "N m²" kèm tâm hộp chữ (mm, cùng hệ toạ độ lớp ở tỉ lệ ghi ra `scale_mm_per_px`)."""
+
+    x_mm: int
+    y_mm: int
+    m2: float
+
+
+_AREA_LABEL_KEYS: Final = frozenset({"x", "y", "m2"})
 _SCALE_CHECK_KEYS: Final = {
     "anisotropic": frozenset({"x", "y"}),
     "estimateSpread": frozenset({"door", "wallThickness"}),
@@ -175,6 +196,14 @@ class BuiltLayer:
     """BENCH3D-14: số nhãn chữ đọc dọc/ngang (`label_orientation`) cho kiểm `ROTATED_PLAN`; rỗng khi không nhãn nào."""
     area_notes: tuple[float, ...] = ()
     """BENCH3D-24: các số "N m²" (≥ `AREA_NOTE_MIN_M2`) OCR đọc trên bản vẽ (`area_notes`) cho `AREA_TEXT_MISMATCH`."""
+    area_labels: tuple[AreaLabel, ...] = ()
+    """K-16: mọi chữ "N m²" kèm vị trí (`area_labels`) cho `ROOM_AREA_TEXT_MISMATCH`; rỗng khi không có."""
+    text_shape: Mapping[str, int] = field(default_factory=dict)
+    """BUG-26: `{count, sentences}` — số chữ OCR và số chữ dạng câu (`text_shape`) cho `NOT_A_FLOOR_PLAN_LIKELY`;
+    rỗng khi không có chữ nào."""
+    page_unavailable: bool = False
+    """L2-N02: lượt có trang nhưng không đọc được raster (trang/`walls.png` vắng, quá trần, hỏng) nên dựng ở chế độ suy
+    giảm (không đọc cánh cửa, không bỏ tường ký hiệu cửa); quality báo `PAGE_RASTER_UNAVAILABLE`."""
 
     def to_json(self) -> bytes:
         """`layer.json` UTF-8 gọn, khoá theo thứ tự cố định; `scaleMmPerPx` là chuỗi Decimal."""
@@ -194,6 +223,12 @@ class BuiltLayer:
             payload["labelOrientation"] = dict(self.label_orientation)
         if self.area_notes:
             payload["areaNotes"] = list(self.area_notes)
+        if self.area_labels:
+            payload["areaLabels"] = [{"x": a.x_mm, "y": a.y_mm, "m2": a.m2} for a in self.area_labels]
+        if self.page_unavailable:
+            payload["pageUnavailable"] = True
+        if self.text_shape:
+            payload["textShape"] = dict(self.text_shape)
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
 
     @classmethod
@@ -239,7 +274,48 @@ class BuiltLayer:
             scale_checks={key: {k: float(v) for k, v in value.items()} for key, value in checks.items()},
             label_orientation={key: int(value) for key, value in orientation.items()},
             area_notes=tuple(float(x) for x in notes),
+            area_labels=_area_labels_of(payload.get("areaLabels", [])),
+            page_unavailable=_optional_flag(payload, "pageUnavailable"),
+            text_shape=_text_shape_of(payload.get("textShape", {})),
         )
+
+
+def _optional_flag(payload: Mapping[str, object], key: str) -> bool:
+    """Khoá bool tuỳ chọn của `layer.json` (vắng = `False`); giá trị không phải bool → `ValueError`."""
+    value = payload.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(f"layer.json {key} lạ: {value!r}")
+    return value
+
+
+def _text_shape_of(raw: object) -> dict[str, int]:
+    """`textShape` của `layer.json`: `{}` hay `{count, sentences}` nguyên ≥ 0, `sentences ≤ count`; sai → lỗi."""
+    if raw == {}:
+        return {}
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != _TEXT_SHAPE_KEYS
+        or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in raw.values())
+        or raw["sentences"] > raw["count"]
+    ):
+        raise ValueError(f"layer.json textShape lạ: {raw!r}")
+    return {key: int(raw[key]) for key in sorted(_TEXT_SHAPE_KEYS)}
+
+
+def _area_labels_of(raw: object) -> tuple[AreaLabel, ...]:
+    """`areaLabels` của `layer.json`: danh sách `{x, y, m2}` (mm nguyên, m² dương hữu hạn); sai → `ValueError`."""
+    if not isinstance(raw, list) or not all(
+        isinstance(item, dict)
+        and set(item) == _AREA_LABEL_KEYS
+        and all(isinstance(item[key], int) and not isinstance(item[key], bool) for key in ("x", "y"))
+        and isinstance(item["m2"], int | float)
+        and not isinstance(item["m2"], bool)
+        and math.isfinite(item["m2"])
+        and item["m2"] > 0
+        for item in raw
+    ):
+        raise ValueError(f"layer.json areaLabels lạ: {raw!r}")
+    return tuple(AreaLabel(item["x"], item["y"], float(item["m2"])) for item in raw)
 
 
 def _checked(raw: np.ndarray, what: str) -> None:
@@ -754,6 +830,8 @@ class _Attempt:
     """Dựng đồ đạc từ hộp phát hiện (QT-FURN-TOGGLE); `False` → lớp không có đồ, hộp vẫn dùng cho ô mở và phòng."""
     page: PageRaster | None = None
     """Trang + mặt nạ tường: đọc chiều mở cửa từ nét vẽ (QT-SWING)."""
+    stairs: bool = False
+    """Dự án nhiều tầng (NHA-56): hộp `stair` thành đồ đạc kể cả khi `furniture=False` (thang là kết cấu, NO-871)."""
 
 
 def _assembled(
@@ -798,6 +876,10 @@ def _assembled(
         detected = build_furniture(context.detections, rooms, scale_trusted=trusted, **shared)
         suggested = build_furniture(context.suggestions, rooms, scale_trusted=trusted, **shared)
         furniture = (*detected, *(item.model_copy(update={"suggested": True}) for item in suggested))
+    elif context.stairs:
+        # NO-871: tắt đồ đạc không tắt thang của nhà nhiều tầng — miền mô hình thang là đồ đạc nhưng nó là kết cấu.
+        stair_boxes = [d for d in context.detections if d.label == "stair"]
+        furniture = build_furniture(stair_boxes, rooms, scale_trusted=trusted, **shared)
     layer = SpatialLayer(walls=wall_set.walls, openings=wall_set.openings, rooms=rooms, furniture=furniture)
     return layer, wall_set
 
@@ -823,6 +905,28 @@ def _attempt(
     return layer, dimensions
 
 
+def _corners(box: BoxPx) -> tuple[float, float, float, float]:
+    """Bốn toạ độ `(x0, y0, x1, y1)` của hộp px, dạng các bộ dò ảnh nhận."""
+    return (box.x_min, box.y_min, box.x_max, box.y_max)
+
+
+def _stairs(page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float | None) -> tuple[DetectionPx, ...]:
+    """Hộp `stair` từ bộ dò thang hình học (NHA-56, NO-869, luật R1 của `packages.vision.stairs.plan`).
+
+    Không có trang hay tỉ lệ còn đoán (`None`) → `()`: ngưỡng bậc/bước thang tính bằng mm, tỉ lệ sai thì dò sai.
+    Điểm `stair_score` của bộ lọc (heuristic, chưa hiệu chỉnh) làm `confidence`, kẹp vào `[0, 1]`.
+    """
+    if page is None or mm_per_px is None:
+        return ()
+    found = plan_stairs(page.gray, mm_per_px, [TextBox(t.text, _corners(t.box)) for t in texts])
+    out: list[DetectionPx] = []
+    for check in found:
+        x0, y0, x1, y1 = check.well.box
+        box = BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y1)
+        out.append(DetectionPx(label="stair", confidence=min(1.0, max(0.0, check.stair_score)), box=box))
+    return tuple(out)
+
+
 def _suggestions(
     page: PageRaster | None,
     walls_px: Sequence[WallPx],
@@ -836,15 +940,10 @@ def _suggestions(
     """
     if page is None or page.gray.shape != page.walls.shape or mm_per_px is None:
         return ()
-
-    def corners(box: BoxPx) -> tuple[float, float, float, float]:
-        """Bốn toạ độ của hộp px."""
-        return (box.x_min, box.y_min, box.x_max, box.y_max)
-
     boxes = residual_ink_boxes(
         page,
-        detections=[(d.label, corners(d.box)) for d in detections],
-        texts=[corners(t.box) for t in texts],
+        detections=[(d.label, _corners(d.box)) for d in detections],
+        texts=[_corners(t.box) for t in texts],
         mm_per_px=mm_per_px,
     )
     return tuple(
@@ -871,6 +970,7 @@ def build_layer(
     px_per_paper_mm: float | None = None,
     vector_page: bool = True,
     furniture: bool = True,
+    stairs: bool = False,
 ) -> BuiltLayer:
     """Ba artifact ML (px) → lớp không gian (mm) theo B5-05 [6]; không sửa đối số, không I/O.
 
@@ -882,7 +982,9 @@ def build_layer(
     thắng tỉ lệ dự án và ước lượng từ bề dày tường; `vector_page=False` (PDF chỉ chứa ảnh) thì ghi chú phải khớp ước
     cửa đi (`_trusted_note`). Ảnh giãn không đều (`scaleChecks.anisotropic`, hai cụm trục sát khung tường chính) → tỉ lệ
     chuỗi là trung bình nhân hai trục. `furniture=False` (cài đặt dự án `detectFurniture` tắt):
-    không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng.
+    không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng. `stairs=True` (dự án
+    nhiều tầng, NHA-56): thêm hộp `stair` của bộ dò hình học trước khi tìm mực dư, thành đồ đạc `kind="stair"` kể
+    cả khi `furniture=False` (NO-871).
     """
     if width_px < 1 or height_px < 1:
         raise ValueError(f"ảnh {width_px}x{height_px} px không hợp lệ")
@@ -918,6 +1020,8 @@ def build_layer(
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
+    if stairs:
+        detections = (*detections, *_stairs(page, texts, final if trusted else None))
     suggestions = _suggestions(page, walls_px, detections, texts, final if trusted else None) if furniture else ()
     # Tỉ lệ ước từ tường chỉ đúng tầm ±30 %: không dựng `Dimension` từ mẫu "khớp" nó (bước 7).
     attempt_source = source if trusted else "estimate"
@@ -935,7 +1039,7 @@ def build_layer(
         first_of,
         furniture,
     )
-    context = replace(context, page=page)
+    context = replace(context, page=page, stairs=stairs)
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)
     if build != final:
@@ -946,6 +1050,8 @@ def build_layer(
             _log.warning("pipeline_build_rescale_fallback", extra={"entity_id": exc.entity_id})
             dropped = base.copy()
             layer, dimensions = _attempt(context, scaling=Scaling(final, final), clock=clock, dropped=dropped)
+    if dropped[DOOR_KIND_UNREAD]:
+        _log.info("pipeline_build_door_kind_unread", extra={"doors": dropped[DOOR_KIND_UNREAD]})
     return BuiltLayer(
         layer=layer,
         dimensions=dimensions,
@@ -955,7 +1061,9 @@ def build_layer(
         scale_basis=basis,
         scale_checks=checks,
         label_orientation=label_orientation(texts),
+        text_shape=text_shape(texts),
         area_notes=area_notes(texts),
+        area_labels=area_labels(texts, float(scale)),
     )
 
 
@@ -981,6 +1089,21 @@ def label_orientation(texts: Sequence[TextPx]) -> dict[str, int]:
     return {"vertical": vertical, "horizontal": horizontal} if vertical + horizontal else {}
 
 
+_TEXT_SHAPE_KEYS: Final = frozenset({"count", "sentences"})
+SENTENCE_MIN_WORDS: Final = 3
+SENTENCE_MIN_CHARS: Final = 12
+"""Một chữ OCR "dạng câu" (BUG-26): ≥ 3 từ và ≥ 12 ký tự — dòng chữ giao diện, đoạn văn; nhãn phòng, số kích thước của
+mặt bằng thường ngắn hơn."""
+
+
+def text_shape(texts: Sequence[TextPx]) -> dict[str, int]:
+    """`{count, sentences}` của chữ OCR cả trang (BUG-26); không chữ nào → `{}`."""
+    if not texts:
+        return {}
+    sentences = sum(1 for t in texts if len(t.text.split()) >= SENTENCE_MIN_WORDS and len(t.text) >= SENTENCE_MIN_CHARS)
+    return {"count": len(texts), "sentences": sentences}
+
+
 AREA_NOTE_MIN_M2: Final = 25.0
 """Số "N m²" nhỏ hơn là diện tích một phòng (phòng khách căn hộ hiếm quá 25 m²); từ đây trở lên có thể là cả căn."""
 _AREA_NOTE: Final = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:m2|m²|㎡)", re.IGNORECASE)
@@ -995,3 +1118,20 @@ def area_notes(texts: Sequence[TextPx]) -> tuple[float, ...]:
     """
     values = {float(match.replace(",", ".")) for text in texts for match in _AREA_NOTE.findall(text.text)}
     return tuple(sorted(value for value in values if value >= AREA_NOTE_MIN_M2))
+
+
+def area_labels(texts: Sequence[TextPx], mm_per_px: float) -> tuple[AreaLabel, ...]:
+    """Mỗi hộp chữ có đúng một số "N m²" (N > 0) → nhãn diện tích tại tâm hộp, đổi sang mm ở tỉ lệ ghi ra.
+
+    K-16 `ROOM_AREA_TEXT_MISMATCH` so nhãn với phòng chứa nó, nên giữ cả số nhỏ (diện tích phòng) mà `area_notes` bỏ.
+    Hộp có hai số trở lên ("12 m² / 14 m²") không biết số nào của phòng nào → bỏ. Thứ tự tăng dần, không lặp.
+    """
+    scaling = Scaling(mm_per_px, mm_per_px)
+    found: set[AreaLabel] = set()
+    for text in texts:
+        values = _AREA_NOTE.findall(text.text)
+        value = float(values[0].replace(",", ".")) if len(values) == 1 else 0.0
+        if value > 0:
+            centre = scaling.point((text.box.x_min + text.box.x_max) / 2, (text.box.y_min + text.box.y_max) / 2)
+            found.add(AreaLabel(centre.x, centre.y, value))
+    return tuple(sorted(found))

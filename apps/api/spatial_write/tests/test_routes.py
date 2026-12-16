@@ -488,3 +488,29 @@ async def test_spatial_write_layer__C01_curved_wall(api_client: httpx.AsyncClien
     too_deep = {"baseVersion": 1, "body": {"layer": _raw_layer(straight | {"curveOffsetMm": 600})}}
     rejected = await put_layer(api_client, scene.project.id, floor.level_id, scene.owner, too_deep)
     assert rejected.status_code == 422
+
+
+async def test_layer_write_does_not_bump_the_floor_version__bug36(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """BUG-36: đọc #12 → lưu lớp #35 (tự lưu tường) → sửa chiều cao #34 với `If-Match` cũ vẫn 200, không 409 giả;
+    #34 mới là lượt tăng phiên bản."""
+    scene = await make_scene(db_session)
+    floor = scene.floors[0]
+    floors_path = f"/api/projects/{scene.project.id}/floors"
+    listed = await api_client.get(floors_path, headers=headers_of(scene.owner))
+    versions = dict(item.split("=") for item in listed.headers["X-Floor-Versions"].split(", "))
+    base = versions[floor.level_id]
+
+    layer = sample_floor_layer(0, level_id=floor.level_id)
+    saved = await put_layer(api_client, scene.project.id, floor.level_id, scene.owner, write_body(0, layer=layer))
+    assert saved.status_code == 200
+    reread = await api_client.get(floors_path, headers=headers_of(scene.owner))
+    assert dict(item.split("=") for item in reread.headers["X-Floor-Versions"].split(", "))[floor.level_id] == base
+
+    patched = await api_client.patch(
+        f"{floors_path}/{floor.level_id}/spatial",
+        json={"heightMm": 3500},
+        headers={**headers_of(scene.owner), "If-Match": f'"{base}"'},
+    )
+    assert (patched.status_code, patched.headers["ETag"]) == (200, f'"{int(base) + 1}"')

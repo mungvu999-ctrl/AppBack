@@ -1,6 +1,6 @@
-"""Hai route thành viên dự án N3, N4 (B2-02 [2], [7]); router **mỏng**, việc ở `service.py`.
+"""Ba route thành viên dự án N3, N4 (B2-02 [2], [7]) và SHR-02; router **mỏng**, việc ở `service.py`.
 
-Cả hai đòi `project.settings.edit` trong dự án (viewer 403, người ngoài 404, K08). Người thực
+Cả ba đòi `project.settings.edit` trong dự án (viewer 403, người ngoài 404, K08). Người thực
 hiện lấy từ `Principal` qua `ProjectAccess` (K05). N3 trả 201 khi thêm mới và 200 khi đã là
 thành viên: status đặt động trên `Response` của khung nên response idempotency lưu giữ đúng status.
 """
@@ -15,7 +15,7 @@ from apps.api.core.deps import ClockDep, DbSession, Storage
 from apps.api.core.ratelimit import key_user, rate_limit
 from apps.api.core.routing import protected_router
 from apps.api.project_members import service
-from apps.api.project_members.schemas import AddMemberBody
+from apps.api.project_members.schemas import AddMemberBody, UpdateMemberBody
 from apps.api.project_members.settings import get_project_members_settings
 from apps.api.projects.access import ProjectAccess, require_project
 from apps.api.projects.wire import UserOut
@@ -78,4 +78,20 @@ async def members_remove_member(
     """N4 — gỡ thành viên; thân là `UserOut` của người vừa gỡ."""
     return await service.remove_project_member(
         db, storage, project_id=access.project_id, actor_id=access.principal.user_id, user_id=user_id, clock=clock
+    )
+
+
+@router.patch("/projects/{project_id}/members/{user_id}")
+async def members_update_member(
+    user_id: str, body: UpdateMemberBody, access: EditAccess, db: DbSession, storage: Storage, clock: ClockDep
+) -> UserOut:
+    """SHR-02 — đổi vai dự án của thành viên; thân là `UserOut` với `projectRole` mới (vắng khi `null`)."""
+    return await service.change_member_role(
+        db,
+        storage,
+        project_id=access.project_id,
+        actor_id=access.principal.user_id,
+        user_id=user_id,
+        role=body.role,
+        clock=clock,
     )

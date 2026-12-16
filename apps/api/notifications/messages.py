@@ -40,10 +40,3 @@ def ai_failed(project_name: str | None = None) -> str:
     name = clean_label(project_name) if project_name else ""
     sentence = "AI chưa xử lý được bản vẽ"
     return f"Dự án {name}: {sentence}" if name else sentence
-
-
-def violation_found(count: int) -> str:
-    """`count` ≥ 1, nhóm nghìn bằng dấu chấm (`1.234`); `count < 1` là lỗi lập trình."""
-    if count < 1:
-        raise ValueError(f"count phải ≥ 1, nhận {count}")
-    return f"Phát hiện {count:,} vi phạm luật ở".replace(",", ".")

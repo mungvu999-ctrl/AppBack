@@ -36,6 +36,7 @@ from apps.worker.training_bridge.jobs import (
     run_sweep_lost_training_jobs,
     sweep_lost_training_jobs,
 )
+from apps.worker.training_bridge.tasks import FINISHED_BACKOFF_S
 from apps.worker.training_bridge.tests._helpers import process_maker, worker_process_env
 from packages.db.models.admin_ml_jobs import TrainingJobRow
 from packages.db.settings import reset_database_settings_cache
@@ -534,7 +535,32 @@ async def test_purge_training_job_artifacts__J06(
     assert await local_storage.stat(key) is None
 
 
-async def test_purge_training_job_artifacts__rival_beat_wins_the_mark(
+async def _purge_candidate(db_session: AsyncSession, local_storage: LocalDiskStorage, fake_clock: FakeClock) -> str:
+    """Job `failed` (đã chạy, như job bị lịch quét chốt) quá hạn dọn, có trọng số trong kho; trả id."""
+    fake_clock.set(datetime.now(UTC))
+    dsv = await _ready_dataset_version(db_session)
+    ended = fake_clock.now() - timedelta(seconds=get_training_settings().training_purge_after_s + 60)
+    failed = await make_training_job(
+        db_session,
+        dataset_version_id=dsv,
+        status="failed",
+        created_at=ended - timedelta(minutes=2),
+        started_at=ended - timedelta(minutes=1),
+        ended_at=ended,
+    )
+    await local_storage.put(_artifact_key(failed.id), b"w", content_type="application/octet-stream", max_bytes=16)
+    return failed.id
+
+
+async def _succeeded_values(db_session: AsyncSession) -> dict[str, object]:
+    """Cột `finished(succeeded)` muộn ghi đè job `failed` (CHECK của bảng: `succeeded` không mã lỗi, có bản model)."""
+    model = await _make_succeeded_model(db_session)
+    return {"status": "succeeded", "failure_code": None, "result_model_version_id": model}
+
+
+@pytest.mark.parametrize("rival", ["rival_beat_mark", "late_finished_succeeded"])
+async def test_purge_training_job_artifacts__rival_commits_between_select_and_claim(
+    rival: str,
     db_session: AsyncSession,
     db_sessionmaker: Maker,
     local_storage: LocalDiskStorage,
@@ -542,29 +568,81 @@ async def test_purge_training_job_artifacts__rival_beat_wins_the_mark(
     messaging_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lịch khác ghi `artifacts_purged_at` giữa `delete_prefix` và `UPDATE`: lượt này không đếm job, không đè mốc."""
-    fake_clock.set(datetime.now(UTC))
-    dsv = await _ready_dataset_version(db_session)
-    ended = fake_clock.now() - timedelta(seconds=get_training_settings().training_purge_after_s + 60)
-    failed = await make_training_job(
-        db_session, dataset_version_id=dsv, status="failed", created_at=ended - timedelta(minutes=1), ended_at=ended
-    )
+    """Sau `SELECT` ứng viên, lịch khác giữ chỗ dọn hoặc `finished` muộn chốt `succeeded` (NO-811): lượt này không
+    xoá trọng số, không đếm job, không đè mốc của bên kia."""
+    job_id = await _purge_candidate(db_session, local_storage, fake_clock)
     rival_mark = fake_clock.now() - timedelta(seconds=5)
-    real_delete_prefix = local_storage.delete_prefix
+    values = {"artifacts_purged_at": rival_mark} if rival == "rival_beat_mark" else await _succeeded_values(db_session)
+    real_claims_present = jobs_module._claims_present
 
-    async def racing_delete_prefix(prefix: str) -> None:
-        """Xoá thật rồi để "lịch khác" ghi mốc dọn trước khi lượt này kịp `UPDATE`."""
-        await real_delete_prefix(prefix)
+    async def _claims_present_then_race(job_ids: list[str]) -> dict[str, bool] | None:
+        """`_claims_present` thật, nhưng bên kia commit thay đổi của nó ngay trước khi trả."""
         async with db_sessionmaker.begin() as db:
-            await db.execute(
-                update(TrainingJobRow).where(TrainingJobRow.id == failed.id).values(artifacts_purged_at=rival_mark)
-            )
+            await db.execute(update(TrainingJobRow).where(TrainingJobRow.id == job_id).values(**values))
+        return await real_claims_present(job_ids)
 
-    monkeypatch.setattr(local_storage, "delete_prefix", racing_delete_prefix)
+    monkeypatch.setattr(jobs_module, "_claims_present", _claims_present_then_race)
 
     assert await run_purge_training_job_artifacts(db_sessionmaker, local_storage, fake_clock) == 0
 
-    assert (await _read_job(db_sessionmaker, failed.id)).artifacts_purged_at == rival_mark
+    assert await local_storage.stat(_artifact_key(job_id)) is not None
+    row = await _read_job(db_sessionmaker, job_id)
+    assert row.artifacts_purged_at == (rival_mark if rival == "rival_beat_mark" else None)
+
+
+async def test_purge_training_job_artifacts__waits_for_a_late_finished_holding_the_row(
+    db_session: AsyncSession,
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    messaging_env: None,
+) -> None:
+    """Đồng thời thật: giao dịch `finished` muộn giữ `FOR UPDATE` lúc lịch dọn chạy → lịch chờ khoá hàng, thấy
+    `succeeded` sau commit và bỏ; trọng số còn nguyên."""
+    job_id = await _purge_candidate(db_session, local_storage, fake_clock)
+    succeeded = await _succeeded_values(db_session)
+    async with db_sessionmaker.begin() as finishing:
+        await finishing.execute(select(TrainingJobRow).where(TrainingJobRow.id == job_id).with_for_update())
+        purge = asyncio.create_task(run_purge_training_job_artifacts(db_sessionmaker, local_storage, fake_clock))
+        await asyncio.sleep(0.2)  # để lịch dọn tới `UPDATE` giữ chỗ và chờ khoá
+        assert not purge.done()
+        await finishing.execute(update(TrainingJobRow).where(TrainingJobRow.id == job_id).values(**succeeded))
+
+    assert await purge == 0
+    assert await local_storage.stat(_artifact_key(job_id)) is not None
+    assert (await _read_job(db_sessionmaker, job_id)).artifacts_purged_at is None
+
+
+async def test_purge_training_job_artifacts__storage_error_releases_the_claim(
+    db_session: AsyncSession,
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    messaging_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kho lỗi khi xoá → lỗi nổi lên, mốc dọn trả về `NULL`; lượt sau dọn được."""
+    job_id = await _purge_candidate(db_session, local_storage, fake_clock)
+    real_delete_prefix = local_storage.delete_prefix
+
+    async def broken_delete_prefix(prefix: str) -> None:
+        """Kho tạm hỏng."""
+        raise OSError(f"kho tạm hỏng: {prefix}")
+
+    monkeypatch.setattr(local_storage, "delete_prefix", broken_delete_prefix)
+    with pytest.raises(OSError, match="kho tạm hỏng"):
+        await run_purge_training_job_artifacts(db_sessionmaker, local_storage, fake_clock)
+    assert (await _read_job(db_sessionmaker, job_id)).artifacts_purged_at is None
+
+    monkeypatch.setattr(local_storage, "delete_prefix", real_delete_prefix)
+    assert await run_purge_training_job_artifacts(db_sessionmaker, local_storage, fake_clock) == 1
+    assert await local_storage.stat(_artifact_key(job_id)) is None
+
+
+def test_finished_backoff_fits_in_purge_window() -> None:
+    """Tổng thang lùi của `finished` nằm trong hạn dọn mặc định: `finished(succeeded)` thử lại tới lượt cuối vẫn còn
+    trọng số để sửa phán đoán mất nhịp tim (NO-811)."""
+    assert sum(FINISHED_BACKOFF_S) < get_training_settings().training_purge_after_s
 
 
 async def test_purge_training_job_artifacts_skips_the_whole_batch_when_redis_is_down(

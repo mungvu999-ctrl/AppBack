@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from packages.vision.preprocess.geometry import js_round
+from packages.domain.spatial.area import js_round
 
 _INK_PAPER_MIN_RATIO: Final = 0.005
 _WALL_REFERENCE_SHORT_EDGE_PX: Final = 540

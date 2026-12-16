@@ -7,6 +7,8 @@
       "Resource": [
         "arn:aws:s3:::__BUCKET__/projects/*/floors/*/uploads/*/pages/*",
         "arn:aws:s3:::__BUCKET__/projects/*/floors/*/uploads/*/runs/*/preprocess/vectors.json",
+        "arn:aws:s3:::__BUCKET__/projects/*/drawing-sets/*/files/*/pages/*",
+        "arn:aws:s3:::__BUCKET__/projects/*/drawing-sets/*/files/*/texts/*",
         "arn:aws:s3:::__BUCKET__/ml/models/*",
         "arn:aws:s3:::__BUCKET__/ml/datasets/*"
       ]
@@ -20,6 +22,7 @@
       ],
       "Resource": [
         "arn:aws:s3:::__BUCKET__/projects/*/floors/*/uploads/*/runs/*",
+        "arn:aws:s3:::__BUCKET__/projects/*/drawing-sets/*/files/*/readings/*",
         "arn:aws:s3:::__BUCKET__/ml/models/*"
       ]
     }

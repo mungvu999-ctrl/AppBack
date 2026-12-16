@@ -18,21 +18,14 @@ from packages.messaging.payloads.pipeline import RunStepPayload
 from packages.messaging.redis import ProcessLocal
 from packages.messaging.tasks import define_task, runner
 from packages.storage.port import ObjectStorage
+from packages.storage.settings import open_worker_storage
 
 QUALITY_TASK: Final = "pipeline.quality.run"
 """Tên task; B5-06b gửi nó sau khi ghi lớp, B5-06c gửi lại khi quét bù (B5-07 [2])."""
 _log: Final = logging.getLogger(__name__)
 
 
-def open_storage() -> ObjectStorage:
-    """Kho thật dựng từ biến môi trường; `create_storage` nhập trễ (K22, như B5-06b)."""
-    from packages.storage.factory import create_storage
-    from packages.storage.settings import get_storage_settings
-
-    return create_storage(get_storage_settings(), None, SystemClock())
-
-
-_STORAGE: Final = ProcessLocal[ObjectStorage](open_storage)
+_STORAGE: Final = ProcessLocal[ObjectStorage](open_worker_storage)
 
 
 @contextmanager

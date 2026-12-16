@@ -1,13 +1,20 @@
 # AppBack — hướng dẫn cho worker
 
+**Tài liệu nội bộ không nằm trong git** (repo public): `changes/`, `docs/reviews/`,
+`docs/RULE-CODE.md`, `docs/SETUP.md` chỉ có ở **thư mục chính** của repo — dòng đầu của
+`git worktree list` (máy này: `F:\App\AppBack`). Làm trong worktree thì đọc và ghi chúng
+ở thư mục chính: worktree không có, và file ghi vào worktree mất khi xoá worktree.
+
 **Đọc trước khi viết một dòng mã, theo đúng thứ tự:**
 0. `docs/RULE-CODE.md` — luật viết mã bắt buộc cho mọi phiên (docstring mỗi hàm, không
    trùng lặp, phủ hết case, tối ưu ngay lúc viết). `docs/RULE.md` là bảng chấm review sau đó.
 1. `docs/charter/BE-00.md` — hiến chương: stack, ranh giới import, quy ước dây W1–W24, lỗi, xác thực, migration, việc nền, cổng verify.
 2. `docs/charter/BE-KFM.md` — lỗi agent hay mắc (K01–K34); khối [9] của prompt trích lại phần liên quan.
 3. `docs/charter/ENV.md` — môi trường đã đo (mount, biến môi trường, trần chạy song song).
-4. `docs/charter/CASE.md` §2.3 — thuật toán `case_gate.py` (nguồn của case bắt buộc).
-5. `docs/charter/BE-BIND.md`, `docs/charter/HOP-DONG-MOI.md` — hợp đồng FE, chỉ đọc phần khối [2] của prompt trỏ tới.
+4. `tools/case_gate.py` — nguồn duy nhất của case bắt buộc theo Loại (bảng `_LOAI_CANDIDATES`, `_FIXED_EXTRA`).
+5. Bảng thao tác hợp đồng (MAIN-RED): đường và tên ở `docs/contracts/openapi.json`; Loại, khoá,
+   nhật ký ở `apps/api/<module>/cases.toml` của chính module — route mới phải có mục `[[endpoint]]` với `op`, `type`
+   (và `lock`, `logged = true`, `outside = true` khi có), khuôn ở docstring `tools/charter.py`.
 
 Mâu thuẫn giữa prompt và hiến chương → làm theo hiến chương, ghi vào "Lệch khỏi prompt" của báo cáo.
 
@@ -21,11 +28,12 @@ bash tools/verify/run.sh <việc>
 
 | Việc | Làm gì | Ai chạy |
 |---|---|---|
-| `verify [--steps 1,2,4]` | 8 bước (BE-00 §12) trong container Linux. **Một lượt một lúc trên cả máy**: lượt sau tự xếp hàng ở khoá cổng (`tools/verify/gate_lock.sh`, in "khoá cổng: chờ…") — ~8,4 GiB/lượt, hai lượt chồng từng làm treo Docker. **Không tự viết vòng chờ** `docker ps \| grep verify`: cứ gọi `run.sh`, nó tự chờ đúng lượt (PERF-11) | trước khi báo xong; đầy đủ hay chỉ bước/test đích theo đánh giá phạm vi kiểm (`docs/RULE-CODE.md` R-33b) |
-| `verify --fast` | **cổng nhanh**: ruff, lint-imports, mypy cache ấm, pytest các **tệp test bị ảnh hưởng** so với `main` (đồ thị import + fixture, PERF-04), độ phủ đơn vị bị chạm, bước 6/7/8 chỉ khi đầu vào đổi, không 5b | mỗi lần sửa; `verify` đầy đủ **chỉ trước merge** (PERF-03) |
+| `verify [--steps 1,2,4]` | 8 bước (BE-00 §12) trong container Linux. **Một lượt một lúc trên cả máy**: lượt sau tự xếp hàng ở khoá cổng (`tools/verify/gate_lock.sh`, in "khoá cổng: chờ…") — ~8,4 GiB/lượt, hai lượt chồng từng làm treo Docker. **Không tự viết vòng chờ** `docker ps \| grep verify`: cứ gọi `run.sh`, nó tự chờ đúng lượt (PERF-11) | **không chạy đầy đủ trên máy**: cổng đầy đủ là CI của PR trên GitHub Actions (`docs/RULE-CODE.md` R-33b); chỉ dùng `--steps` cho bước đích, hay chạy đầy đủ khi chủ dự án yêu cầu |
+| `verify --fast` | **cổng nhanh**: ruff, lint-imports, mypy cache ấm, pytest các **tệp test bị ảnh hưởng** so với `main` — nhánh xếp chồng thì so với lát trước đã đẩy lên `origin` (PERF-13) — (đồ thị import + fixture, PERF-04), độ phủ đơn vị bị chạm, bước 6/7/8 chỉ khi đầu vào đổi, không 5b | mỗi lần sửa và **trước khi báo xong** (R-33); cổng đầy đủ do CI của PR chạy, không chạy trên máy (R-33b) |
 | `lock` | `uv lock` (không `--upgrade`), chép `uv.lock` ra worktree | worker khi thêm thư viện ngoài bảng BE-00 §13.1 |
 | `shell` | bash trong container, để gỡ lỗi (`run.sh shell < lệnh.sh` chạy không tương tác). `--fast` và `shell` giữ khoá cổng **dùng chung**: chạy cùng nhau được, không chạy cạnh cổng đầy đủ — đừng giữ shell tương tác lâu, nó chặn cổng của phiên khác | worker |
 | `hold -- <lệnh>` | chạy lệnh trên host khi giữ khoá cổng một mình (dựng ảnh web f14, build nặng), xếp hàng chung với `verify` | mọi phiên |
+| `bash tools/f14/chuoi.sh <pha>` | chuỗi fullstack F-14 (stack compose `f14`, trong git từ K-63): pha `build up seed run`; `down` chạy `down -v` nên đòi `--yes`. Bí mật/trạng thái ở `$F14_DIR` ngoài git; chi tiết `docs/SETUP.md` §5.4. **Không chạy pha nào khi chưa được giao** | người điều phối |
 | `openapi` | xuất `openapi.json` hợp nhất | **chỉ người điều phối** |
 | `merge-heads <tên>` | tạo revision merge hai head | **chỉ người điều phối** |
 | `gc` | dọn venv/mypy cache của worktree đã xoá | người điều phối |
@@ -65,15 +73,16 @@ phối giao FIX cho đúng chủ (K27).
 
 ## Trước lượt verify đầu tiên
 
-Tạo `changes/<mã prompt>.md` (3–10 dòng) — các cổng có điều kiện đọc file
-này để biết bước nào "không áp dụng" (BE-00 §13.2, §12).
+Tạo `changes/<mã prompt>.md` (3–10 dòng) ở thư mục chính — báo cáo của phiên, không
+commit. Cổng không đọc file này nữa: bước 6/7/8 thiếu file điều kiện thì `hỏng`.
 
 ## Nợ và merge (`docs/RULE-CODE.md` §6)
 
 - Nợ phát hiện trong phiên → một dòng `NO-<nnn>` ở mục "Nợ và việc chưa làm" của
   `changes/<mã prompt>.md` trước khi báo xong (R-34). Không còn sổ nợ tập trung:
   `DEBT.md` đã bỏ 18/10/2026 (`6b2e4d52`); mã kế tiếp =
-  `git grep -ohE 'NO-[0-9]+' -- changes/ | sort -t- -k2 -n | tail -1` cộng một.
+  `grep -ohE 'NO-[0-9]+' "$(git worktree list | head -1 | cut -d' ' -f1)"/changes/*.md | sort -t- -k2 -n | tail -1`
+  cộng một (`changes/` không trong git nên `git grep` không thấy).
 - Xong task mà còn nợ mở → giao sub-agent tìm nguyên nhân gốc và sửa (R-35).
 - Vào `main` **chỉ** qua nhánh + phiên review riêng: `/merge-review` (skill ở
   `.claude/skills/merge-review/`). Phán quyết lưu ở `docs/reviews/`. Không `APPROVE`
@@ -92,8 +101,8 @@ này để biết bước nào "không áp dụng" (BE-00 §13.2, §12).
 ## Báo cáo trạng thái cổng (E.10)
 
 Bảng chỉ in trạng thái lấy từ **mã thoát thật**: `đạt`, `hỏng`, `chưa chạy`
-(bước sau một bước hỏng), `không áp dụng` (thiếu file điều kiện của prompt
-chưa hợp nhất). **Cấm** báo "đạt" cho bước chưa chạy (K25).
+(bước sau một bước hỏng). Thiếu file điều kiện là `hỏng`, không phải
+`không áp dụng`. **Cấm** báo "đạt" cho bước chưa chạy (K25).
 
 ## Case, coverage, migration
 

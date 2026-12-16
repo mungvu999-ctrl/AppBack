@@ -29,6 +29,7 @@ from apps.worker.pipeline_build.clusters import (
     grow_region,
     neighbours,
     region_labels,
+    side_walls,
     wall_clusters,
 )
 from apps.worker.pipeline_build.constants import (
@@ -40,6 +41,7 @@ from apps.worker.pipeline_build.constants import (
     OPENING_GAP_MAX_MM,
     OPENING_MIN_WIDTH_MM,
     OPENING_WALL_REACH_MM,
+    TOUCH_SLACK_MM,
     WALL_JOIN_MM,
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
@@ -71,6 +73,9 @@ _MAX_SINGLE_LEAF_MM: Final = 1200
 """Cửa một cánh rộng hơn ngần này không có thật: đọc được cung mở mà rộng hơn → hai cánh (C3)."""
 _SLIDING_MIN_MM: Final = 1500
 """Cửa đi không đọc được cung mở mà rộng ≥ ngần này là cửa lùa (C3)."""
+DOOR_KIND_UNREAD: Final = "doorKindUnread"
+"""Khoá đếm trong `dropped` (K-13a, cho kiểm `DOOR_KIND_UNREAD` của K-11): cửa rộng hơn `_MAX_SINGLE_LEAF_MM` mà
+`read_leaf` không đọc được kiểu. Không thuộc `DROPPED_KEYS` nên không vào `layer.json`/dây; `build_layer` ghi log."""
 _SPLIT_GAP_MM: Final = 60
 _ENVELOPE_DOOR_MIN_MM: Final = 600
 """Khe thẳng hàng trên tường ngoài ≥ ngần này là cửa bộ dò bỏ sót (C5); hẹp hơn thì xây kín."""
@@ -98,7 +103,6 @@ _HAIRLINE_MM: Final = 40
 _NIB_MAX_MM: Final = 200
 """Mẩu ngắn hơn ngần này có đầu lơ lửng, không mang ô mở là vụn nét, không phải tường (C2)."""
 # Đầu mút "chạm" tường khác khi cách tim ≤ ½ tổng bề dày + 10 mm (cùng thước của bộ đo F:/runs/r4-bd/tidy.py).
-_TOUCH_SLACK_MM: Final = 10
 # Luật WALL-OVERLAP của FE (AppFront rules/geometry): song song <= 5 độ chạm thân và chồng > 10 mm, hoặc tim cắt
 # nhau cách mọi đầu > 50 mm. Lần kéo nào làm tăng số cặp như vậy bị hoàn lại.
 _PARALLEL_SIN: Final = math.sin(math.radians(5.0))
@@ -680,12 +684,12 @@ def _line(seg: _Seg) -> LineString:
 
 
 def _dangling(seg: _Seg, tip: Point, segs: Sequence[_Seg]) -> bool:
-    """Đầu mút `tip` không chạm tim tường sống nào khác (cách > ½ tổng bề dày + `_TOUCH_SLACK_MM`)."""
+    """Đầu mút `tip` không chạm tim tường sống nào khác (cách > ½ tổng bề dày + `TOUCH_SLACK_MM`)."""
     point = shapely.points(tip.x, tip.y)
     return not any(
         other is not seg
         and other.alive
-        and shapely.distance(point, _line(other)) <= (seg.thickness_mm + other.thickness_mm) / 2 + _TOUCH_SLACK_MM
+        and shapely.distance(point, _line(other)) <= (seg.thickness_mm + other.thickness_mm) / 2 + TOUCH_SLACK_MM
         for other in segs
     )
 
@@ -787,7 +791,7 @@ def _drop_hugging_stubs(segs: list[_Seg], neighbours: Sequence[set[int]], boxes:
 
 
 def _buried(nib: _Seg, segs: Sequence[_Seg]) -> bool:
-    """Cả hai đầu `nib` nằm trong thân **cùng** một tường sống khác (cách tim ≤ ½ dày nó + `_TOUCH_SLACK_MM`).
+    """Cả hai đầu `nib` nằm trong thân **cùng** một tường sống khác (cách tim ≤ ½ dày nó + `TOUCH_SLACK_MM`).
 
     Mẩu như vậy không nối hai tường nào, chỉ là phần thò của một nét đã có (W4); má cửa nối hai tường không bị bắt.
     """
@@ -795,7 +799,7 @@ def _buried(nib: _Seg, segs: Sequence[_Seg]) -> bool:
     return any(
         other is not nib
         and other.alive
-        and bool((shapely.distance(tips, _line(other)) <= other.thickness_mm / 2 + _TOUCH_SLACK_MM).all())
+        and bool((shapely.distance(tips, _line(other)) <= other.thickness_mm / 2 + TOUCH_SLACK_MM).all())
         for other in segs
     )
 
@@ -1018,11 +1022,13 @@ def _candidate(
     return _Cand(wall, order, kind, offset, width, target.height_mm, target.sill_mm, target.swing, detection.confidence)
 
 
-def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> _Cand:
-    """Cửa một cánh trên tường thẳng: bản lề + phía cánh từ nét vẽ (`swing.read_leaf`); không đọc được → giữ nguyên.
+def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling, dropped: Counter[str]) -> _Cand:
+    """Cửa đi trên tường thẳng: kiểu + bản lề + phía cánh từ nét vẽ (`swing.read_leaf`); không đọc được → luật bề rộng.
 
-    C3: không đọc được cung (hay không có trang) mà rộng ≥ `_SLIDING_MIN_MM` → `"sliding"`; đọc được mà rộng hơn
-    `_MAX_SINGLE_LEAF_MM` → `"double"` (vẫn giữ phía cánh cho `settle_reversed`).
+    K-13a: `leaf.kind` `"double"` → `"double"`, `"sliding"` → `"sliding"` (không hướng cánh). C3 cho cửa một cánh và
+    khi không đọc được: không đọc được (hay không có trang) mà rộng ≥ `_SLIDING_MIN_MM` → `"sliding"`; đọc được một
+    cánh mà rộng hơn `_MAX_SINGLE_LEAF_MM` → `"double"` (vẫn giữ phía cánh cho `settle_reversed`). Cửa rộng hơn
+    `_MAX_SINGLE_LEAF_MM` mà không đọc được kiểu đếm `DOOR_KIND_UNREAD` (thống kê trong, không lên dây).
 
     Khe `a → b` = `[offset, offset + rộng]` dọc tim tính từ `seg.start`, đổi về px trang. Bản lề ở `a` (phía đầu
     tường) → `"left"`, ở `b` → `"right"` (Pascal `hingesSide`, `swing.py`); hướng cánh lưu tuyệt đối để
@@ -1040,10 +1046,14 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
     if page is not None:
         leaf = read_leaf(page, at(cand.offset_mm), at(cand.offset_mm + cand.width_mm), seg.measured_mm / 2 / scale)
     if leaf is None:
+        if cand.width_mm > _MAX_SINGLE_LEAF_MM:
+            dropped[DOOR_KIND_UNREAD] += 1
         # C3: không cung mở mà rộng ≥ 1,5 m → cửa lùa (trước đây giữ "left" theo nhãn).
         return replace(cand, swing="sliding") if cand.width_mm >= _SLIDING_MIN_MM else cand
+    if leaf.kind == "sliding":
+        return replace(cand, swing="sliding")
     swing: SwingDirection = "right" if leaf.hinge_at_b else "left"
-    if cand.width_mm > _MAX_SINGLE_LEAF_MM:
+    if leaf.kind == "double" or cand.width_mm > _MAX_SINGLE_LEAF_MM:
         swing = "double"
     return replace(cand, swing=swing, leaf=(-uy * leaf.side, ux * leaf.side))
 
@@ -1076,7 +1086,9 @@ def _opening_candidates(
         cand = _candidate(order, detection, host, segs[wall], span, dropped, length)
         if cand is not None:
             # Cung (ô mở đo trên cả cung): chưa đọc nét, giữ chiều mở theo nhãn.
-            cands.append(cand if host != wall or wall in chains else _read_swing(cand, segs[wall], page, scaling))
+            cands.append(
+                cand if host != wall or wall in chains else _read_swing(cand, segs[wall], page, scaling, dropped)
+            )
     return cands
 
 
@@ -1267,9 +1279,11 @@ def _gap_door(
     if page is not None:
         a, b = (start.x / scale, start.y / scale), (end.x / scale, end.y / scale)
         leaf = read_leaf(page, a, b, thickness_mm / 2 / scale)
+    if leaf is not None and leaf.kind == "sliding":
+        return "sliding", _INFERRED_DOOR_CONFIDENCE, None
     if leaf is not None:
         swing: SwingDirection = "right" if leaf.hinge_at_b else "left"
-        swing = "double" if span > _MAX_SINGLE_LEAF_MM else swing
+        swing = "double" if leaf.kind == "double" or span > _MAX_SINGLE_LEAF_MM else swing
         return swing, _INFERRED_DOOR_CONFIDENCE, (-uy * leaf.side, ux * leaf.side)
     if span >= _SLIDING_MIN_MM:
         return "sliding", _INFERRED_DOOR_CONFIDENCE, None
@@ -1533,6 +1547,12 @@ def close_envelope_gaps(
       cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2').
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
       tường: đoạn khép phòng của `build_rooms` qua giấy trắng giữa hai căn không được nối chúng (BENCH3D-20 B4).
+    - `closers` có đầu chạm tường cụm phụ (`clusters.side_walls`, cách tim ≤ nửa bề dày + `TOUCH_SLACK_MM`) không
+      thành tường: khối đứng riêng (khung gạch chéo quanh sofa, bồn hoa) không được nối ra vỏ (NHA-61; đoạn C5 ma
+      65 → 43 trên 78 trang CAD, mất 3/35 đoạn trên tường thật). `bridges` (khe 3b) giữ: vách mang cửa cách cụm chính
+      bằng khe cửa cũng là cụm phụ. Tường mang ô mở không tính là cụm phụ: tường qua khe 3c mang cửa sổ đứng giữa khe
+      là mặt tiền thật, không phải khối gạch chéo. Khe có tường chủ thẳng hàng ở cả hai đầu (`_bridge_hosts`) vẫn
+      dựng: khe giữa một đường tường bị cột/cửa sổ cắt rời thành cụm phụ (DW-568: +2 tường thật, không thêm ma).
     - `closers` còn lại: tường mới. Khe ≥ `_ENVELOPE_DOOR_MIN_MM` do hộp ô mở khép → mang ô mở đó (bỏ đoạn nếu
       hộp đã thành ô mở trên tường khác, `_opening_near`); không hộp mà có nét kính (`_glazed`) → cửa sổ tin thấp;
       còn lại tường đặc — không đoán cửa đi.
@@ -1546,11 +1566,19 @@ def close_envelope_gaps(
     for closer in closers:
         gaps += _uncovered(closer.start, closer.end, closer.label, walls)
     region_of = _point_regions(walls)
+    side = side_walls(np.asarray(lines, dtype=object), [float(wall.thickness_mm) for wall in walls])
+    side_reach = [
+        (lines[index], walls[index].thickness_mm / 2 + TOUCH_SLACK_MM)
+        for index in np.flatnonzero(side)
+        if not walls[index].opening_ids
+    ]
     for start, end, label, near in gaps:
         if region_of(start) != region_of(end):
             continue
-        span = math.dist((start.x, start.y), (end.x, end.y))
         hosts = _bridge_hosts(walls, (start, end))
+        if label != _BRIDGE and _touches_any((start, end), side_reach) and not _hosted_both_ends(hosts, (start, end)):
+            continue
+        span = math.dist((start.x, start.y), (end.x, end.y))
         if label == _BRIDGE:
             ux, uy = (end.x - start.x) / span, (end.y - start.y) / span
             inner = LineString(((start.x + ux, start.y + uy), (end.x - ux, end.y - uy)))
@@ -1584,6 +1612,17 @@ def close_envelope_gaps(
         walls.append(wall)
         lines.append(_centreline(wall))
     return replace(wall_set, walls=tuple(walls), openings=tuple(openings), leaves=MappingProxyType(leaves))
+
+
+def _hosted_both_ends(hosts: Sequence[Wall], ends: tuple[Point, Point]) -> bool:
+    """Cả hai đầu khe là đầu một tường chủ thẳng hàng (`_bridge_hosts`): khe nằm giữa một đường tường."""
+    tips = {point for host in hosts for point in (host.centreline.start, host.centreline.end)}
+    return set(ends) <= tips
+
+
+def _touches_any(points: Sequence[Point], reach: Sequence[tuple[LineString, float]]) -> bool:
+    """Một điểm trong `points` cách một tim trong `reach` không quá khoảng đi kèm (mm)."""
+    return any(line.distance(shapely.Point(p.x, p.y)) <= limit for p in points for line, limit in reach)
 
 
 _SYMBOL_SLACK_MM: Final = 50

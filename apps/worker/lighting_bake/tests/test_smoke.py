@@ -1,4 +1,4 @@
-"""Test khói của task thật: đường `run_lighting_bake` → `open_storage` → `_on_failed` → `runner()` (BE-00 §7).
+"""Test khói của task thật: đường `run_lighting_bake` → `open_worker_storage` → `_on_failed` → `runner()` (BE-00 §7).
 
 Khuôn `apps/worker/datasets/tests/test_smoke.py`: biến môi trường của tiến trình trỏ sang DB test và
 kho local trong `tmp_path`; `BLENDER_BIN=/bin/false` thay Blender (thoát 1) nên lượt hỏng có mã.

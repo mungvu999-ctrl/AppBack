@@ -6,6 +6,7 @@ import pytest
 from packages.core import error_codes
 from packages.core.errors import (
     ERRORS,
+    MAX_LOCKOUT_RETRY_AFTER,
     MISSING,
     AppError,
     ErrorCode,
@@ -215,6 +216,29 @@ def test_error_accepts_retry_after_bounds(retry_after: int) -> None:
     assert error_codes.IDEMPOTENCY_IN_PROGRESS.error(retry_after=retry_after).retry_after == retry_after
 
 
+@pytest.mark.parametrize("retry_after", [1, 11, 900, MAX_LOCKOUT_RETRY_AFTER])
+def test_lockout_error_accepts_the_real_wait(retry_after: int) -> None:
+    """NO-873: 429 khoá được nói thật thời gian còn khoá, vượt trần 10 s của W9."""
+    assert error_codes.RATE_LIMITED.error(retry_after=retry_after, lockout=True).retry_after == retry_after
+
+
+@pytest.mark.parametrize("retry_after", [0, -1, MAX_LOCKOUT_RETRY_AFTER + 1, None, True])
+def test_lockout_error_rejects_out_of_range(retry_after: int | None) -> None:
+    """429 khoá vẫn bắt buộc `retry_after` nguyên, có trần."""
+    with pytest.raises(ValueError, match="retry_after"):
+        error_codes.RATE_LIMITED.error(retry_after=retry_after, lockout=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "params"),
+    [(error_codes.DEPENDENCY_UNAVAILABLE, {"retry_after": 60}), (error_codes.NOT_FOUND, {"resource": "project"})],
+)
+def test_lockout_is_only_for_429(code: ErrorCode, params: dict[str, Any]) -> None:
+    """503 (FE tự thử lại theo W9) và mã không thử lại không được mượn trần khoá."""
+    with pytest.raises(ValueError, match="lockout"):
+        code.error(lockout=True, **params)
+
+
 def test_error_rejects_retry_after_on_other_status() -> None:
     with pytest.raises(ValueError, match="retry_after"):
         error_codes.NOT_FOUND.error(retry_after=1, resource="project")
@@ -309,3 +333,29 @@ def test_remote_change_bad_changed_by_rejected(changed_by: str) -> None:
 def test_remote_change_bad_field_rejected(name: str, value: object) -> None:
     with pytest.raises(ValueError, match=name):
         _change(**{name: value})
+
+
+def test_files_param_goes_to_wire_as_objects__bug56() -> None:
+    """BUG-56: `files` (bộ ba index, tên, mã) ra dây thành `[{index, name, code}]`."""
+    err = error_codes.VALIDATION.error(field="files.1.sizeBytes", files=((1, "empty.jpg", "EMPTY_FILE"),))
+    assert err.wire_params() == {
+        "field": "files.1.sizeBytes",
+        "files": [{"index": 1, "name": "empty.jpg", "code": "EMPTY_FILE"}],
+    }
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (),
+        [(0, "a", "EMPTY_FILE")],
+        ((0, "a", "BAD"),),
+        ((-1, "a", "EMPTY_FILE"),),
+        ((0, "", "EMPTY_FILE"),),
+        ((0, "a"),),
+    ],
+)
+def test_files_param_rejects_malformed_values(files: object) -> None:
+    """Rỗng, không phải tuple, mã lạ, chỉ số âm, tên rỗng, thiếu phần tử → `ValueError` (lỗi lập trình)."""
+    with pytest.raises(ValueError, match="files"):
+        error_codes.VALIDATION.error(files=files)

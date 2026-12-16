@@ -20,6 +20,19 @@ x-celery-task-env: &celery-task-env
   TASK_RETRY_BACKOFF_S: ${TASK_RETRY_BACKOFF_S:-10,60,300}
   STREAM_MAXLEN: ${STREAM_MAXLEN:-1000}
 
+# K-39: ml/ml-train/ml-gpu treo hay chết phải lộ ra (Docker không biết nếu không có healthcheck;
+# healthcheck.sh trên host đọc trạng thái này). Ping dựng một tiến trình Celery (~3,4 s, ~1 nhân —
+# đo `docker exec f14-ml-1 … inspect ping` 22/11/2026) nên 60 s một lần; unhealthy sau 3 lần hỏng
+# (~3 phút) + timer 1 phút của healthcheck.sh ≤ 5 phút (tiêu chí F1). start_period 120 s: khởi
+# động tới banner Celery đo được ~5 s trên f14, nạp mô hình lúc làm ấm có thể lâu hơn trên VPS.
+x-ml-healthcheck: &ml-healthcheck
+  test: ["CMD-SHELL", "celery -A apps.ml.celery_main inspect ping -d celery@$$HOSTNAME --timeout 5"]
+  interval: 60s
+  timeout: 10s
+  retries: 3
+  start_period: 120s
+  start_interval: 10s
+
 services:
   postgres:
     logging: *logging
@@ -52,12 +65,22 @@ services:
     logging: *logging
     # `--databases 128` (PERF-10): cổng test dùng chung Redis của stack dev/QA, mỗi tiến trình xdist một khối DB
     # sau các DB app dùng (`packages/testing/fixtures/services.py`); DB rỗng gần như không tốn bộ nhớ.
-    command: ["redis-server", "--maxmemory-policy", "noeviction", "--appendonly", "yes", "--databases", "128"]
+    # NHA-47: `ml` (mạng ml-internal, nạp trọng số ngoài) nối bằng người dùng ACL `ml` — chỉ khoá Celery và khoá
+    # an toàn của chính nó, không FLUSH*/KEYS/CONFIG SET (`deploy/redis/ml.acl`); `default` cần REDIS_APP_PASSWORD.
+    entrypoint: ["sh", "/deploy/redis/broker.sh"]
+    command: ["--maxmemory-policy", "noeviction", "--appendonly", "yes", "--databases", "128"]
+    environment:
+      APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
+      REDIS_APP_PASSWORD: ${REDIS_APP_PASSWORD:?bắt buộc — mật khẩu Redis của api/worker, khớp REDIS_BROKER_URL}
+      REDIS_ML_PASSWORD: ${REDIS_ML_PASSWORD:?bắt buộc — mật khẩu Redis của ml, khớp REDIS_ML_BROKER_URL}
+    volumes:
+      - ../redis/broker.sh:/deploy/redis/broker.sh:ro
+      - ../redis/ml.acl:/deploy/redis/ml.acl:ro
     networks:
       - appback
       - ml-internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_APP_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -92,6 +115,7 @@ services:
     logging: *logging
     entrypoint: ["sh", "/deploy/minio/init.sh"]
     environment:
+      APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?bắt buộc — khoá gốc MinIO}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?bắt buộc — khoá gốc MinIO}
       S3_ENDPOINT: ${S3_ENDPOINT:?bắt buộc — endpoint MinIO nội bộ}
@@ -154,6 +178,8 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:?bắt buộc — địa chỉ người gửi}
       SMTP_TIMEOUT_S: ${SMTP_TIMEOUT_S:-10}
+      # Bộ hồ sơ (apps/api/drawing_sets): trước đây chỉ tới container qua env_file của prod, stack dev/ci không bật được.
+      DRAWING_SET_ENABLED: ${DRAWING_SET_ENABLED:-false}
     networks:
       - appback
     healthcheck:
@@ -164,7 +190,7 @@ services:
     logging: *logging
     command:
       - uvicorn
-      - apps.api.core.app:create_app
+      - apps.api.core.app:serve
       - --factory
       - --workers
       - ${API_WORKERS:-4}
@@ -184,6 +210,7 @@ services:
       DB_POOL_SIZE: ${API_DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${API_DB_MAX_OVERFLOW:-3}
       FEATURE_FLAGS: ${FEATURE_FLAGS:-{}}
+      LIGHTING_BAKE_ENABLED: ${LIGHTING_BAKE_ENABLED:-false}
     networks:
       - appback
     healthcheck:
@@ -247,7 +274,8 @@ services:
       # thắng) nhưng thiếu ở dev/ci trước đây — review 2026-09-22 #17.
       <<: *celery-task-env
       APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
-      REDIS_BROKER_URL: ${REDIS_BROKER_URL}
+      # NHA-47: người dùng ACL `ml` (deploy/redis/ml.acl), không phải URL `default` của api/worker.
+      REDIS_BROKER_URL: ${REDIS_ML_BROKER_URL:?bắt buộc — URL redis-broker với người dùng ml}
       STORAGE_BACKEND: s3
       S3_ENDPOINT: ${S3_ENDPOINT}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}
@@ -260,6 +288,7 @@ services:
     volumes:
       # Không tmpfs: /tmp cần ≥ 20 GiB đĩa trống (xuất ONNX, tệp tạm huấn luyện).
       - ml-tmp:/tmp
+    healthcheck: *ml-healthcheck
     networks:
       - ml-internal
 
@@ -281,7 +310,7 @@ services:
     environment:
       <<: *celery-task-env
       APP_ENV: ${APP_ENV:?bắt buộc — không mặc định}
-      REDIS_BROKER_URL: ${REDIS_BROKER_URL}
+      REDIS_BROKER_URL: ${REDIS_ML_BROKER_URL:?bắt buộc — URL redis-broker với người dùng ml}
       STORAGE_BACKEND: s3
       S3_ENDPOINT: ${S3_ENDPOINT}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}
@@ -292,6 +321,7 @@ services:
       ML_DEVICE: cuda
     volumes:
       - ml-tmp:/tmp
+    healthcheck: *ml-healthcheck
     networks:
       - ml-internal
     deploy:

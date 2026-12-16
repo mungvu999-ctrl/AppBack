@@ -236,7 +236,10 @@ async def test_record_step_running_then_completed_moves_forward(
     assert second is not None
     assert second["progressPercent"] == 5
     assert second["step"] == "wallSegmentation"
-    assert (await read_run(db_session, run.id)).started_at is not None
+    row = await read_run(db_session, run.id)
+    assert row.started_at is not None
+    # QA-11: `running` không ghi mốc; `completed` ghi giờ xong của đúng bước ấy.
+    assert row.step_ended_at == {"preprocess": "2026-01-01T00:01:00+00:00"}
 
 
 async def test_record_step_last_step_completes_the_run(db_session: AsyncSession, fake_clock: FakeClock) -> None:
@@ -443,7 +446,7 @@ async def test_fail_run_ignores_an_unknown_run(db_session: AsyncSession, fake_cl
 
 
 async def test_fail_run_rejects_a_non_upper_snake_code(db_session: AsyncSession, fake_clock: FakeClock) -> None:
-    """Mã lỗi sai mẫu là lỗi lập trình: `error` của `Progress` luôn UPPER_SNAKE (BE-BIND §4)."""
+    """Mã lỗi sai mẫu là lỗi lập trình: `error` của `Progress` luôn UPPER_SNAKE."""
     _, run = await _started_run(db_session, fake_clock)
     with pytest.raises(ValueError, match="UPPER_SNAKE"):
         await fail_run(db_session, run_id=run.id, error_code="stalled", clock=fake_clock)

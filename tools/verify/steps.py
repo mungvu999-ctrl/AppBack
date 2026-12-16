@@ -23,7 +23,6 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from tools.charter import merged_prompts
 from tools.contract import runner_client
 from tools.coverage_gate import unit_of
 from tools.lint_migrations import MERGE_REVISION_RE, revision_of
@@ -74,7 +73,7 @@ def _popen(cmd: list[str], **kw: Any) -> subprocess.Popen[bytes]:
 
 
 def _changed_files() -> list[str]:
-    """Các đường tương đối bị đổi so với `main` (dòng của `VERIFY_CHANGED`, `run.sh` tính)."""
+    """Các đường tương đối bị đổi so với gốc so sánh `run.sh` chọn (`main`; cổng nhanh nhánh xếp chồng: lát trước)."""
     return [line.strip() for line in os.environ.get("VERIFY_CHANGED", "").splitlines() if line.strip()]
 
 
@@ -83,13 +82,9 @@ def _touched_units() -> set[str]:
     return {u for u in (unit_of(c) for c in _changed_files()) if u is not None}
 
 
-def _gate_status(condition_file: Path, owner: str) -> str | None:
-    """None = chạy thật; STATUS_NA / STATUS_FAIL = kết quả cố định (BE-01 [6]C)."""
-    if condition_file.is_file():
-        return None
-    if owner in merged_prompts(REPO_ROOT):
-        return STATUS_FAIL
-    return STATUS_NA
+def _gate_status(condition_file: Path) -> str | None:
+    """None = chạy thật; thiếu file điều kiện = `hỏng` (không suy "chưa áp dụng" từ tên file `changes/*.md`)."""
+    return None if condition_file.is_file() else STATUS_FAIL
 
 
 def _infra_failure(number: str, name: str, exc: Exception) -> StepOutcome:
@@ -398,7 +393,9 @@ def step_perf() -> StepOutcome:
 
     detail = f"perf: {len(perf_ids)} test"
     if perf_ids:
-        r = _run(["pytest", "-m", _PERF_EXPR, f"--junitxml={JUNIT_PERF_FILE}", *paths])
+        # Chỉ các tệp chứa test perf vừa collect: khỏi import/collect lại cả đơn vị (~5 nghìn test bị bỏ chọn).
+        perf_files = sorted({node.split("::", 1)[0] for node in perf_ids})
+        r = _run(["pytest", "-m", _PERF_EXPR, f"--junitxml={JUNIT_PERF_FILE}", *perf_files])
         export_junit(JUNIT_PERF_FILE, ".perf.junit.xml")  # cả khi perf hỏng
         if r.returncode != 0:
             return StepOutcome("5b", name, STATUS_FAIL, "test perf hỏng")
@@ -411,7 +408,7 @@ def step_perf() -> StepOutcome:
 
 def step_migrations() -> StepOutcome:
     """Bước 6: `lint_migrations` rồi `migrate_check`, theo file điều kiện của B0-03."""
-    gated = _gate_status(REPO_ROOT / "packages" / "db" / "migrate_check.py", "B0-03")
+    gated = _gate_status(REPO_ROOT / "packages" / "db" / "migrate_check.py")
     if gated is not None:
         return StepOutcome("6", "lint_migrations → migrate_check", gated)
     r1 = _run([sys.executable, "-m", "tools.lint_migrations"])
@@ -423,7 +420,7 @@ def step_migrations() -> StepOutcome:
 
 def step_contract() -> StepOutcome:
     """Bước 7: `tools.contract.check`, theo file điều kiện của B0-07."""
-    gated = _gate_status(REPO_ROOT / "tools" / "contract" / "check.py", "B0-07")
+    gated = _gate_status(REPO_ROOT / "tools" / "contract" / "check.py")
     if gated is not None:
         return StepOutcome("7", "H1 H3 H4 H5 (tools.contract.check)", gated)
     r = _run([sys.executable, "-m", "tools.contract.check"])
@@ -431,16 +428,16 @@ def step_contract() -> StepOutcome:
 
 
 def step_openapi() -> StepOutcome:
-    """Bước 8: xuất openapi ra /tmp, so với bản đã commit ở nhánh integration; theo file điều kiện B0-06."""
-    gated = _gate_status(REPO_ROOT / "apps" / "api" / "core" / "openapi.py", "B0-06")
+    """Bước 8: xuất openapi ra /tmp và so với bản đã commit `docs/contracts/openapi.json`; theo file điều kiện B0-06.
+
+    Mọi nhánh đều so (NO-752): trước đây chỉ `VERIFY_BRANCH=integration` mới so, nên cổng nhanh báo "đạt" khi dây lệch.
+    Bản tham chiếu là `docs/contracts/` vì `openapi.json` ở gốc bị .gitignore (NO-105, BE-00 §12 bước 8).
+    """
+    gated = _gate_status(REPO_ROOT / "apps" / "api" / "core" / "openapi.py")
     if gated is not None:
         return StepOutcome("8", "openapi", gated)
-    cmd = [sys.executable, "-m", "apps.api.core.openapi", "--out", "/tmp/openapi.json"]
-    if os.environ.get("VERIFY_BRANCH") == "integration":
-        # NO-105: bản tham chiếu đã commit là `docs/contracts/openapi.json` (`openapi.json` ở gốc
-        # bị .gitignore, không có trên nhánh tích hợp/CI — BE-00 §12 bước 8).
-        cmd += ["--compare", "docs/contracts/openapi.json"]
-    r = _run(cmd)
+    out, ref = "/tmp/openapi.json", "docs/contracts/openapi.json"
+    r = _run([sys.executable, "-m", "apps.api.core.openapi", "--out", out, "--compare", ref])
     return StepOutcome("8", "openapi", STATUS_OK if r.returncode == 0 else STATUS_FAIL)
 
 
@@ -533,7 +530,9 @@ FAST_MYPY_PREFIX = "mypy-fast-"
 _FAST_PYTEST = "pytest bị ảnh hưởng (cov đơn vị chạm)"
 FAST_STEP_INPUTS: dict[str, tuple[str, ...]] = {
     "6": ("packages/db/",),
-    "7": ("tools/contract/", "docs/charter/BE-BIND.md", "docs/contracts/"),
+    # shortcut: `apps/api/*/cases.toml` đổi không kéo bước 7 ở cổng nhanh (tiền tố không tả được, thêm cả
+    # `apps/api/` thì mọi lần sửa API trả giá bước 0 + 7); cổng đầy đủ trước merge luôn chạy bước 7.
+    "7": ("tools/contract/", "tools/charter.py", "docs/contracts/"),
     "8": ("apps/api/", "packages/domain/", "packages/ml_contracts/"),
 }
 """Bước có điều kiện của cổng nhanh → tiền tố đầu vào của nó: không tệp đổi nào khớp thì bỏ bước."""

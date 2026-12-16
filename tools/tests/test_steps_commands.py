@@ -119,6 +119,12 @@ def _touch(root: Path, rel: str) -> None:
     path.write_text("", encoding="utf-8")
 
 
+def _touch_gate_files(root: Path) -> None:
+    """File điều kiện của bước 6-8: thiếu chúng là `hỏng`, nên lượt `verify` đầy đủ trên repo giả cần đủ."""
+    for rel in ("packages/db/migrate_check.py", "tools/contract/check.py", "apps/api/core/openapi.py"):
+        _touch(root, rel)
+
+
 # --- bước 1-4 -----------------------------------------------------------------------
 
 
@@ -235,14 +241,15 @@ def test_5b_không_đơn_vị_bị_chạm_bỏ_pytest_perf(repo: Path, monkeypat
 
 
 def test_5b_đơn_vị_bị_chạm_có_perf_thì_chạy(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Đơn vị bị chạm có test perf thì bước 5b chạy pytest perf giới hạn đúng đơn vị đó."""
+    """Đơn vị bị chạm có test perf thì bước 5b chạy pytest perf chỉ trên các tệp perf đã collect."""
     (repo / "packages" / "vision").mkdir(parents=True)
     monkeypatch.setenv("VERIFY_CHANGED", "packages/vision/x.py\ndocs/a.md")
     fake = _fake(monkeypatch, **{"--collect-only": (0, "packages/vision/tests/test_p.py::test_speed\n\n1 test\n")})
     outcome = steps.step_perf()
     assert (outcome.status, outcome.detail) == (steps.STATUS_OK, "perf: 1 test")
     perf_run = [c for c in fake.calls if "--junitxml=/tmp/junit-perf.xml" in c]
-    assert perf_run == [["pytest", "-m", "perf and not gpu", "--junitxml=/tmp/junit-perf.xml", "packages/vision"]]
+    perf_file = "packages/vision/tests/test_p.py"
+    assert perf_run == [["pytest", "-m", "perf and not gpu", "--junitxml=/tmp/junit-perf.xml", perf_file]]
 
 
 def test_5b_đơn_vị_bị_chạm_không_có_perf_thì_bỏ(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,24 +297,21 @@ def test_5b_case_gate_hỏng(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize(
-    ("fn", "cond", "owner"),
+    ("fn", "cond"),
     [
-        (steps.step_migrations, "packages/db/migrate_check.py", "B0-03"),
-        (steps.step_contract, "tools/contract/check.py", "B0-07"),
-        (steps.step_openapi, "apps/api/core/openapi.py", "B0-06"),
+        (steps.step_migrations, "packages/db/migrate_check.py"),
+        (steps.step_contract, "tools/contract/check.py"),
+        (steps.step_openapi, "apps/api/core/openapi.py"),
     ],
 )
-def test_bước_6_8_không_áp_dụng_rồi_hỏng_rồi_chạy(
+def test_bước_6_8_hỏng_rồi_chạy(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     fn: Callable[[], steps.StepOutcome],
     cond: str,
-    owner: str,
 ) -> None:
-    """Bước 6-8: không áp dụng khi thiếu file điều kiện, hỏng khi chủ đã hợp nhất, chạy khi có file."""
+    """Bước 6-8: hỏng khi thiếu file điều kiện (không gọi lệnh nào), chạy khi có file."""
     fake = _fake(monkeypatch)
-    assert fn().status == steps.STATUS_NA
-    _touch(repo, f"changes/{owner}.md")
     assert fn().status == steps.STATUS_FAIL
     assert fake.calls == []
     _touch(repo, cond)
@@ -337,22 +341,23 @@ def test_bước_7_hỏng_theo_mã_thoát(repo: Path, monkeypatch: pytest.Monkey
     assert steps.step_contract().status == steps.STATUS_FAIL
 
 
-def test_bước_8_integration_so_với_bản_commit(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """NO-105: bản tham chiếu đã commit là `docs/contracts/openapi.json` — `openapi.json` ở gốc bị
-    `.gitignore`, không có trên nhánh tích hợp/CI."""
+@pytest.mark.parametrize("branch", ["integration", "worker", None])
+def test_bước_8_mọi_nhánh_so_với_bản_commit(repo: Path, monkeypatch: pytest.MonkeyPatch, branch: str | None) -> None:
+    """NO-105/NO-752: mọi nhánh (cả cổng nhanh trên máy) so với `docs/contracts/openapi.json` — `openapi.json` ở gốc
+    bị `.gitignore`; trước NO-752 nhánh worker chỉ xuất mà vẫn báo "đạt"."""
     _touch(repo, "apps/api/core/openapi.py")
-    monkeypatch.setenv("VERIFY_BRANCH", "integration")
+    if branch is not None:
+        monkeypatch.setenv("VERIFY_BRANCH", branch)
     fake = _fake(monkeypatch)
-    steps.step_openapi()
+    assert steps.step_openapi().status == steps.STATUS_OK
     assert fake.calls[0][-2:] == ["--compare", "docs/contracts/openapi.json"]
 
 
-def test_bước_8_worker_không_so(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nhánh worker: bước 8 không truyền `--compare`, và hỏng theo mã thoát."""
+def test_bước_8_lệch_bản_commit_thì_hỏng(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bước 8 hỏng theo mã thoát của module openapi (lệch bản commit hay thiếu file so)."""
     _touch(repo, "apps/api/core/openapi.py")
-    fake = _fake(monkeypatch, **{"apps.api.core.openapi": (1, "")})
+    _fake(monkeypatch, **{"apps.api.core.openapi": (1, "")})
     assert steps.step_openapi().status == steps.STATUS_FAIL
-    assert "--compare" not in fake.calls[0]
 
 
 # --- verify / main ------------------------------------------------------------------
@@ -1156,6 +1161,7 @@ def test_verify_làm_ấm_node_modules_trước_bước_5(
     node_dir = tmp_path / "contract-node"
     monkeypatch.setenv("CONTRACT_NODE_DIR", str(node_dir))
     monkeypatch.delenv("CONTRACT_SAMPLES_DIR", raising=False)
+    _touch_gate_files(repo)
     fake = _fake(monkeypatch)
     monkeypatch.setattr(runner_client, "ensure_node_modules", _warm(fake))
     assert steps.main(["verify", *argv]) == 0
@@ -1169,6 +1175,7 @@ def test_verify_không_bước_cần_runner_thì_không_làm_ấm(
 ) -> None:
     """`--steps` không gồm 5 hay 7 → không đụng `npm`, không đổi volume."""
     monkeypatch.delenv("CONTRACT_SAMPLES_DIR", raising=False)
+    _touch_gate_files(repo)
     fake = _fake(monkeypatch)
     monkeypatch.setattr(runner_client, "ensure_node_modules", _warm(fake))
     assert steps.main(["verify", *argv]) == 0
@@ -1301,4 +1308,5 @@ def test_5b_deploy_bị_chạm_chạy_perf_của_deploy(repo: Path, monkeypatch:
     fake = _fake(monkeypatch, **{"--collect-only": (0, "deploy/scripts/tests/test_p.py::test_speed\n")})
     assert steps.step_perf().status == steps.STATUS_OK
     perf_run = [c for c in fake.calls if "--junitxml=/tmp/junit-perf.xml" in c]
-    assert perf_run == [["pytest", "-m", "perf and not gpu", "--junitxml=/tmp/junit-perf.xml", "deploy"]]
+    perf_file = "deploy/scripts/tests/test_p.py"
+    assert perf_run == [["pytest", "-m", "perf and not gpu", "--junitxml=/tmp/junit-perf.xml", perf_file]]

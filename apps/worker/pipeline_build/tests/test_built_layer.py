@@ -8,7 +8,14 @@ from typing import Any
 
 import pytest
 
-from apps.worker.pipeline_build.build import BuiltLayer, area_notes, label_orientation
+from apps.worker.pipeline_build.build import (
+    AreaLabel,
+    BuiltLayer,
+    area_labels,
+    area_notes,
+    label_orientation,
+    text_shape,
+)
 from apps.worker.pipeline_build.constants import DROPPED_KEYS
 from packages.domain.spatial import Dimension, Point, Segment, SpatialLayer, Wall
 from packages.ml_contracts.artifacts import BoxPx, TextPx
@@ -135,6 +142,36 @@ def _label(text: str, width: float, height: float, span_px: float | None = None)
     return TextPx(text=text, box=BoxPx(x_min=0, y_min=0, x_max=width, y_max=height), confidence=0.9, span_px=span_px)
 
 
+def test_built_layer__text_shape_round_trips_and_rejects_bad_values__bug26() -> None:
+    """BUG-26: `textShape` khứ hồi, vắng khi rỗng; khoá lạ, số âm, bool hay `sentences > count` → lỗi."""
+    built = dataclasses.replace(_built(), text_shape={"count": 34, "sentences": 23})
+    assert BuiltLayer.from_json(built.to_json()) == built
+    assert "textShape" not in json.loads(_built().to_json())
+    for bad in [
+        {"count": 3},
+        {"count": 2, "sentences": 3},
+        {"count": -1, "sentences": 0},
+        {"count": True, "sentences": 0},
+        [1],
+    ]:
+        payload = json.loads(built.to_json())
+        payload["textShape"] = bad
+        with pytest.raises(ValueError, match="textShape"):
+            BuiltLayer.from_json(json.dumps(payload).encode())
+
+
+def test_text_shape_counts_sentence_like_texts() -> None:
+    """Chữ ≥ 3 từ và ≥ 12 ký tự là "dạng câu"; nhãn phòng, số kích thước thì không; không chữ → `{}`."""
+    texts = [
+        _label("Tải bản vẽ mặt bằng cho từng tầng", 400, 20),
+        _label("Kéo thả bản vẽ vào đây", 300, 20),
+        _label("P. NGỦ 1", 60, 20),  # 3 từ nhưng ngắn
+        _label("3600", 40, 20),
+    ]
+    assert text_shape(texts) == {"count": 4, "sentences": 2}
+    assert text_shape([]) == {}
+
+
 def test_label_orientation_counts_room_labels_only() -> None:
     """Nhãn ≥ 3 chữ cái theo hướng hộp; số kích thước (trên đường kích thước hay chỉ chữ số) và hộp gần vuông bỏ."""
     texts = [
@@ -162,6 +199,19 @@ def test_built_layer__area_notes_round_trip_and_reject_bad_values() -> None:
             BuiltLayer.from_json(json.dumps(payload).encode())
 
 
+def test_built_layer__page_unavailable_round_trips_and_rejects_non_bool() -> None:
+    """L2-N02: `pageUnavailable` khứ hồi, vắng khi `False` (layer.json cũ đọc ra `False`); không phải bool → lỗi."""
+    built = dataclasses.replace(_built(), page_unavailable=True)
+    assert BuiltLayer.from_json(built.to_json()).page_unavailable is True
+    assert "pageUnavailable" not in json.loads(_built().to_json())
+    assert BuiltLayer.from_json(_built().to_json()).page_unavailable is False
+    for bad in (1, "true", None):
+        payload = json.loads(_built().to_json())
+        payload["pageUnavailable"] = bad
+        with pytest.raises(ValueError, match="pageUnavailable"):
+            BuiltLayer.from_json(json.dumps(payload).encode())
+
+
 def test_area_notes_reads_unit_areas_only() -> None:
     """Số kèm m2/m²/㎡ (cả trên đường kích thước gán nhầm), ≥ 25 m², không lặp; số đo dài và diện tích phòng bỏ."""
     texts = [
@@ -174,3 +224,50 @@ def test_area_notes_reads_unit_areas_only() -> None:
     ]
     assert area_notes(texts) == (46.0, 67.66)
     assert area_notes([_label("3600", 20, 120)]) == ()
+
+
+def test_built_layer__area_labels_round_trip_and_reject_bad_values() -> None:
+    """K-16: `areaLabels` khứ hồi, vắng khi rỗng; phần tử không phải `{x, y, m2}` mm nguyên / m² dương → lỗi."""
+    built = dataclasses.replace(_built(), area_labels=(AreaLabel(1200, -300, 12.5), AreaLabel(4000, 900, 3.0)))
+    assert json.loads(built.to_json())["areaLabels"][0] == {"x": 1200, "y": -300, "m2": 12.5}
+    assert BuiltLayer.from_json(built.to_json()) == built
+    assert "areaLabels" not in json.loads(_built().to_json())
+    shapes: list[object] = [
+        {"x": 1},
+        [[1, 2, 3.0]],
+        [{"x": 1, "y": 2}],
+        [{"x": 1, "y": 2, "m2": 3.0, "z": 0}],
+        [{"x": 1.5, "y": 2, "m2": 3.0}],
+        [{"x": True, "y": 2, "m2": 3.0}],
+        [{"x": 1, "y": 2, "m2": 0}],
+        [{"x": 1, "y": 2, "m2": "3"}],
+        [{"x": 1, "y": 2, "m2": False}],
+    ]
+    for bad in shapes:
+        payload = json.loads(built.to_json())
+        payload["areaLabels"] = bad
+        with pytest.raises(ValueError, match="areaLabels"):
+            BuiltLayer.from_json(json.dumps(payload).encode())
+
+
+def _at(text: str, x: float, y: float) -> TextPx:
+    return TextPx(text=text, box=BoxPx(x_min=x - 10, y_min=y - 5, x_max=x + 10, y_max=y + 5), confidence=0.9)
+
+
+def test_area_labels_keep_room_areas_with_their_position() -> None:
+    """Mọi số "N m²" (cả diện tích phòng mà `area_notes` bỏ) kèm tâm hộp ở mm; hộp hai số, số 0, không đơn vị → bỏ."""
+    texts = [
+        _at("P.NGỦ 12,5m2", 100, 40),
+        _at("WC 3.2 m²", 20, 30),
+        _at("67.66m2", 300, 200),
+        _at("12 m2 / 14 m2", 50, 50),
+        _at("0 m2", 60, 60),
+        _at("3600", 70, 70),
+        _at("WC 3.2 m²", 20, 30),
+    ]
+    assert area_labels(texts, 20.0) == (
+        AreaLabel(400, 600, 3.2),
+        AreaLabel(2000, 800, 12.5),
+        AreaLabel(6000, 4000, 67.66),
+    )
+    assert area_labels([], 20.0) == ()

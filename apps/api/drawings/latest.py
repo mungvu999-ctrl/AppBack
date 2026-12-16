@@ -41,7 +41,8 @@ def _candidates(project_id: str) -> Select[Any]:
 
     Thứ tự trong `DISTINCT ON` **là** luật chọn: ứng viên có lượt chạy đứng trước
     (`nulls_last` trên `run.created_at`), rồi lượt chạy mới nhất, rồi lượt tải mới nhất.
-    Tầng không có lượt chạy nào thì `rejected` bị loại — nó chưa bao giờ là ảnh của tầng.
+    Tầng không có lượt chạy nào thì `rejected` bị loại — nó chưa bao giờ là ảnh của tầng. Lượt tải đã gỡ
+    (`removed_at`, `remove.py`) bị loại hẳn: tầng vừa gỡ bản vẽ không còn mục cho "Xử lý lại" chạy lại.
     """
     latest_run = (
         select(PipelineRunRow.created_at.label("run_created_at"), PipelineRunRow.id.label("run_id"))
@@ -63,7 +64,7 @@ def _candidates(project_id: str) -> Select[Any]:
         .join(UploadRow, UploadRow.floor_pk == FloorRow.pk)
         .outerjoin(latest_run, true())
         .outerjoin(DrawingRow, (DrawingRow.floor_pk == FloorRow.pk) & (DrawingRow.upload_id == UploadRow.id))
-        .where(FloorRow.project_id == project_id, FloorRow.deleted_at.is_(None))
+        .where(FloorRow.project_id == project_id, FloorRow.deleted_at.is_(None), UploadRow.removed_at.is_(None))
         .where(or_(latest_run.c.run_id.is_not(None), UploadRow.status != "rejected"))
         .distinct(FloorRow.pk)
         .order_by(

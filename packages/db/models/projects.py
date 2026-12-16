@@ -84,8 +84,11 @@ class ProjectFloorSummary(Base, TimestampMixin):
     has_upload: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     pipeline_state: Mapped[str] = mapped_column(Text, default="none", server_default=text("'none'"))
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    unreviewed_total: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    """BUG-29: mục AI chưa duyệt của tầng (`layer_counts.unreviewed`); dòng cũ 0 tới lượt ghi/đối chiếu kế tiếp."""
 
     __table_args__ = (
+        CheckConstraint("unreviewed_total >= 0", name="unreviewed_total_non_negative"),
         # Một CHECK cho cả ba luật đếm: số âm và "đã duyệt > tổng" đều là dữ liệu vô nghĩa.
         CheckConstraint("walls_reviewed >= 0 AND walls_reviewed <= walls_total", name="walls_reviewed_range"),
         CheckConstraint(one_of("pipeline_state", PIPELINE_STATES), name="pipeline_state"),

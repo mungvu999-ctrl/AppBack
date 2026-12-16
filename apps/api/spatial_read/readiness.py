@@ -1,16 +1,20 @@
 """`readiness` của N16: tầng "chạy xong" khác tầng "dùng được" (FIX-P0-10, thiết kế H5 §2.2).
 
 Tính **lúc đọc**, không lưu: luật nằm một chỗ ở `readiness_of` (hàm thuần), dữ kiện của lượt
-lấy bằng **một** truy vấn ở `latest_run_facts`. Lý do cấp lượt (`criticalIssues`,
-`fallback*Model`) tắt bằng chính `level_reviewed` của `Level.reviewed` — không thêm định nghĩa
-"đã kiểm" thứ hai. `scaleUnresolved` chỉ tắt khi tỉ lệ thật sự là `human` (đã chấm hạng theo
-trang, cùng nguồn với `scaleStatus`) và là số đo thật — tỉ lệ `human` chấp nhận số máy (ML-ACC-R10 K4) giữ độ tin
-của ảnh chụp căn cứ lúc chấp nhận (`scale_snapshot_of`), thêm mã `userAccepted`.
+lấy bằng **một** truy vấn ở `latest_run_facts`. Lý do cấp lượt (`criticalIssues`, `geometrySuspect`,
+`fallback*Model`) tắt bằng chính `level_reviewed` của `Level.reviewed` (xét trên lớp bỏ mái, NO-606) — không thêm
+định nghĩa "đã kiểm" thứ hai. Cờ ấy suy lúc đọc, không lưu (L2-N03): lượt mới thêm mục AI chưa duyệt làm tầng hết
+"đã duyệt";
+thay bản vẽ khác thì tỉ lệ `human` gắn trang cũ hết hiệu lực ngay và lượt trộn bỏ dấu duyệt mọi mục — phải duyệt lại
+toàn tầng; chạy lại cùng trang mà không thêm mục nào thì vẫn tắt (`test_readiness_after_review.py`).
+`scaleUnresolved` chỉ tắt khi tỉ lệ thật sự là `human` (đã chấm hạng theo trang, cùng nguồn với `scaleStatus`)
+và là số đo thật — tỉ lệ `human` chấp nhận số máy (ML-ACC-R10 K4) giữ độ tin của ảnh chụp căn cứ lúc chấp nhận
+(`scale_snapshot_of`), thêm mã `userAccepted`.
 
 Module này nhập được trong ngữ cảnh worker: không `fastapi`, không `starlette`.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, cast, get_args
 
@@ -19,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.spatial_read.assemble import level_reviewed
 from apps.api.spatial_read.documents import ScaleSource
-from apps.api.spatial_read.wire import ReadinessOut, ReadinessReason, ScaleBasis, ScaleState
+from apps.api.spatial_read.wire import NoticeOut, ReadinessOut, ReadinessReason, ScaleBasis, ScaleState
 from packages.db.models.drawings import PipelineRunRow
 from packages.db.models.pipeline_orchestrate import PipelineRunModelsRow
 from packages.domain.spatial import ScaleAcceptance, SpatialLayer
@@ -42,6 +46,10 @@ GEOMETRY_CHECK_ORDER: Final = (
     "ROOM_USAGE_UNKNOWN",
     "ROTATED_PLAN",
     "AREA_TEXT_MISMATCH",
+    "PAGE_RASTER_UNAVAILABLE",
+    "OPENING_SIZE_IMPLAUSIBLE",
+    "ROOM_AREA_TEXT_MISMATCH",
+    "NOT_A_FLOOR_PLAN_LIKELY",
 )
 """Thứ tự `readiness.checks` trên dây (BENCH3D-09); mã lạ đứng sau, giữ thứ tự của lượt."""
 
@@ -54,6 +62,10 @@ _ESTIMATED_BASES: Final = frozenset({"note", "door", "wallThickness"})
 """Gốc ước lượng (cửa 745 mm, bề dày tường 150 mm, một chữ `TL 1:N`): tối đa `estimated`, không bao giờ `determined`."""
 
 _PIPELINE_BASES: Final = frozenset(get_args(ScaleBasis)) - {"human"}
+
+SECTION_ONLY_KEY: Final = "sectionOnly"
+"""Khoá của `quality_summary` do lượt mặt cắt chỉ đọc chữ ghi (K-32c, `pipeline_orchestrate.section`): tầng đó không
+có tường để kiểm nên `readiness` là `ready`, không chặn dự án bằng kiểm tường, tỉ lệ hay model dự phòng."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +185,43 @@ def _critical_checks(summary: Mapping[str, object]) -> tuple[str, ...] | None:
     return (*known, *(code for code in codes if code not in GEOMETRY_CHECK_ORDER))
 
 
+def _ordered(codes: Sequence[str]) -> list[str]:
+    """Mã theo `GEOMETRY_CHECK_ORDER`, mã lạ đứng sau giữ thứ tự gốc."""
+    known = [code for code in GEOMETRY_CHECK_ORDER if code in codes]
+    return [*known, *(code for code in codes if code not in GEOMETRY_CHECK_ORDER)]
+
+
+def notices_of(summary: Mapping[str, object], layer: SpatialLayer) -> tuple[NoticeOut, ...]:
+    """Nhắc mức nhẹ (`quality_summary.noticeChecks`, NO-488): `[{code, entityIds}]` của kiểm `critical:false`.
+
+    Đọc khoan dung: khoá vắng/`null`/không phải danh sách → `()`; mục hỏng dạng (không phải dict, `code` không phải
+    chuỗi không rỗng, `entityIds` không phải danh sách chuỗi) bị bỏ im, không sinh `geometrySuspect`. Id lọc theo
+    lớp hiện tại (cửa, phòng, tường, đồ đạc còn tồn tại); mục từng có id mà hết id (đối tượng đã xoá) bị bỏ, mục không
+    gắn đối tượng nào (`entityIds` rỗng từ đầu) giữ. Mã trùng: lấy mục đầu. Thứ tự theo `GEOMETRY_CHECK_ORDER`.
+
+    Giới hạn (NO-489): nhãn K-16 tính theo toạ độ lúc dựng; lọc theo id chỉ loại phòng đã xoá, chưa nhận ra phòng bị
+    sửa hình hay lượt chạy lại/đổi tỉ lệ làm lệch phòng — chấp nhận.
+    """
+    raw = summary.get("noticeChecks")
+    if not isinstance(raw, list):
+        return ()
+    alive = {item.id for items in (layer.walls, layer.openings, layer.furniture, layer.rooms) for item in items}
+    found: dict[str, tuple[str, ...]] = {}
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        code, ids = item.get("code"), item.get("entityIds")
+        if not isinstance(code, str) or not code or code in found:
+            continue
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            continue
+        kept = tuple(i for i in ids if i in alive)
+        if ids and not kept:
+            continue
+        found[code] = kept
+    return tuple(NoticeOut(code=code, entity_ids=found[code]) for code in _ordered(list(found)))
+
+
 def _integrity_critical(summary: Mapping[str, object], checks: tuple[str, ...], *, trusted: bool) -> bool:
     """Còn lỗi toàn vẹn critical: `criticalCount` đếm cả kiểm hình học, trừ chúng ra; lượt cũ → theo `hasCritical`.
 
@@ -202,15 +251,28 @@ def readiness_of(
     Kiểm hình học critical → `geometrySuspect` kèm `checks`; `criticalIssues` chỉ còn cho lỗi toàn vẹn.
     `scale_accepted` (K4): tỉ lệ `human` chấp nhận số máy vẫn báo `scaleUnresolved` khi ảnh chụp không `determined`.
     `criticalChecks` hỏng dạng → vẫn `geometrySuspect` (không có `checks` để kèm), không bao giờ im lặng "ready".
+    `notices` (NO-488): kiểm `critical:false` kèm id, chỉ thêm vào dây — không đổi `state`/`reasons`/`checks`.
+    `roofUnreviewed` (NHA-07b, luật M-10): tầng có mái `source="ai"` chưa duyệt, kể cả khi mọi thứ khác đã duyệt; là
+    dữ kiện của tầng nên báo cả khi chưa có lượt, và luôn đứng cuối `reasons`. Mái người vẽ không tính. Xét cả trên
+    tầng `sectionOnly` (NO-635: mái AI trên tầng mặt cắt không được im lặng). Mái không tính vào "tầng đã duyệt" khi
+    tắt lý do mức lượt (NO-606): mái chưa duyệt chỉ thêm `roofUnreviewed`, không bật lại `criticalIssues`/`fallback*`.
     """
     reasons: list[ReadinessReason] = []
+    roof_reason: tuple[ReadinessReason, ...] = (
+        ("roofUnreviewed",) if any(roof.source == "ai" and not roof.reviewed for roof in layer.roofs) else ()
+    )
     summary = None if run is None else run.quality_summary
+    if summary is not None and summary.get(SECTION_ONLY_KEY) is True:
+        return ReadinessOut(state="needsReview" if roof_reason else "ready", reasons=roof_reason)
     state, _ = scale_state_of(scale_source, scale_source, scale_basis, summary, scale_accepted)
     if state not in (None, "determined", "userCalibrated"):
         reasons.append("scaleUnresolved")
     checks: tuple[str, ...] = ()
-    if run is not None and not level_reviewed(layer, scale_source):
+    notices: tuple[NoticeOut, ...] = ()
+    # NO-606: mái có lý do riêng (`roofUnreviewed`); mái chưa duyệt không được bật lại lý do mức lượt của mặt bằng.
+    if run is not None and not level_reviewed(layer.model_copy(update={"roofs": ()}), scale_source):
         if summary is not None:
+            notices = notices_of(summary, layer)
             read = _critical_checks(summary)
             checks = read or ()
             if _integrity_critical(summary, checks, trusted=read is not None):
@@ -222,9 +284,15 @@ def readiness_of(
             for family, reason in _FALLBACK_REASONS
             if family in run.pinned and _is_fallback(family, run.pinned[family])
         )
+    reasons.extend(roof_reason)
     if run is None:
         return ReadinessOut(state="notEvaluated", reasons=tuple(reasons))
-    return ReadinessOut(state="needsReview" if reasons else "ready", reasons=tuple(reasons), checks=checks or None)
+    return ReadinessOut(
+        state="needsReview" if reasons else "ready",
+        reasons=tuple(reasons),
+        checks=checks or None,
+        notices=notices or None,
+    )
 
 
 async def latest_run_facts(db: AsyncSession, floor_pk: int) -> RunFacts | None:

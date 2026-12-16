@@ -25,6 +25,8 @@ MAX_ITEM_LEN: Final = 64
 
 DATASETS_PREFIX: Final = "ml/datasets/"
 """Gốc khoá mọi phiên bản dataset: `ml/datasets/{dsv}/…` (BE-00 §8)."""
+MODEL_EXPORT_PACKS_PREFIX: Final = "model-export-packs/"
+"""Gốc các gói vật liệu/mẫu của bộ xuất GLB (M1-01): `model-export-packs/{version}/…`."""
 
 _ITEM_RE: Final = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _SHA256_RE: Final = re.compile(r"[0-9a-f]{64}")
@@ -107,6 +109,72 @@ def lighting_bake_object(project_id: str, bake_id: str, name: str) -> str:
     return check_key(f"{lighting_bake_prefix(project_id, bake_id)}{_name(name)}")
 
 
+def drawing_set_prefix(project_id: str, set_id: str) -> str:
+    """Tiền tố object của một bộ hồ sơ (K-32a): `projects/{prj}/drawing-sets/{dws}/` — dọn rác dự án phủ nó."""
+    return check_prefix(f"{project_prefix(project_id)}drawing-sets/{check_id('dws', set_id)}/")
+
+
+def drawing_set_file_prefix(project_id: str, set_id: str, file_id: str) -> str:
+    """Tiền tố object của một tệp trong bộ: `…/drawing-sets/{dws}/files/{dwf}/`."""
+    return check_prefix(f"{drawing_set_prefix(project_id, set_id)}files/{check_id('dwf', file_id)}/")
+
+
+def drawing_set_chunk(project_id: str, set_id: str, file_id: str, index: int, sha256: str) -> str:
+    """Khoá một khúc của tệp trong bộ: `<tệp>chunks/{i}/{sha256}` — băm trong khoá như `upload_chunk`."""
+    if index < 0:
+        raise ValueError(f"số khúc không âm: {index}")
+    if not _SHA256_RE.fullmatch(sha256):
+        raise ValueError(f"băm khúc phải là 64 ký tự hex thường: {sha256!r}")
+    return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}chunks/{index}/{sha256}")
+
+
+def drawing_set_original(project_id: str, set_id: str, file_id: str, ext: str) -> str:
+    """Khoá tệp gốc đã nối của một tệp trong bộ: `<tệp>original.<đuôi>`."""
+    return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}original.{_extension(ext)}")
+
+
+def _drawing_set_page_object(project_id: str, set_id: str, file_id: str, index: int, leaf: str) -> str:
+    """Khoá một object theo trang của tệp trong bộ: `<tệp>{leaf}` với `{i}` thay bằng số trang (không âm)."""
+    if index < 0:
+        raise ValueError(f"số trang không âm: {index}")
+    return check_key(f"{drawing_set_file_prefix(project_id, set_id, file_id)}{leaf.format(i=index)}")
+
+
+def drawing_set_page(project_id: str, set_id: str, file_id: str, index: int) -> str:
+    """Khoá ảnh PNG một trang đã dựng của tệp trong bộ (tác vụ phân tích ghi): `<tệp>pages/{i}.png`."""
+    return _drawing_set_page_object(project_id, set_id, file_id, index, "pages/{i}.png")
+
+
+def drawing_set_page_text(project_id: str, set_id: str, file_id: str, index: int) -> str:
+    """Khoá lớp chữ PDF của một trang (`text.json`, tác vụ phân tích ghi khi trang có chữ thật — NHA-14):
+    `<tệp>texts/{i}.json`. Vắng là trang quét/ảnh: worker `ml` đọc bằng OCR."""
+    return _drawing_set_page_object(project_id, set_id, file_id, index, "texts/{i}.json")
+
+
+def drawing_set_reading(project_id: str, set_id: str, file_id: str, index: int) -> str:
+    """Khoá kết quả đọc một trang (khung gợi ý + chữ OCR, worker `ml` ghi — K-32a PR(3)): `<tệp>readings/{i}.json`."""
+    return _drawing_set_page_object(project_id, set_id, file_id, index, "readings/{i}.json")
+
+
+def model_export_prefix(project_id: str, export_id: str) -> str:
+    """Tiền tố object của một lượt xuất GLB: `projects/{prj}/model-exports/{mex}/` (id sai mẫu → `ValueError`)."""
+    return check_prefix(f"{project_prefix(project_id)}model-exports/{check_id('mex', export_id)}/")
+
+
+def model_export_object(project_id: str, export_id: str, name: str) -> str:
+    """Khoá một tệp của lượt xuất (`snapshot.json`, `model.glb`, `report.json`, `CREDITS.txt`); `name` một đoạn."""
+    return check_key(f"{model_export_prefix(project_id, export_id)}{_name(name)}")
+
+
+def model_export_pack_object(version: str, rel: str) -> str:
+    """Khoá một tệp của gói vật liệu/mẫu `model-export-packs/{version}/{rel}` (M1-01, nạp bằng CLI).
+
+    Gói không thuộc dự án nào: mọi dự án dùng chung một bản theo `version`. `version` là một đoạn; `rel` có thể nhiều
+    đoạn (`textures/oak.png`) và đi qua `check_key` như mọi khoá, nên `..` hay ký tự lạ → `ValueError`.
+    """
+    return check_key(f"{MODEL_EXPORT_PACKS_PREFIX}{_name(version)}/{rel}")
+
+
 def library_object(item: str, name: str) -> str:
     """Khoá object của một mục thư viện (`.glb`, ảnh xem trước)."""
     if not _ITEM_RE.fullmatch(item) or len(item) > MAX_ITEM_LEN:
@@ -139,7 +207,8 @@ def avatar(user: str, ulid: str, ext: str) -> str:
 
 
 def server_chosen_kind(key: str) -> ImageKind | None:
-    """Loại ảnh suy từ đuôi khoá do server đặt tên (ảnh đại diện, trang `{i}.png`/`{i}-{ULID}.png`); khoá khác → `None`.
+    """Loại ảnh suy từ đuôi khoá do server đặt tên (ảnh đại diện, trang `{i}.png`/`{i}-{ULID}.png` của lượt tải hay
+    của tệp trong bộ hồ sơ K-32a); khoá khác → `None`.
 
     Chỉ khoá mà server chọn đuôi sau khi đã kiểm magic bytes mới được ký URL với `kind` truyền
     sẵn (W23, K15); `original.<đuôi>` mang đuôi người dùng khai nên không bao giờ khớp (NO-011).
@@ -164,6 +233,10 @@ def server_chosen_kind(key: str) -> ImageKind | None:
                     )
                     if built == key:
                         return "png"
+            case ["projects", project, "drawing-sets", set_id, "files", file_id, "pages", name]:
+                index = name.removesuffix(".png")
+                if index.isdecimal() and drawing_set_page(project, set_id, file_id, int(index)) == key:
+                    return "png"
     except ValueError:
         return None
     return None

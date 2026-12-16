@@ -7,12 +7,13 @@ không có vòng sự kiện chờ callback lên lịch xong — ở đây gọi
 """
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import cast
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.worker.pipeline_orchestrate.dispatch import INFER_TASKS, queue_infer
+from apps.worker.pipeline_orchestrate.dispatch import INFER_TASKS, is_multistorey, queue_infer
 from apps.worker.pipeline_orchestrate.keys import run_prefix
 from apps.worker.pipeline_orchestrate.pins import RunPins
 from apps.worker.pipeline_orchestrate.tests._helpers import LEVEL_ID, ML_QUEUE
@@ -22,7 +23,10 @@ from packages.db.hooks import after_commit_idle
 from packages.messaging.redis import SyncRedis, broker_redis_sync
 from packages.ml_contracts.families import MODEL_FAMILIES, ModelFamily
 from packages.storage.keys import upload_page
+from packages.testing.factories.auth import make_user
+from packages.testing.factories.floors import make_floor
 from packages.testing.factories.pipeline_orchestrate import classic_ref
+from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.messaging import queued_payloads
 
 
@@ -83,6 +87,7 @@ async def test_queue_infer_sends_all_three_when_used_is_empty(db_session: AsyncS
         assert item["artifact_prefix"] == f"{prefix}{family}/"
         assert item["px_per_paper_mm"] == 7.5
         assert item["vectors_key"] == vectors_key
+        assert item["detect_stairs"] is False
         assert cast("dict[str, object]", item["model"])["family"] == family
 
 
@@ -124,3 +129,46 @@ async def test_queue_infer_rollback_leaves_queue_empty(db_session: AsyncSession,
     await db_session.rollback()
     await after_commit_idle(db_session)
     assert queued_payloads(broker, ML_QUEUE) == []
+
+
+async def test_queue_infer_carries_detect_stairs(db_session: AsyncSession, broker: SyncRedis) -> None:
+    """`detect_stairs=True` (dự án nhiều tầng, NHA-54) đi cùng mọi thông điệp của lượt."""
+    run_id = new_id("run", SystemClock())
+    prefix, page_key = _scene(run_id)
+    queue_infer(
+        db_session,
+        pins=_pins(run_id=run_id),
+        run_prefix=prefix,
+        page_key=page_key,
+        width_px=1600,
+        height_px=1200,
+        detect_stairs=True,
+    )
+    await db_session.commit()
+    await after_commit_idle(db_session)
+    payloads = queued_payloads(broker, ML_QUEUE)
+    assert len(payloads) == 3
+    assert all(item["detect_stairs"] is True for item in payloads)
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    [(None, False), ("live", True), ("section", False), ("deleted", False)],
+)
+async def test_is_multistorey_counts_live_non_section_floors(
+    db_session: AsyncSession, second: str | None, expected: bool
+) -> None:
+    """Một tầng → không; thêm tầng sống → có; tầng thứ hai là mặt cắt hay đã xoá mềm → không (NHA-54)."""
+    project = await make_project(db_session, owner=await make_user(db_session))
+    first = await make_floor(db_session, project=project)
+    if second is not None:
+        other = await make_floor(db_session, project=project)
+        other.is_section = second == "section"
+        other.deleted_at = datetime(2026, 12, 1, tzinfo=UTC) if second == "deleted" else None
+        await db_session.flush()
+    assert await is_multistorey(db_session, first.pk) is expected
+
+
+async def test_is_multistorey_unknown_floor_is_false(db_session: AsyncSession) -> None:
+    """`floor_pk` không có dòng → không đếm được tầng nào → `False`, không ném."""
+    assert await is_multistorey(db_session, -1) is False

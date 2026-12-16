@@ -14,6 +14,7 @@ import shapely
 from numpy.typing import NDArray
 from shapely import LineString, Point, Polygon, STRtree
 
+from apps.worker.pipeline_build.build import AreaLabel
 from apps.worker.pipeline_build.clusters import Box, grow_region, wall_clusters
 from apps.worker.pipeline_build.constants import FAR_CLUSTER_LENGTH_SHARE
 from packages.domain.spatial.area import clear_area_m2
@@ -66,6 +67,15 @@ tường nằm trong ±4° của 2 họ hướng vuông góc trội (mỗi họ 
 để nhà có một cánh xiên vẫn qua. Đo trên lớp đã dựng (bench-3d tập F + r4b, `dieu-tra-f/to-ve.md` P2): 4 ảnh 3D
 0,45-0,60; mặt bằng thấp nhất 0,69 (tháp có cánh xiên + vườn cong), mọi ca A/B/C/D ≥ 0,97."""
 
+NOT_PLAN_MAX_ROOMS: Final = 1
+NOT_PLAN_MIN_TEXTS: Final = 10
+NOT_PLAN_MIN_SENTENCE_SHARE: Final = 0.4
+"""BUG-26 `NOT_A_FLOOR_PLAN_LIKELY` (chỉ nhắc, không chặn): ≤ 1 phòng **và** 0 ô mở **và** ≥ 10 chữ OCR mà ≥ 40 %
+dạng câu (`text_shape`) → ảnh trông như chụp màn hình/tài liệu. Đo (`changes/QA-BE.md`): ảnh chụp giao diện của QA
+1 phòng, 0 cửa, 34 chữ, 0,68 câu; 95 bản vẽ thật bench-3d (`ml-cache`: CAD, tô màu, quét, chụp nghiêng, ảnh nhỏ) và
+64 lượt của stack local không mẫu nào kêu. Một vế riêng không đủ: vế cấu trúc bắt nhầm 2 bản vẽ dò hỏng (0 chữ câu),
+vế chữ bắt nhầm các bản vẽ có bảng chú thích dài (≥ 3 phòng)."""
+
 DOORLESS_USAGES_EXEMPT: Final = frozenset({"loggia", "corridor"})
 DOORLESS_CRITICAL_SHARE: Final = 0.5
 DOORLESS_CRITICAL_ROOMS: Final = 2
@@ -79,6 +89,13 @@ tường ngoài, lô gia/hộp kỹ thuật ghi gộp; lệch hơn là thiếu p
 UNKNOWN_USAGE_SHARE: Final = 0.8
 UNKNOWN_USAGE_CRITICAL_ROOMS: Final = 3
 """`ROOM_USAGE_UNKNOWN` chỉ chặn khi tầng có ít nhất 3 phòng (1-2 phòng "khác" là bản vẽ lạ, không phải lỗi)."""
+DOOR_MIN_WIDTH_MM: Final = 550
+DOOR_MAX_WIDTH_MM: Final = 3600
+"""K-15 `OPENING_SIZE_IMPLAUSIBLE` (chỉ báo): cửa đi rộng ngoài [550; 3600] mm sau khi nới theo sai số tỉ lệ
+(`SCALE_ERROR`, như `MULTIPLE_PLANS`): báo khi `rộng·(1+e) < 550` hoặc `rộng·(1-e) > 3600`. Sàn: cửa thật hẹp nhất
+là cánh WC ~600 mm (bench O3 đòi ≥ 600); 550 chừa sai số đo hộp, bench r4b + F: không ca ĐẠT nào bật (600 bật 3).
+Trần: cửa lùa/hai cánh hợp lệ tới 3600 (K-13a; cửa rộng nhất bench 3117). Cửa sổ không kiểm: dải kính dài có thật
+tới hết tường chủ (O3, cn-11 8,35 m ĐẠT) và hộp hẹp hơn 300 mm đã bị bước dựng thay rộng mặc định."""
 
 
 @dataclass(frozen=True)
@@ -282,6 +299,75 @@ def _within(note: float, low: float, high: float) -> bool:
     return round(low * (1 - AREA_TEXT_TOLERANCE), 2) <= note <= round(high * (1 + AREA_TEXT_TOLERANCE), 2)
 
 
+def _opening_size_implausible(layer: SpatialLayer, scale_basis: str | None) -> GeometryCheck | None:
+    """Cửa đi rộng phi lý (K-15): hộp dò sai hay tỉ lệ lệch; chỉ báo, không chặn. Tỉ lệ `default` (máy không đo
+    được, đã có `scaleUnresolved`) thì mm vô nghĩa nên bỏ qua; nguồn tỉ lệ khác nới dải theo `SCALE_ERROR`."""
+    if scale_basis == "default":
+        return None
+    error = SCALE_ERROR.get(scale_basis or "", UNKNOWN_SCALE_ERROR)
+    odd = [
+        door
+        for door in layer.openings
+        if door.kind == "door"
+        and (door.width_mm * (1 + error) < DOOR_MIN_WIDTH_MM or door.width_mm * (1 - error) > DOOR_MAX_WIDTH_MM)
+    ]
+    if not odd:
+        return None
+    widths = [door.width_mm for door in odd]
+    detail: dict[str, float | tuple[str, ...]] = {
+        "doors": len(odd),
+        "minWidthMm": min(widths),
+        "maxWidthMm": max(widths),
+        "openingIds": tuple(door.id for door in odd),
+    }
+    return GeometryCheck("OPENING_SIZE_IMPLAUSIBLE", False, detail)
+
+
+def _room_area_text_mismatch(
+    layer: SpatialLayer, labels: Sequence[AreaLabel], scale_basis: str | None
+) -> GeometryCheck | None:
+    """K-16 (chỉ báo): phòng chứa nhãn "N m²" mà không nhãn nào trong [thông thủy·(1 - 0,15); tim tường·(1 + 0,15)]
+    của phòng đó → phòng gộp hai phòng thật hay bị chia sai, dù tổng vẫn khớp `AREA_TEXT_MISMATCH`.
+
+    Chỉ xét nhãn nằm hẳn trong đúng một phòng (ngoài mọi phòng hay trên biên/chồng hai phòng: bỏ). Nhãn khớp diện tích
+    cả tầng (tầng ≥ 2 phòng) là diện tích căn đặt trong phòng khách, không phải nhãn phòng → bỏ. Tỉ lệ `default` → bỏ
+    (diện tích vô nghĩa, đã có `scaleUnresolved`). `worstRatio` = diện tích phòng / nhãn lệch nhất (theo log).
+    """
+    rooms = layer.rooms
+    if not labels or not rooms or scale_basis == "default":
+        return None
+    gross = sum(float(room.area_m2) for room in rooms)
+    clear = sum(float(clear_area_m2(room.outline, layer.walls) or room.area_m2) for room in rooms)
+    if len(rooms) >= 2:
+        labels = [label for label in labels if not _within(label.m2, clear, gross)]
+    tree = STRtree([Polygon([(p.x, p.y) for p in room.outline]) for room in rooms])
+    found: dict[int, list[float]] = {}
+    for label in labels:
+        hits = tree.query(Point(label.x_mm, label.y_mm), predicate="within").tolist()
+        if len(hits) == 1:
+            found.setdefault(hits[0], []).append(label.m2)
+    odd = [(rooms[i], values) for i, values in sorted(found.items()) if not _room_matches(layer, rooms[i], values)]
+    if not odd:
+        return None
+    ratios = [float(room.area_m2) / value for room, values in odd for value in values]
+    worst: float = max(ratios, key=lambda ratio: abs(math.log(ratio)))
+    # NO-488: `roomIds` lệch nhiều nhất trước (FE chọn sẵn phòng đầu); sort ổn định nên hoà giữ thứ tự phòng.
+    odd.sort(key=lambda item: -max(abs(math.log(float(item[0].area_m2) / value)) for value in item[1]))
+    detail: dict[str, float | tuple[str, ...]] = {
+        "rooms": len(odd),
+        "labelledRooms": len(found),
+        "worstRatio": round(worst, 3),
+        "roomIds": tuple(room.id for room, _ in odd),
+    }
+    return GeometryCheck("ROOM_AREA_TEXT_MISMATCH", False, detail)
+
+
+def _room_matches(layer: SpatialLayer, room: Room, values: Sequence[float]) -> bool:
+    """Một nhãn trong phòng nằm trong dải thông thủy-tim tường (dung sai `AREA_TEXT_TOLERANCE`) của phòng đó."""
+    clear = float(clear_area_m2(room.outline, layer.walls) or room.area_m2)
+    return any(_within(value, clear, float(room.area_m2)) for value in values)
+
+
 def _room_usage_unknown(rooms: Sequence[Room]) -> GeometryCheck | None:
     """Phần lớn phòng là `other`: bước gán công năng hỏng; chặn từ `UNKNOWN_USAGE_CRITICAL_ROOMS` phòng."""
     if not rooms:
@@ -345,16 +431,31 @@ def not_a_floor_plan(layer: SpatialLayer) -> float | None:
     return share if share < MIN_AXIS_SHARE else None
 
 
+def _not_a_floor_plan_likely(layer: SpatialLayer, text_shape: Mapping[str, int]) -> GeometryCheck | None:
+    """BUG-26: ảnh tải lên có vẻ không phải mặt bằng (luật ở `NOT_PLAN_MIN_SENTENCE_SHARE`) → nhắc, `critical=False`."""
+    count, sentences = text_shape.get("count", 0), text_shape.get("sentences", 0)
+    if len(layer.rooms) > NOT_PLAN_MAX_ROOMS or layer.openings or count < NOT_PLAN_MIN_TEXTS:
+        return None
+    share = sentences / count
+    if share < NOT_PLAN_MIN_SENTENCE_SHARE:
+        return None
+    detail = {"rooms": float(len(layer.rooms)), "texts": float(count), "sentenceShare": round(share, 3)}
+    return GeometryCheck("NOT_A_FLOOR_PLAN_LIKELY", False, detail)
+
+
 def geometry_checks(
     layer: SpatialLayer,
     *,
     scale_basis: str | None = None,
     label_orientation: Mapping[str, int] | None = None,
     area_notes: Sequence[float] = (),
+    area_labels: Sequence[AreaLabel] = (),
+    text_shape: Mapping[str, int] | None = None,
 ) -> tuple[GeometryCheck, ...]:
     """Mọi kiểm hình học đã bật, thứ tự cố định; `scale_basis` (của `layer.json`, vắng = không rõ) đặt dải sai số
-    tỉ lệ cho `MULTIPLE_PLANS`, `label_orientation` (cũng của `layer.json`) cho `ROTATED_PLAN`, `area_notes` (cũng
-    của `layer.json`) cho `AREA_TEXT_MISMATCH`."""
+    tỉ lệ cho `MULTIPLE_PLANS` và `OPENING_SIZE_IMPLAUSIBLE`, `label_orientation` (cũng của `layer.json`) cho
+    `ROTATED_PLAN`, `area_notes` (cũng của `layer.json`) cho `AREA_TEXT_MISMATCH`, `area_labels` (cũng của
+    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`, `text_shape` (cũng của `layer.json`) cho `NOT_A_FLOOR_PLAN_LIKELY`."""
     walls = layer.walls
     lines = [_line(wall) for wall in walls]
     found = (
@@ -365,5 +466,8 @@ def geometry_checks(
         _room_usage_unknown(layer.rooms),
         _rotated_plan(label_orientation or {}),
         _area_text_mismatch(layer, area_notes),
+        _opening_size_implausible(layer, scale_basis),
+        _room_area_text_mismatch(layer, area_labels, scale_basis),
+        _not_a_floor_plan_likely(layer, text_shape or {}),
     )
     return tuple(check for check in found if check is not None)

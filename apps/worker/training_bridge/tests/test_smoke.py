@@ -1,7 +1,7 @@
 """Test khói của cầu nối: chuỗi bốn thông điệp đi qua một worker Celery **thật** (B6-03a [8]).
 
 Khác `test_tasks.py`/`test_finish.py` — nơi tài nguyên do test truyền vào — ở đây thân task
-tự dựng `worker_sessionmaker()`, `open_storage()` và `SystemClock()`, đúng như tiến trình
+tự dựng `worker_sessionmaker()`, `open_worker_storage()` và `SystemClock()`, đúng như tiến trình
 worker. `process_env` chỉ trỏ biến môi trường sang DB test và kho trong `tmp_path`, nên
 Postgres, Redis, kho vẫn là thật (K23); `db_sessionmaker` của fixture **không** vào task
 ("attached to a different loop").

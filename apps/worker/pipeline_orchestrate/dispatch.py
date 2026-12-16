@@ -7,11 +7,14 @@ và quét bù B5-06c): họ đã có trong `pins.used` bị bỏ qua nên không
 
 from collections.abc import Mapping
 from types import MappingProxyType
+from typing import Final
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.worker.pipeline_orchestrate.pins import RunPins
 from packages.db.hooks import on_after_commit
+from packages.db.models.floors import FloorRow
 from packages.messaging.celery_app import send_task
 from packages.ml_contracts.families import FAMILY_STEP, ModelFamily
 from packages.ml_contracts.payloads import InferStepPayload
@@ -25,6 +28,24 @@ INFER_TASKS: Mapping[ModelFamily, str] = MappingProxyType(
 )
 """Tên task suy luận theo họ model (BE-00 §7 đặt tên task, K34: không chord/group/chain)."""
 
+MULTISTOREY_MIN_FLOORS: Final = 2
+"""Số tầng (sống, không phải mặt cắt) từ đó dự án là nhà nhiều tầng và bước đồ đạc bật lớp `stair` (NHA-54)."""
+
+
+async def is_multistorey(db: AsyncSession, floor_pk: int) -> bool:
+    """Dự án của tầng `floor_pk` có ≥ `MULTISTOREY_MIN_FLOORS` tầng sống không phải mặt cắt (NHA-54, NO-529).
+
+    Đọc lúc xếp bước ML (không chép vào lượt): tầng thêm sau chỉ đổi lượt chạy sau. Mặt cắt/mặt đứng (HS-03)
+    không phải một sàn nên không đếm; tầng đã xoá mềm cũng không. `floor_pk` không tồn tại → 0 tầng → `False`.
+    """
+    project = select(FloorRow.project_id).where(FloorRow.pk == floor_pk).scalar_subquery()
+    count = (
+        select(func.count())
+        .select_from(FloorRow)
+        .where(FloorRow.project_id == project, FloorRow.deleted_at.is_(None), FloorRow.is_section.is_(False))
+    )
+    return (await db.execute(count)).scalar_one() >= MULTISTOREY_MIN_FLOORS
+
 
 def queue_infer(
     db: AsyncSession,
@@ -36,10 +57,12 @@ def queue_infer(
     height_px: int,
     px_per_paper_mm: float | None = None,
     vectors_key: str | None = None,
+    detect_stairs: bool = False,
 ) -> tuple[ModelFamily, ...]:
     """Đăng ký gửi `ml.infer.*` cho mọi họ chưa có trong `pins.used`; trả các họ đã xếp.
 
-    `vectors_key` (nét PDF của trang, UX41 B1) đi cùng mọi payload; chỉ bước tường đọc nó.
+    `vectors_key` (nét PDF của trang, UX41 B1) đi cùng mọi payload; chỉ bước tường đọc nó. `detect_stairs`
+    (`is_multistorey`, NHA-54) cũng vậy; chỉ bước đồ đạc đọc nó.
     Không commit, không gọi `send_task` trực tiếp: mỗi thông điệp qua `on_after_commit` với một
     closure bắt giá trị theo tham số mặc định (không bắt biến vòng lặp `family` muộn, K18).
     """
@@ -57,6 +80,7 @@ def queue_infer(
             model=pins.pinned[family],
             px_per_paper_mm=px_per_paper_mm,
             vectors_key=vectors_key,
+            detect_stairs=detect_stairs,
         )
 
         def _send(task: str = INFER_TASKS[family], body: InferStepPayload = payload) -> None:

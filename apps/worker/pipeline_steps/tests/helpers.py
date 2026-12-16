@@ -30,6 +30,7 @@ from apps.worker.pipeline_steps.settings import reset_steps_settings_cache
 from apps.worker.pipeline_steps.step_done import run_pipeline_step_done
 from apps.worker.pipeline_steps.sweep import CPU_QUEUE, ML_QUEUE, run_stuck_pipeline_sweep
 from packages.core.clock import Clock
+from packages.core.ids import new_id
 from packages.core.object_keys import run_prefix as artifact_run_prefix
 from packages.core.object_keys import upload_prefix
 from packages.db.hooks import after_commit_idle
@@ -60,6 +61,7 @@ from packages.testing.factories.pipeline_orchestrate import make_run_pins
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.clock import FakeClock
 from packages.testing.fixtures.db import drop_after_commit
+from packages.testing.fixtures.messaging import queued_payloads
 from packages.vision.preprocess.tests.synthetic import encode
 
 type Maker = async_sessionmaker[AsyncSession]
@@ -92,8 +94,19 @@ class Arranged:
     height_px: int
 
 
-async def open_run_at_ml(maker: Maker, storage: ObjectStorage, clock: FakeClock, broker_client: SyncRedis) -> Arranged:
+async def open_run_at_ml(
+    maker: Maker,
+    storage: ObjectStorage,
+    clock: FakeClock,
+    broker_client: SyncRedis,
+    *,
+    is_section: bool = False,
+    sent: list[dict[str, object]] | None = None,
+) -> Arranged:
     """Lượt `running` ở `wallSegmentation`, ba họ đã ghim, `used` rỗng, hàng `ml.infer` đã xoá.
+
+    `is_section=True` (K-32c): tầng là mặt cắt nên lượt vào `dimensionReading` với `used` đã có hai họ `skipped`.
+    `sent` (nếu có) nhận các thông điệp `ml.infer` mà `start` vừa gửi, chụp trước khi xoá hàng.
 
     Xoá hàng ở cuối là phần quan trọng: `run_pipeline_start` gửi ba `ml.infer.*`, mà mọi test
     sau đó đếm thông điệp của **mình** bằng `LLEN`/`LRANGE` trên hàng dùng chung cả phiên.
@@ -101,6 +114,7 @@ async def open_run_at_ml(maker: Maker, storage: ObjectStorage, clock: FakeClock,
     plan = render_plan(PLAN_SEED, width_px=800, height_px=600)
     async with maker() as db:
         scene = await make_scene(db)
+        scene.floor.is_section = is_section
         upload = await make_complete_upload(
             db, storage, project=scene.project, floor=scene.floor, data=plan.image_png, file_name="plan.png"
         )
@@ -111,6 +125,8 @@ async def open_run_at_ml(maker: Maker, storage: ObjectStorage, clock: FakeClock,
     await after_commit_idle(db)
     payload = PipelineStartPayload(run_id=run.id, upload_id=run.upload_id)
     await run_pipeline_start(payload, sessionmaker=maker, storage=storage, clock=clock)
+    if sent is not None:
+        sent.extend(queued_payloads(broker_client, ML_QUEUE))
     broker_client.delete(ML_QUEUE, CPU_QUEUE)
     async with maker() as db:
         drawing = (await db.execute(select(DrawingRow).where(DrawingRow.floor_pk == scene.floor.pk))).scalar_one()
@@ -368,11 +384,15 @@ class Scene:
     original_key: str
 
 
-async def build_scene(maker: Maker, storage: LocalDiskStorage, clock: Clock, *, status: str, age: timedelta) -> Scene:
+async def build_scene(
+    maker: Maker, storage: LocalDiskStorage, clock: Clock, *, status: str, age: timedelta, latest: bool = False
+) -> Scene:
     """Dựng lượt tải + lượt chạy pipeline, ghi một artifact dưới `runs/`, một trang, một gốc.
 
     `status`/`updated_at` đặt thẳng bằng SQL sau `start_run` (spec: không chờ `tests/helpers.py`
-    của nhánh A — SQL tay + factory đã có của B5-06a/B2-04 đủ dựng cảnh).
+    của nhánh A — SQL tay + factory đã có của B5-06a/B2-04 đủ dựng cảnh). `latest=False` (mặc định)
+    thêm một lượt `completed` mới hơn cùng tầng, nên lượt của cảnh là lịch sử mà lịch dọn được xoá;
+    `latest=True` để nó là lượt mới nhất mà route còn đọc (NHA-41).
     """
     async with maker() as db:
         owner = await make_user(db)
@@ -398,6 +418,17 @@ async def build_scene(maker: Maker, storage: LocalDiskStorage, clock: Clock, *, 
             text("UPDATE pipeline_runs SET status = :status, updated_at = :updated_at WHERE id = :run_id"),
             {"status": status, "updated_at": clock.now() - age, "run_id": run.id},
         )
+        if not latest:
+            db.add(
+                PipelineRunRow(
+                    id=new_id("run", clock),
+                    upload_id=upload.id,
+                    floor_pk=floor.pk,
+                    status="completed",
+                    current_step="preprocess",
+                    progress_percent=100,
+                )
+            )
         await db.commit()
 
     return Scene(

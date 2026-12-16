@@ -31,6 +31,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.requests import Request
 from starlette.responses import Response
 
 from apps.api.auth.cookies import set_refresh_cookie, set_stream_cookie
@@ -190,6 +191,11 @@ def issue_session_cookies(
     set_refresh_cookie(response, refresh_cookie_value(sid, token), max_age=max_age)
     stream = issue_stream_token(user_id=user_id, sid=str(sid), ver=ver, clock=clock)
     set_stream_cookie(response, stream, max_age=get_auth_settings().stream_token_ttl_s)
+
+
+def client_host(request: Request) -> str | None:
+    """IP người gọi (ghi vào `created_ip` của phiên N1/N10 mở), không gom /64 như khoá hạn mức."""
+    return request.client.host if request.client is not None else None
 
 
 async def start_session(

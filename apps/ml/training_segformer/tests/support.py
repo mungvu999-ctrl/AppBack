@@ -47,7 +47,7 @@ def write_tiny_model(models_dir: Path, name: str = "mitB0", *, seed: int = 0) ->
     )
     config.num_labels = 2
     target = models_dir / name
-    model = SegformerForSemanticSegmentation(config)  # type: ignore[no-untyped-call]  # transformers không chú kiểu
+    model = SegformerForSemanticSegmentation(config)
     model.save_pretrained(target, safe_serialization=True)
     return hashlib.sha256((target / "model.safetensors").read_bytes()).hexdigest()
 

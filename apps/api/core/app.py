@@ -42,6 +42,7 @@ from apps.api.core.middleware import (
 )
 from apps.api.core.routing import API_PREFIX, AppRoute, check_routers, mount_routers
 from packages.core.clock import Clock, SystemClock
+from packages.core.logging import configure_logging
 from packages.core.settings import CoreSettings, get_core_settings
 from packages.db.engine import create_engine, create_sessionmaker
 from packages.db.settings import get_database_settings
@@ -207,6 +208,17 @@ def create_app(
     install_error_handlers(app)
     mount_routers(app, mounted)
     return app
+
+
+def serve() -> FastAPI:
+    """Điểm vào `uvicorn --factory` của mọi tiến trình API thật: bật log đã che theo `LOG_*`, rồi dựng app (NHA-41).
+
+    Tách khỏi `create_app` vì test dựng app nhiều lần mà `configure_logging` thay mọi handler của logger gốc
+    (gỡ cả handler bắt log của pytest).
+    """
+    settings = get_core_settings()
+    configure_logging(settings)
+    return create_app(settings)
 
 
 def app_routes(app: FastAPI) -> list[AppRoute]:

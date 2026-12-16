@@ -35,3 +35,10 @@ contract-samples/
 node_modules/
 dist/
 build/
+
+# Tài liệu nội bộ: giữ ở máy, repo public (2026-12-14).
+changes/*.md
+docs/reviews/
+docs/RULE-CODE.md
+docs/SETUP.md
+docs/thiet-ke-bo-ho-so.md

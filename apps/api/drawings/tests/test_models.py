@@ -289,3 +289,4 @@ def test_drawings_settings_defaults_match_the_charter() -> None:
     assert (settings.upload_init_dedupe_s, settings.upload_abandon_after_h) == (120, 24)
     assert settings.pipeline_requeue_after_s == 600
     assert (settings.drawings_init_rate_limit, settings.drawings_init_rate_window_s) == (60, 600)
+    assert (settings.drawings_thumbnail_rate_limit, settings.drawings_thumbnail_rate_window_s) == (30, 600)

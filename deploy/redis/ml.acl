@@ -1,0 +1,42 @@
+# Quyền của người dùng Redis `ml` trên redis-broker (NHA-47). `broker.sh` ghép các dòng không phải comment thành
+# một dòng `user ml on >… <quy tắc>` của tệp ACL; `deploy/tests/test_redis_acl.py` nạp đúng tệp này vào Redis thật.
+#
+# `ml` nạp trọng số từ ngoài nên không được tin: Redis ACL không chia theo số DB, nên rào là MẪU KHOÁ — `ml` chỉ chạm
+# khoá của Celery và khoá an toàn của chính nó; khoá đăng nhập/hạn mức (`auth:*`, `rl:*`, DB 2) và Streams thông báo
+# (`events:*`, DB 1) nằm ngoài mọi mẫu dưới đây. Thêm khoá mới mà `ml` cần → thêm mẫu ở đây, test đỏ nhắc.
+
+# Lệnh: mọi thứ trừ quản trị/nguy hiểm (FLUSHDB, FLUSHALL, KEYS, CONFIG SET, SWAPDB, MONITOR, CLIENT KILL, DEBUG, ACL…).
++@all
+-@admin
+-@dangerous
+# `assert_broker_policy` lúc `worker_init` đọc maxmemory-policy.
++config|get
+# Liệt kê tên khoá không qua mẫu khoá: lộ `auth:principal:<sid>`.
+-scan
+-randomkey
+-client|tracking
+
+# Kênh pub/sub: chỉ Celery dùng (pidbox `inspect ping` của healthcheck, sự kiện worker).
+&*
+
+# Celery/kombu, DB 0: cả năm hàng của `packages.messaging.celery_app.QUEUES` (khôi phục tin chưa ack đẩy lại vào
+# hàng gốc của tin, kể cả hàng của worker), hậu tố ưu tiên, bảng tin chưa ack, bảng binding. Mỗi hàng kombu khai báo
+# đều bị `LLEN` cả các khoá hậu tố ưu tiên: hàng pidbox của worker (`<tên>@<máy>.celery.pidbox`) và hàng trả lời
+# (`<oid>.reply.celery.pidbox`) — thiếu thì worker không lên (đo ở test); hàng gossip `celeryev.<uuid>` cùng cơ chế.
+~default*
+~pipeline.cpu*
+~bake*
+~ml.infer*
+~ml.training*
+~unacked*
+~_kombu.binding.*
+~*.celery.pidbox*
+~celeryev.*
+
+# DB an toàn (2): bộ đếm lượt giao của `define_task`, khoá GPU, khoá huấn luyện; cờ huỷ chỉ đọc (API ghi).
+~delivery:*
+~lock:gpu:*
+~training:slot
+~training:claim:*
+%R~training:cancel:*
+%R~pipeline:cancelled:*

@@ -383,13 +383,15 @@ async def test_existing_floor_off_the_drawing_level_must_be_seen_and_is_not_move
     local_storage: LocalDiskStorage,
 ) -> None:
     """Hình tầng 2 (+3.300) gán vào tầng có sẵn đang ở cốt 0 (NO-593): route đọc báo T-05 `existingFloor`, N60 chặn
-    tới khi người duyệt xem; xác nhận rồi cốt của tầng có sẵn vẫn giữ nguyên (thiết kế §2.E: máy không tự đổi)."""
+    tới khi người duyệt xem; xác nhận rồi cốt của tầng có sẵn vẫn giữ nguyên (thiết kế §2.E: máy không tự đổi), còn
+    chiều cao lấy số đã duyệt (người duyệt nhập 3600, tầng đang cao 3000) để khớp tầng mới bên trên."""
     stage, seeded = await _house(db_session, local_storage)
-    stage.scene.floor.elevation_mm = 0
+    stage.scene.floor.elevation_mm, stage.scene.floor.height_mm = 0, 3000
     await db_session.commit()
     upper = seeded.views[1].id
     target = {"target": {"mode": "floor", "floorId": stage.level_id}}
-    assert (await _save(api_client, stage, seeded, 0, {}, **target)).status_code == 200
+    typed = {"levels": [{"levelRef": upper, "heightMm": 3600}]}
+    assert (await _save(api_client, stage, seeded, 0, typed, **target)).status_code == 200
     wire = await _building(api_client, stage, seeded)
     clash = [hit for hit in wire["proposal"]["violations"] if hit["code"] == "T-05"]
     assert clash == [
@@ -402,12 +404,14 @@ async def test_existing_floor_off_the_drawing_level_must_be_seen_and_is_not_move
         }
     ]
     assert (await _confirm(api_client, stage, seeded, 1)).json()["field"] == "building.warnings"
-    seen = {"seen": _warning_keys(wire)}
+    seen = typed | {"seen": _warning_keys(wire)}
     assert (await _save(api_client, stage, seeded, 1, seen, **target)).status_code == 200
     assert (await _confirm(api_client, stage, seeded, 2)).status_code == 200
     async with db_sessionmaker() as session:
-        stored = await session.scalar(select(FloorRow.elevation_mm).where(FloorRow.level_id == stage.level_id))
-    assert stored == 0
+        stored = await session.execute(
+            select(FloorRow.elevation_mm, FloorRow.height_mm).where(FloorRow.level_id == stage.level_id)
+        )
+    assert stored.one() == (0, 3600)
 
 
 @pytest.mark.parametrize("broken", ["version", "shape", "missing"])

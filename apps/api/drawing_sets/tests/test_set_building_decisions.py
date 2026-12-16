@@ -376,23 +376,29 @@ async def test_conflict_blocks_confirm_until_the_reviewer_picks_a_source(
     assert (roof["pitchDeg"]["source"], roof["pitchDeg"]["value"]) == ("section", 31.0)
 
 
+@pytest.mark.parametrize(("typed_mm", "stored_mm"), [(3600, 3600), (None, 3000)])
 async def test_existing_floor_off_the_drawing_level_must_be_seen_and_is_not_moved(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: LocalDiskStorage,
+    typed_mm: int | None,
+    stored_mm: int,
 ) -> None:
     """Hình tầng 2 (+3.300) gán vào tầng có sẵn đang ở cốt 0 (NO-593): route đọc báo T-05 `existingFloor`, N60 chặn
     tới khi người duyệt xem; xác nhận rồi cốt của tầng có sẵn vẫn giữ nguyên (thiết kế §2.E: máy không tự đổi), còn
-    chiều cao lấy số đã duyệt (người duyệt nhập 3600, tầng đang cao 3000) để khớp tầng mới bên trên."""
+    chiều cao lấy số đã duyệt (người duyệt nhập 3600, tầng đang cao 3000) để khớp tầng mới bên trên. Không ai nhập và
+    bản vẽ không cho số đo thì số giả định 3300 của máy không thay chiều cao đang có."""
     stage, seeded = await _house(db_session, local_storage)
     stage.scene.floor.elevation_mm, stage.scene.floor.height_mm = 0, 3000
     await db_session.commit()
     upper = seeded.views[1].id
     target = {"target": {"mode": "floor", "floorId": stage.level_id}}
-    typed = {"levels": [{"levelRef": upper, "heightMm": 3600}]}
+    typed: dict[str, Any] = {} if typed_mm is None else {"levels": [{"levelRef": upper, "heightMm": typed_mm}]}
     assert (await _save(api_client, stage, seeded, 0, typed, **target)).status_code == 200
     wire = await _building(api_client, stage, seeded)
+    if typed_mm is None:
+        assert wire["proposal"]["levels"][1]["heightMm"]["source"] == "default"
     clash = [hit for hit in wire["proposal"]["violations"] if hit["code"] == "T-05"]
     assert clash == [
         {
@@ -411,7 +417,7 @@ async def test_existing_floor_off_the_drawing_level_must_be_seen_and_is_not_move
         stored = await session.execute(
             select(FloorRow.elevation_mm, FloorRow.height_mm).where(FloorRow.level_id == stage.level_id)
         )
-    assert stored.one() == (0, 3600)
+    assert stored.one() == (0, stored_mm)
 
 
 @pytest.mark.parametrize("broken", ["version", "shape", "missing"])

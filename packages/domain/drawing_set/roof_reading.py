@@ -89,10 +89,11 @@ def _main_slope(reads: Sequence[PitchRead]) -> PitchRead | None:
     """Độ dốc của mái chính trong một nguồn: trị số ghi nhiều lần nhất (mỗi mặt mái một nhãn), hoà thì dốc nhất.
 
     Không lấy thẳng trị số dốc nhất: hồi nhà 49° hay mái chòi 37° chỉ ghi một hai lần cạnh mái chính 30°. Trị số chắc
-    (không `ambiguous`) luôn thắng; không còn dốc nào trong `(_DRAIN_FALL, _MAX_PITCH]` thì lấy dốc thoát nước.
+    (không `ambiguous`) luôn thắng; không có dốc nào trên `_DRAIN_FALL` thì lấy dốc thoát nước. Nguồn chỉ ghi mặt
+    Mansard và dốc thoát nước thì trả `None` (chưa dựng được mái Mansard): người duyệt chọn, không lấy 2% làm dốc mái.
     """
-    usable = [read for read in reads if read.slope.rise_over_run <= _MAX_PITCH]
-    pitched = [read for read in usable if read.slope.rise_over_run > _DRAIN_FALL] or usable
+    sloped = [read for read in reads if read.slope.rise_over_run > _DRAIN_FALL]
+    pitched = [read for read in sloped if read.slope.rise_over_run <= _MAX_PITCH] if sloped else reads
     times = Counter(round(read.slope.rise_over_run, 3) for read in pitched)
     return max(
         pitched,

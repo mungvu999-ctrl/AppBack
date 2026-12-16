@@ -50,7 +50,8 @@ def test_one_reading_per_source_roof_plan_first() -> None:
     [
         (("i = 30°", "i = 49°", "i = 30°"), "i = 30°"),  # hồi nhà 49° chỉ ghi một lần
         (("i = 30°", "i = 49°"), "i = 49°"),  # hoà số lần: dốc nhất
-        (("i = 72°", "i = 72°", "i = 2%"), "i = 2%"),  # mặt Mansard không phải độ dốc mái
+        (("i = 72°", "i = 72°", "i = 2%"), None),  # Mansard: không lấy dốc thoát nước thay, để người duyệt chọn
+        (("i = 72°", "i = 30°"), "i = 30°"),  # mặt Mansard không phải độ dốc mái
         (("i = 2%", "i = 2%", "i = 3°"), "i = 2%"),  # chỉ có dốc thoát nước: cũng lấy trị số ghi nhiều nhất
         (("i = 72°",), None),
     ],

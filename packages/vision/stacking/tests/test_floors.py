@@ -131,9 +131,18 @@ def _layer(level_id: str, segments: list[tuple[XY, XY]], dx: int, dy: int) -> Sp
     return SpatialLayer(walls=walls, openings=(), rooms=(), furniture=())
 
 
-def test_fine_shift_does_not_let_the_minority_axis_drift() -> None:
-    """Sáu tường ngang dài, hai tường đứng ngắn: x vẫn đúng (trung vị để x trôi); đáp án gốc lẻ (3, -7) vẫn dò được."""
+def test_fine_shift_keeps_the_grid_answer_on_an_axis_with_few_walls() -> None:
+    """Sáu tường ngang dài, hai tường đứng ngắn: y được mài từ đáp án gốc lẻ (3, -7); x ít tường làm chứng nên giữ."""
     rows = [((0, y), (10000, y)) for y in range(0, 6000, 1000)]
     segments = [*rows, ((3000, 0), (3000, 1000)), ((7000, 2000), (7000, 3000))]
     lower, upper = _layer(LOW, segments, 0, 0), _layer(UP, segments, -18, 12)
-    assert fine_shift(lower, upper, (3, -7)) == (18, -12)
+    assert fine_shift(lower, upper, (3, -7)) == (3, -12)
+
+
+def test_fine_shift_does_not_drift_when_the_floors_have_different_walls() -> None:
+    """Tường đứng lệch hai phía (đổi bố trí phòng), chỉ một đoạn ngắn kéo x 20 mm: x giữ đáp án lưới, y vẫn mài đúng."""
+    rows = [((0, y), (9000, y)) for y in range(0, 4001, 2000)]
+    below = [*rows, *(((x, 0), (x, 4000)) for x in (0, 3000, 6000, 9000)), ((12000, 0), (12000, 500))]
+    above = [*rows, *(((x, 0), (x, 4000)) for x in (100, 2900, 6100, 8900)), ((12020, 0), (12020, 500))]
+    lower, upper = _layer(LOW, below, 0, 0), _layer(UP, above, 0, 10)
+    assert fine_shift(lower, upper, (0, 0)) == (0, -10)

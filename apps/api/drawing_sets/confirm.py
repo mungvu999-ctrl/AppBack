@@ -56,6 +56,7 @@ from packages.db.models.drawings import UploadRow
 from packages.db.models.floors import FloorRow
 from packages.domain.drawing_set.building import BuildingProposal
 from packages.domain.drawing_set.decisions import blockers
+from packages.domain.drawing_set.rules import ASSUMED_SOURCES
 from packages.domain.permissions import can
 from packages.storage.keys import upload_original
 from packages.storage.port import ObjectStorage
@@ -269,6 +270,16 @@ def _reviewed_levels(frozen: BuildingProposal | None) -> _Levels:
     return found
 
 
+def _measured_levels(frozen: BuildingProposal | None) -> _Levels:
+    """`_reviewed_levels` bỏ các tầng có chiều cao máy giả định (`ASSUMED_SOURCES`)."""
+    heights = {} if frozen is None else {level.level_ref: level.height_mm for level in frozen.levels}
+    return {
+        ref: level
+        for ref, level in _reviewed_levels(frozen).items()
+        if (height := heights[ref]) is not None and height.source not in ASSUMED_SOURCES
+    }
+
+
 async def _apply_reviewed_heights(
     db: AsyncSession, access: ProjectAccess, placements: Sequence[_Placement], clock: Clock, levels: _Levels
 ) -> None:
@@ -276,7 +287,9 @@ async def _apply_reviewed_heights(
 
     Tầng mới phía trên đặt ở cốt tuyệt đối của bản vẽ, nên giữ chiều cao cũ của tầng có sẵn sẽ để hở/chồng giữa hai
     tầng mà người duyệt không hề thấy (T-01 tính trên chiều cao đề xuất). Cốt thì không đổi (thiết kế §2.E, T-05
-    `existingFloor`). Vòng lặp có trần `PLANS_MAX` (R-20: #34 khoá và ghi nhật ký theo từng tầng)."""
+    `existingFloor`). Số máy giả định (`ASSUMED_SOURCES`: tầng trên cùng không có bậc phía trên thì 3.300) không đọc
+    từ bản vẽ nên không thay chiều cao người dùng đang có; tầng mới vẫn dùng nó. Vòng lặp có trần `PLANS_MAX` (R-20:
+    #34 khoá và ghi nhật ký theo từng tầng)."""
     for placement in placements:
         height = levels.get(placement.view_id, (None, None))[1]
         if placement.mode == "floor" and height is not None:
@@ -410,7 +423,7 @@ async def confirm_set(
     if {placement.view_id for placement in placements} != set(ids):
         raise DRAWING_SET_REVISION_STALE.error()
     levels = _reviewed_levels(frozen)
-    await _apply_reviewed_heights(db, access, placements, clock, levels)
+    await _apply_reviewed_heights(db, access, placements, clock, _measured_levels(frozen))
     await _create_floors(db, access, placements, clock, levels)
     await _create_uploads(db, access, placements, clock)
     if frozen is not None:

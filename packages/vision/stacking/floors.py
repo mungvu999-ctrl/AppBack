@@ -5,16 +5,21 @@
 hộp px. Cả hai tầng của một cặp vẽ trong **cùng một khung** (`frame`), nên dịch tính trên ảnh chính là dịch theo mm
 thế giới, không cần đổi gốc. Lớp tầng không có cột và không có ảnh mực: đầu mối cột và lớp mực không dùng tới.
 
+Lưới kiểm 25 mm làm đáp án luôn là bội 25 mm (lệch tới ~12 mm mỗi cặp, cộng dồn qua các tầng), nên đáp án được dò lại
+±`FINE_RADIUS_MM` bước `FINE_STEP_MM` trên chính đường tâm tường (vector, mm) trước khi trả ra (`fine_shift`).
+
 Trần: khung mỗi chiều quá `MAX_SIDE_MM` thì không trả lời. FFT của `stack_pair` cấp mảng theo cỡ khung, nên một toạ độ
 lạ (tường ở km thứ 50) không được biến thành một mảng hàng GB trong worker.
 """
 
+import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 import cv2
 import numpy as np
+from numpy.typing import NDArray
 
 from packages.domain.drawing_set.stacking import stair_boxes
 from packages.domain.spatial.model import Axis, SpatialLayer
@@ -87,9 +92,92 @@ def stack_floors(lower: Floor, upper: Floor) -> StackResult:
     """Dịch (mm thế giới) đưa tầng trên lên tầng dưới — "dưới = trên + dịch" — kèm độ tin hai nguồn của `stack_pair`.
 
     Không trả lời khi không dựng được khung chung (không tường, quá trần) hay một tầng không đủ tường cho lớp kiểm.
-    Chạy đồng bộ, nặng CPU (cỡ giây): nơi gọi trong `async` phải đẩy sang luồng (R-23).
+    Đáp án lưới của `stack_pair` được `fine_shift` mài trên đường tâm tường; độ tin, ứng viên, xác nhận, xung đột giữ
+    nguyên (chấm ở lưới 25 mm). Chạy đồng bộ, nặng CPU (cỡ giây): nơi gọi trong `async` phải đẩy sang luồng (R-23).
     """
     box = frame(lower[0], upper[0])
     if box is None:
         return _NO_ANSWER
-    return stack_pair(observe(*lower, box), observe(*upper, box))
+    result = stack_pair(observe(*lower, box), observe(*upper, box))
+    if result.shift_mm is None:
+        return result
+    return replace(result, shift_mm=fine_shift(lower[0], upper[0], result.shift_mm))
+
+
+# ---------- tinh chỉnh dưới lưới kiểm, trên đường tâm tường (mm) ----------
+
+FINE_RADIUS_MM: Final = 25
+"""Một bước lưới `layers.G`: đáp án lưới lệch đáp án thật tới G/2; nới gấp đôi cho làm tròn px của mặt nạ vẽ. Đã thử
+±50 mm trên 33 cặp có đáp án: không thêm được gì, chỉ chậm gấp ~4 lần."""
+FINE_STEP_MM: Final = 5
+"""Bước dò mịn: dưới sai số vị trí tường của AI (~10 mm), mịn hơn chỉ tốn thời gian."""
+FINE_SAMPLE_MM: Final = 50.0
+"""Khoảng lấy mẫu dọc đường tâm tường tầng trên."""
+FINE_NEAR_MM: Final = 150.0
+"""Khoảng cách mỗi điểm kẹp ở mức này: tường không có ở tầng dưới (đổi công năng, ban công) góp một hằng số, không kéo
+đáp án; điểm trong mức này mới tính là khớp."""
+FINE_MIN_POINTS: Final = 40
+"""Ít điểm khớp hơn (≈ 2 m tường) thì điểm số không đáng tin: giữ đáp án lưới."""
+FINE_MAX_PAIRS: Final = 100_000
+"""Trần số cặp điểm - đoạn mỗi ứng viên: quá thì lấy thưa điểm đều nhau. Nhà thường (~30 tường) ở dưới trần; không có
+trần thì 300 tường mất 49 s và 410 MB."""
+
+
+def _segments(layer: SpatialLayer) -> NDArray[np.float64]:
+    """Đường tâm mọi tường của lớp, mảng (m, 4) `x1, y1, x2, y2` mm."""
+    return np.array(
+        [(w.centreline.start.x, w.centreline.start.y, w.centreline.end.x, w.centreline.end.y) for w in layer.walls],
+        dtype=np.float64,
+    ).reshape(-1, 4)
+
+
+def _samples(segs: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Điểm (k, 2) mỗi `FINE_SAMPLE_MM` dọc mỗi đoạn, gồm cả hai đầu; đoạn ngắn hơn bước vẫn cho hai đầu."""
+    n = np.maximum(1, (np.hypot(segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1]) // FINE_SAMPLE_MM).astype(np.intp))
+    which = np.repeat(np.arange(len(segs)), n + 1)
+    first = np.cumsum(n + 1) - (n + 1)
+    t = (np.arange(len(which)) - first[which]) / n[which]
+    start, end = segs[which, :2], segs[which, 2:]
+    points: NDArray[np.float64] = start + (end - start) * t[:, None]
+    return points
+
+
+def _nearest(points: NDArray[np.float64], segs: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Khoảng cách (k,) từ mỗi điểm tới đoạn gần nhất; đoạn suy biến (hai đầu trùng) tính như một điểm."""
+    a, d = segs[:, :2], segs[:, 2:] - segs[:, :2]
+    length2 = (d * d).sum(axis=1)
+    rel = points[:, None, :] - a[None, :, :]
+    t = np.clip((rel * d).sum(axis=2) / np.where(length2 == 0, 1.0, length2), 0.0, 1.0)
+    gap = rel - t[:, :, None] * d
+    return np.sqrt((gap * gap).sum(axis=2)).min(axis=1)
+
+
+def _misfit(points: NDArray[np.float64], segs: NDArray[np.float64]) -> float:
+    """Trung bình khoảng cách mỗi điểm kẹp ở `FINE_NEAR_MM`; vô cùng khi ít hơn `FINE_MIN_POINTS` điểm khớp.
+
+    Không dùng trung vị: khi ≥ nửa số điểm khớp nằm trên tường cùng một hướng, trung vị không đổi theo trục kia và trục
+    đó trôi tự do trong cửa sổ dò. Trung bình cắt giữ phần đóng góp của tường hướng thiểu số.
+    """
+    dist = _nearest(points, segs)
+    if np.count_nonzero(dist <= FINE_NEAR_MM) < FINE_MIN_POINTS:
+        return math.inf
+    return float(np.minimum(dist, FINE_NEAR_MM).mean())
+
+
+def fine_shift(lower: SpatialLayer, upper: SpatialLayer, shift: tuple[int, int]) -> tuple[int, int]:
+    """Tinh chỉnh dịch "dưới = trên + dịch" quanh đáp án `shift` trong ±`FINE_RADIUS_MM`, bước `FINE_STEP_MM`.
+
+    Chấm trên đường tâm tường theo mm (không qua ảnh 25 mm/px); `shift` có thể lẻ (đề xuất từ thang/trục), lưới dò
+    tính từ chính nó. Ứng viên xét từ gần `shift` ra xa: hoà điểm thì giữ ứng viên gần đáp án gốc. Không ứng viên nào
+    đủ điểm khớp → trả `shift`.
+    """
+    segs, points = _segments(lower), _samples(_segments(upper))
+    points = points[:: max(1, math.ceil(len(points) * len(segs) / FINE_MAX_PAIRS))]
+    steps = np.arange(-FINE_RADIUS_MM, FINE_RADIUS_MM + 1, FINE_STEP_MM)
+    offsets = sorted(((int(dx), int(dy)) for dx in steps for dy in steps), key=lambda o: math.hypot(*o))
+    base = points + np.array(shift, dtype=np.float64)
+    scores = [_misfit(base + np.array(o, dtype=np.float64), segs) for o in offsets]
+    best = int(np.argmin(scores))
+    if math.isinf(scores[best]):
+        return shift
+    return shift[0] + offsets[best][0], shift[1] + offsets[best][1]

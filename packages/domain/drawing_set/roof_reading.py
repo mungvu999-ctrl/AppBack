@@ -9,6 +9,7 @@ ghi ở `changes/NHA-05b.md`).
 
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -34,6 +35,10 @@ _ROOF_WORD: Final = re.compile(r"\b(?:MAI|NGOI|ROOF(?:ING)?)\b")
 _NOTED_SLOPE: Final = re.compile(r"(?<![\d.,])\d{1,2}(?:[.,]\d{1,2})?\s*[%°º](?!\w)")
 _DRAIN: Final = re.compile(r"\bDRAINS?\b|\bSCUPPERS?\b")
 _DRAIN_ROLES: Final = frozenset({"parapet", "gutter"})
+_DRAIN_FALL: Final = math.tan(math.radians(5))
+"""Dốc tới 5° là dốc thoát nước (`i = 2%`) hay mái gần bằng: chỉ dùng khi nguồn không ghi độ dốc mái nào lớn hơn."""
+_MAX_PITCH: Final = math.tan(math.radians(60))
+"""Dốc trên 60° là mặt dưới của mái Mansard (72°), không phải độ dốc của mái hai hay bốn dốc."""
 _SOURCES: Final[tuple[RoofSource, ...]] = ("roofPlan", "section")  # thứ tự trả về: hình mái trước
 
 
@@ -80,17 +85,33 @@ def _slope(text: str, folded: str) -> Slope | None:
     return max(noted, key=_rank, default=None)
 
 
+def _main_slope(reads: Sequence[PitchRead]) -> PitchRead | None:
+    """Độ dốc của mái chính trong một nguồn: trị số ghi nhiều lần nhất (mỗi mặt mái một nhãn), hoà thì dốc nhất.
+
+    Không lấy thẳng trị số dốc nhất: hồi nhà 49° hay mái chòi 37° chỉ ghi một hai lần cạnh mái chính 30°. Trị số chắc
+    (không `ambiguous`) luôn thắng; không còn dốc nào trong `(_DRAIN_FALL, _MAX_PITCH]` thì lấy dốc thoát nước.
+    """
+    usable = [read for read in reads if read.slope.rise_over_run <= _MAX_PITCH]
+    pitched = [read for read in usable if read.slope.rise_over_run > _DRAIN_FALL] or usable
+    times = Counter(round(read.slope.rise_over_run, 3) for read in pitched)
+    return max(
+        pitched,
+        key=lambda read: (not read.slope.ambiguous, times[round(read.slope.rise_over_run, 3)], _rank(read.slope)),
+        default=None,
+    )
+
+
 def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[SectionView]) -> RoofReading:
     """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt.
 
-    shortcut: mỗi nguồn lấy trị số dốc nhất (mái dốc hay ghi thêm `i=2%` ở sê nô), và vật liệu là từ khoá gặp đầu
-    tiên; nhà có hai mái khác độ dốc hoặc khác vật liệu sẽ bị gộp. Tách theo từng mái khi có mái nhiều cấp (NHA-11).
+    shortcut: mỗi nguồn lấy một độ dốc (`_main_slope`), và vật liệu là từ khoá gặp đầu tiên; nhà có hai mái khác độ
+    dốc hoặc khác vật liệu sẽ bị gộp. Tách theo từng mái khi có mái nhiều cấp (NHA-11).
     """
     pages: list[tuple[RoofSource, tuple[str, ...], Sequence[OcrText]]] = [
         ("roofPlan", (view_id,), texts) for view_id, texts in roof_views.items()
     ]
     pages += [("section", (), section.texts) for section in sections]
-    best: dict[RoofSource, PitchRead] = {}
+    found: dict[RoofSource, list[PitchRead]] = {source: [] for source in _SOURCES}
     material: MaterialRead | None = None
     drains = False
     for source, view_ids, texts in pages:
@@ -102,11 +123,11 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
                 slope = None  # `1:2`, `1:5` trên mặt cắt thường là tỉ lệ của chi tiết
             if slope is not None and source == "section" and slope.notation == "in_12" and item.box[1] > ground:
                 slope = None  # dưới cốt thấp nhất là khung tên: "12 / 12" là số tờ, không phải dốc 45°
-            if slope is not None and (source not in best or _rank(slope) > _rank(best[source].slope)):
-                best[source] = PitchRead(slope, source, view_ids)
+            if slope is not None:
+                found[source].append(PitchRead(slope, source, view_ids))
             name = next((name for name, pattern in _MATERIALS if pattern.search(folded)), None)
             if material is None and name is not None:
                 material = MaterialRead(name, source, view_ids)
             drains = drains or level_role(item.text) in _DRAIN_ROLES or _DRAIN.search(folded) is not None
-    pitches = tuple(best[source] for source in _SOURCES if source in best)
+    pitches = tuple(main for source in _SOURCES if (main := _main_slope(found[source])) is not None)
     return RoofReading(pitches, material, drains, tuple(roof_views))

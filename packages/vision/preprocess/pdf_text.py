@@ -17,6 +17,7 @@ Mọi lời gọi PDFium nằm trong `PDF_LOCK`, dùng chung `_open_document`/`_
 
 import ctypes
 import logging
+import math
 import re
 import unicodedata
 from collections.abc import Iterator
@@ -136,6 +137,16 @@ def _chars(textpage: ctypes.c_void_p, count: int) -> Iterator[tuple[int, str, Bo
         yield obj, chr(code) if mapped else "\N{REPLACEMENT CHARACTER}", (rect.left, rect.bottom, rect.right, rect.top)
 
 
+def _upright(textpage: ctypes.c_void_p, count: int) -> frozenset[int]:
+    """Các đối tượng chữ viết dọc (góc ký tự gần 90° hay 270° hơn 0° và 180°); giữ `PDF_LOCK`."""
+    angles: dict[int, float] = {}
+    for index in range(count):
+        obj = ctypes.cast(pdfium_c.FPDFText_GetTextObject(textpage, index), ctypes.c_void_p).value
+        if obj and obj not in angles:
+            angles[obj] = pdfium_c.FPDFText_GetCharAngle(textpage, index)
+    return frozenset(obj for obj, angle in angles.items() if abs(math.sin(angle)) > abs(math.cos(angle)))
+
+
 def _union(box: Box | None, other: Box) -> Box:
     """Hộp bao của hai hộp (`None` là hộp rỗng)."""
     if box is None:
@@ -156,28 +167,26 @@ def _runs(chars: Iterator[tuple[int, str, Box]]) -> list[Run]:
     return runs
 
 
-def _next_on_line(box: Box, other: Box) -> float | None:
+def _next_on_line(box: Box, other: Box, *, upright: bool) -> float | None:
     """Khe từ `box` tới `other` theo chiều đọc, tính bằng phần cỡ chữ, khi `other` đi tiếp ngay sau `box` trên cùng
-    dòng (ngang, hay dọc của chữ xoay 90°); không phải → `None`.
+    dòng (ngang, hay dọc khi `upright`: chữ xoay 90°); không phải → `None`. Chữ ngang không bao giờ ghép theo chiều
+    dọc: hai dòng xếp chồng, hay cột số một chữ số, cũng có khe nhỏ như hai glyph liền nhau.
 
     Cùng dòng: hai mép ngang (cột: hai mép dọc) lệch ≤ `_LINE_ALIGN` cỡ chữ; đi tiếp: khe trong
     `[-_LINE_OVERLAP, _LINE_GAP]` cỡ chữ.
     """
-    for axis in (0, 1):
-        cross = 1 - axis
-        size = max(box[cross + 2] - box[cross], other[cross + 2] - other[cross])
-        skew = max(abs(box[cross] - other[cross]), abs(box[cross + 2] - other[cross + 2]))
-        if size <= 0 or skew > _LINE_ALIGN * size:
-            continue
-        # Chữ ngang đọc trái → phải; chữ dọc đọc lên (xoay 90°) hay xuống (xoay 270°).
-        gaps = [other[0] - box[2]] if axis == 0 else [other[1] - box[3], box[1] - other[3]]
-        gap = max((g for g in gaps if -_LINE_OVERLAP * size <= g <= _LINE_GAP * size), default=None)
-        if gap is not None:
-            return gap / size
-    return None
+    cross = 0 if upright else 1
+    size = max(box[cross + 2] - box[cross], other[cross + 2] - other[cross])
+    skew = max(abs(box[cross] - other[cross]), abs(box[cross + 2] - other[cross + 2]))
+    if size <= 0 or skew > _LINE_ALIGN * size:
+        return None
+    # Chữ ngang đọc trái → phải; chữ dọc đọc lên (xoay 90°) hay xuống (xoay 270°).
+    gaps = [other[1] - box[3], box[1] - other[3]] if upright else [other[0] - box[2]]
+    gap = max((g for g in gaps if -_LINE_OVERLAP * size <= g <= _LINE_GAP * size), default=None)
+    return None if gap is None else gap / size
 
 
-def _lines(runs: list[Run]) -> list[Run]:
+def _lines(runs: list[Run], upright: frozenset[int]) -> list[Run]:
     """Ghép các đối tượng chữ liền nhau (theo thứ tự luồng nội dung) của cùng một dòng thành một dòng như OCR đọc.
 
     Trình in PDF từ trình duyệt/SVG và nhiều phần mềm CAD ghi **mỗi glyph hay mỗi mảnh chữ một đối tượng** (`H` `Ồ`
@@ -197,7 +206,10 @@ def _lines(runs: list[Run]) -> list[Run]:
         if box is None:  # đối tượng chỉ có khoảng trắng: dấu cách trước mảnh kế
             space = True
             continue
-        gap = _next_on_line(groups[-1][-1][2], box) if groups else None
+        turned = obj in upright
+        gap = None
+        if groups and (groups[-1][-1][0] in upright) == turned:
+            gap = _next_on_line(groups[-1][-1][2], box, upright=turned)
         if gap is None:
             groups.append([(obj, text, box, False)])
         else:
@@ -333,6 +345,7 @@ def pdf_page_texts(data: bytes, page_index: int, width_px: int, height_px: int) 
                     count = pdfium_c.FPDFText_CountChars(textpage.raw)
                     runs = None if count > _MAX_CHARS else _runs(_chars(textpage.raw, count))
                     legacy = runs is not None and _has_legacy_text(runs)
+                    upright = frozenset() if runs is None else _upright(textpage.raw, count)
                 finally:
                     textpage.close()
         finally:
@@ -340,7 +353,7 @@ def pdf_page_texts(data: bytes, page_index: int, width_px: int, height_px: int) 
     if runs is None:
         _log.warning("pdf_text_too_many_chars", extra={"page": page_index, "count": count})
         return None
-    runs = _lines(runs)
+    runs = _lines(runs, upright)
     if legacy or not _usable(runs):
         return None
     scale, size = (width_px / width_pt, height_px / height_pt), (width_px, height_px)

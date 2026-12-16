@@ -118,6 +118,9 @@ FINE_NEAR_MM: Final = 150.0
 đáp án; điểm trong mức này mới tính là khớp."""
 FINE_MIN_POINTS: Final = 40
 """Ít điểm khớp hơn (≈ 2 m tường) thì điểm số không đáng tin: giữ đáp án lưới."""
+FINE_MIN_GAIN: Final = 0.1
+"""Mỗi mm dời trên một trục phải giảm độ lệch trung bình ít nhất 0,1 mm, không thì trục đó giữ đáp án lưới. Tường hai
+tầng không cùng chỗ thì điểm số gần phẳng và đáp án trôi: cặp DS-466 20→21 trôi x thêm 20 mm với lợi 0,065 mm/mm."""
 FINE_MAX_PAIRS: Final = 100_000
 """Trần số cặp điểm - đoạn mỗi ứng viên: quá thì lấy thưa điểm đều nhau. Nhà thường (~30 tường) ở dưới trần; không có
 trần thì 300 tường mất 49 s và 410 MB."""
@@ -169,7 +172,8 @@ def fine_shift(lower: SpatialLayer, upper: SpatialLayer, shift: tuple[int, int])
 
     Chấm trên đường tâm tường theo mm (không qua ảnh 25 mm/px); `shift` có thể lẻ (đề xuất từ thang/trục), lưới dò
     tính từ chính nó. Ứng viên xét từ gần `shift` ra xa: hoà điểm thì giữ ứng viên gần đáp án gốc. Không ứng viên nào
-    đủ điểm khớp → trả `shift`.
+    đủ điểm khớp → trả `shift`. Trục nào dời mà lợi dưới `FINE_MIN_GAIN` (ít tường làm chứng, hay tường hai tầng lệch
+    nhau) giữ đáp án lưới của trục đó.
     """
     segs, points = _segments(lower), _samples(_segments(upper))
     points = points[:: max(1, math.ceil(len(points) * len(segs) / FINE_MAX_PAIRS))]
@@ -180,4 +184,8 @@ def fine_shift(lower: SpatialLayer, upper: SpatialLayer, shift: tuple[int, int])
     best = int(np.argmin(scores))
     if math.isinf(scores[best]):
         return shift
-    return shift[0] + offsets[best][0], shift[1] + offsets[best][1]
+    dx, dy = offsets[best]
+    without = dict(zip(offsets, scores, strict=True))
+    keep_x = without[0, dy] - scores[best] >= FINE_MIN_GAIN * abs(dx)
+    keep_y = without[dx, 0] - scores[best] >= FINE_MIN_GAIN * abs(dy)
+    return shift[0] + dx * keep_x, shift[1] + dy * keep_y

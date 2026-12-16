@@ -495,6 +495,14 @@ def test_pdf_page_texts_splits_an_overlong_joined_line_between_words() -> None:
     assert "".join(item.text for item in word) == "A" * 70
 
 
+def test_pdf_page_texts_does_not_join_stacked_horizontal_lines() -> None:
+    """Hai dòng chữ ngang sát nhau và cột số một chữ số (mỗi số một đối tượng) không dính nhau theo chiều dọc."""
+    column = b"".join(_glyph_ops(digit, x=300, y=700 - 11 * i) for i, digit in enumerate("AKEP"))
+    texts = _texts(_glyph_ops("BEP") + _glyph_ops("KEP", y=689) + column)
+    assert texts is not None
+    assert [item.text for item in texts] == ["BEP", "KEP", "A", "K", "E", "P"]
+
+
 def test_lines_read_a_space_only_object_as_a_word_gap() -> None:
     """Đối tượng chỉ có khoảng trắng (không hộp) không thành dòng riêng, mà là dấu cách trước glyph kế dù khe ~0."""
     glyphs: list[pdf_text.Run] = [
@@ -502,7 +510,7 @@ def test_lines_read_a_space_only_object_as_a_word_gap() -> None:
         (2, [" "], None),
         (3, ["B"], (6.5, 0.0, 12.5, 10.0)),
     ]
-    assert pdf_text._lines(glyphs) == [(1, list("A B"), (0.0, 0.0, 12.5, 10.0))]
+    assert pdf_text._lines(glyphs, frozenset()) == [(1, list("A B"), (0.0, 0.0, 12.5, 10.0))]
 
 
 def test_pdf_page_texts_errors_follow_render_path() -> None:

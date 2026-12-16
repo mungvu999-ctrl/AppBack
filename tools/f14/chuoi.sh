@@ -13,6 +13,7 @@
 #   F14_AI_STYLE=1  thêm ai-style.override.example.yml; cần $F14_DIR/.ai-style.env (khoá AI, KHÔNG commit)
 #   F14_DC    thay hẳn lệnh compose (dùng để thử không phá huỷ, ví dụ F14_DC=echo)
 #   ML_BACKEND  mặc định onnx (mô hình thật); chỉ đặt fake khi cố ý
+#   `ml` luôn chạy GPU: ảnh appback-ml:f14 dựng bản cuda, DC luôn nạp ml-gpu.override.yml, pha up dừng nếu không thấy GPU
 #   F14_MODELS  thư mục trọng số thật cho pha seed (mặc định: <BE>/../AppModels/models; thiếu det.onnx thì dùng stub)
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -26,7 +27,7 @@ export F14_DIR=$D   # ai-style.override.example.yml đọc biến này
 if [ -n "${F14_DC:-}" ]; then
   DC=$F14_DC
 else
-  DC="docker compose -p f14 -f deploy/compose/ci.yml -f $LIMITS"
+  DC="docker compose -p f14 -f deploy/compose/ci.yml -f $LIMITS -f $HERE/ml-gpu.override.yml"
   [ "${F14_AI_STYLE:-}" = 1 ] && DC="$DC -f $HERE/ai-style.override.example.yml"
   DC="$DC --env-file deploy/compose/env.example --profile ml"
 fi
@@ -47,6 +48,7 @@ phase_build() {
   cd "$BE" || die "không vào $BE"
   step "build api";    docker build -t appback-api:f14 -f deploy/docker/api.Dockerfile . || die "build api"
   step "build worker"; docker build -t appback-worker:f14 -f deploy/docker/worker.Dockerfile . || die "build worker"
+  step "build ml (cuda)"; docker build -t appback-ml:f14 -f deploy/docker/ml.Dockerfile --build-arg ML_VARIANT=cuda --build-arg CUDA_TAG=cu126 . || die "build ml"
   CTX=$D/web-ctx-${WEB_SHA:-efbda6bd}; [ -d "$CTX" ] || APPFRONT_REPO=${APPFRONT_REPO:-$FE} bash deploy/docker/web-context.sh "${WEB_SHA:-efbda6bd}" "$CTX"
   step "build web";    docker build -t appback-web:f14 -f deploy/docker/web.Dockerfile --build-context appfront="$CTX" --build-arg APPFRONT_SHA="${WEB_SHA:-efbda6bd}" . || die "build web"
 }
@@ -55,6 +57,8 @@ phase_up() {
   cd "$BE" || die "không vào $BE"; step "up"; $DC up -d --wait || { $DC ps; die "compose up"; }
   $DC ps --format '{{.Service}} {{.Status}}'
   step "ML_BACKEND trong ml"; $DC exec -T ml printenv ML_BACKEND
+  step "GPU trong ml"; $DC exec -T ml python -c "import onnxruntime as o; p = o.get_available_providers(); assert 'CUDAExecutionProvider' in p, p" \
+    && $DC exec -T ml nvidia-smi -L || die "ml không thấy GPU (ảnh không phải bản cuda, hoặc Docker không cấp GPU)"
   step "cờ"; curl -s -o /dev/null -w '%{http_code}\n' $BASE/api/health
   step "CSP"; curl -sI $BASE/ | grep -i content-security-policy | tr ';' '\n' | grep -E "worker-src|script-src"
   step "pascal-mount cache"; curl -sI $BASE/assets/pascal/pascal-mount.js | grep -i -E "^HTTP|cache-control"

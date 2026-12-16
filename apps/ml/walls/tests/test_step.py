@@ -27,7 +27,7 @@ from packages.messaging.tasks import PermanentError
 from packages.ml_contracts.artifacts import MAX_WALLS, decode_mask, walls_from_json
 from packages.ml_contracts.synthetic import render_plan
 from packages.storage.local import LocalDiskStorage
-from packages.vision.walls.pdf_walls import PageVectors
+from packages.vision.walls.pdf_walls import PageVectors, vector_walls
 from packages.vision.walls.types import WallSegment
 
 PLAN = render_plan(101)
@@ -209,7 +209,7 @@ def test_segment_page_builds_walls_from_pdf_vectors_when_the_mask_agrees(monkeyp
     assert {wall.thickness_px for wall in walls} == {10.0}
     mask = decode_mask(output.artifacts["walls.png"], width_px=FRAME_SIDE, height_px=FRAME_SIDE)
     assert np.array_equal(mask, frame_mask())
-    assert output.dropped == {"cap": 0}
+    assert output.dropped == {"degenerate": 0, "cap": 0}
 
 
 def test_segment_page_falls_back_to_the_mask_when_vectors_are_not_walls(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +236,24 @@ def test_segment_page_caps_vector_walls_too(monkeypatch: pytest.MonkeyPatch) -> 
     output = segment_page(frame_page(), classic_ref(), backend="fake", session=None, vectors=frame_vectors())
     assert output.walls_from == "vector"
     assert len(walls_of(output)) == 2
-    assert output.dropped == {"cap": 2}
+    assert output.dropped == {"degenerate": 0, "cap": 2}
+
+
+def test_segment_page_drops_degenerate_walls_instead_of_failing_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Đoạn `WallPx` từ chối (bề dày 0, hai đầu trùng) bị bỏ và đếm `degenerate`; các tường khác vẫn ra `walls.json`."""
+    use_segmenter(monkeypatch, frame_mask())
+
+    def with_bad(vectors: PageVectors, *, evidence: NDArray[np.bool_]) -> object:
+        """Bộ dựng thật, thêm hai đoạn suy biến."""
+        found = vector_walls(vectors, evidence=evidence)
+        assert found is not None
+        bad = (WallSegment((5.0, 5.0), (50.0, 50.0), 0.0, 0.9), WallSegment((7.0, 7.0), (7.0, 7.0), 4.0, 0.9))
+        return type(found)(walls=(*found.walls, *bad), scale_n=found.scale_n, candidates=found.candidates)
+
+    monkeypatch.setattr(step_module, "vector_walls", with_bad)
+    output = segment_page(frame_page(), classic_ref(), backend="fake", session=None, vectors=frame_vectors())
+    assert len(walls_of(output)) == 4
+    assert output.dropped == {"degenerate": 2, "cap": 0}
 
 
 def vector_context(monkeypatch: pytest.MonkeyPatch, storage: LocalDiskStorage) -> None:

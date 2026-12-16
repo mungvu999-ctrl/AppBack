@@ -164,6 +164,10 @@ def _pairs(seg: NDArray[np.float64], t_min: float, t_max: float) -> list[_Wall]:
     Chia góc thành ngăn `_BIN_DEG`; mỗi ngăn so với chính nó và ngăn kế (vòng qua 180°) theo một hướng
     tham chiếu chung, nên lệch dấu pháp tuyến quanh 0°/180° không làm sai `offset`. Trong nhóm, xếp
     theo `offset` rồi `searchsorted` cửa sổ bề dày — không so mọi cặp.
+
+    `offset` theo hướng tham chiếu của ngăn lệch khoảng cách thật cỡ `khoảng dọc trục · sin(lệch góc)`: hai đoạn
+    **thẳng hàng** xa nhau (nét gạch chéo dài và một khúc của nó) lọt cửa sổ dù cách nhau 0 px. Cửa sổ chỉ lọc thô;
+    bề dày thật của cặp (`_wall_of`, theo hướng trung bình) phải nằm trong `[t_min, t_max]` mới thành ứng viên.
     """
     theta = np.mod(np.arctan2(seg[:, 3] - seg[:, 1], seg[:, 2] - seg[:, 0]), np.pi)
     n_bins = round(180 / _BIN_DEG)
@@ -197,7 +201,9 @@ def _pairs(seg: NDArray[np.float64], t_min: float, t_max: float) -> list[_Wall]:
                 key = (min(int(idx[k]), int(idx[js[j]])), max(int(idx[k]), int(idx[js[j]])))
                 if key not in seen:
                     seen.add(key)
-                    walls.append(_wall_of(seg[key[0]], seg[key[1]]))
+                    wall = _wall_of(seg[key[0]], seg[key[1]])
+                    if t_min <= wall.thickness <= t_max:
+                        walls.append(wall)
     return walls
 
 

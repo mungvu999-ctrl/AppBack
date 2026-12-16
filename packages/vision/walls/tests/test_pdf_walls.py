@@ -307,3 +307,27 @@ def test_bad_page_index_is_validation() -> None:
     with pytest.raises(VisionError) as caught:
         pdf_page_vectors(_bands_pdf(), 3)
     assert caught.value.code == "VALIDATION"
+
+
+def test_collinear_pieces_of_one_long_line_are_not_a_zero_thickness_wall() -> None:
+    """Nét dài lệch trục và một khúc của chính nó ở đầu xa: `offset` theo hướng ngăn góc lệch nhau ~10 px nên lọt
+    cửa sổ bề dày, nhưng khoảng cách thật là 0 → không thành tường (bề dày 0 làm `WallPx` từ chối cả trang)."""
+    angle = math.radians(0.9)
+    u = np.array([math.cos(angle), math.sin(angle)])
+    start = np.array([20.0, 40.0])
+    hatch = [[*start, *(start + 2000 * u)], [*(start + 1900 * u), *(start + 2000 * u)]]
+    frame = [
+        [100, 300, 600, 300],
+        [100, 310, 600, 310],
+        [100, 700, 600, 700],
+        [100, 710, 600, 710],
+        [100, 300, 100, 710],
+        [110, 300, 110, 710],
+        [590, 300, 590, 710],
+        [600, 300, 600, 710],
+    ]
+    vectors = PageVectors(np.asarray(hatch + frame, dtype=np.float64), (5.0, 20.0), None)
+    found = vector_walls(vectors, evidence=np.ones((800, 2100), dtype=np.bool_))
+    assert found is not None
+    assert len(found.walls) == 4
+    assert all(5.0 <= wall.thickness_px <= 20.0 for wall in found.walls)

@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort  # type: ignore[import-untyped]  # onnxruntime 1.30 không có py.typed
 from numpy.typing import NDArray
+from pydantic import ValidationError
 
 from apps.ml.runtime.errors import MODEL_FORMAT_UNSUPPORTED, NOT_A_FLOOR_PLAN
 from apps.ml.walls.segformer import SegformerOnnxSegmenter
@@ -90,7 +91,7 @@ nạ cổ điển dựng từ chính mực, nhánh giả vẽ trang tổng hợp
 
 @dataclass(frozen=True, slots=True)
 class WallsStepOutput:
-    """Artifact của bước, kèm nhánh đã dùng, nguồn tường và số phần tử bỏ (`spur`, `short`, `cap`).
+    """Artifact của bước, kèm nhánh đã dùng, nguồn tường và số phần tử bỏ (`spur`, `short`, `degenerate`, `cap`).
 
     `used`, `walls_from` và `dropped` không đi vào artifact — chúng là số đo cho log và test, còn
     `run_step` chỉ lấy `artifacts`.
@@ -115,6 +116,15 @@ def to_wall_px(seg: WallSegment) -> WallPx:
         confidence=seg.confidence,
         sagitta_px=seg.sagitta_px,
     )
+
+
+def _valid(seg: WallSegment) -> bool:
+    """`seg` qua được `WallPx` (bề dày > 0, hai đầu khác nhau sau làm tròn, toạ độ trong trần…)."""
+    try:
+        to_wall_px(seg)
+    except ValidationError:
+        return False
+    return True
 
 
 def _mask_of(
@@ -171,7 +181,8 @@ def segment_page(
     tường từ nét PDF (`walls_from="vector"`), không thì vector hoá mặt nạ. Model đã huấn luyện thấy
     tổng tường ngắn hơn `MIN_WALL_LENGTH_RATIO` lần cạnh dài trang mà không gom thành bản vẽ gọn (`_looks_like_plan`)
     → `NOT_A_FLOOR_PLAN`. Quá
-    `MAX_WALLS` đoạn thì giữ các đoạn dài nhất và đếm `cap`, vì `WallsResult` từ chối nhiều hơn thế.
+    `MAX_WALLS` đoạn thì giữ các đoạn dài nhất và đếm `cap`, vì `WallsResult` từ chối nhiều hơn thế. Đoạn
+    `WallPx` từ chối (bề dày 0, hai đầu trùng sau làm tròn…) bị bỏ và đếm `degenerate`, không làm hỏng cả trang.
     """
     started = time.monotonic()
     mask, used = _mask_of(image, model, backend=backend, session=session, px_per_paper_mm=px_per_paper_mm)
@@ -187,9 +198,16 @@ def segment_page(
         walls, dropped_by = result.walls, result.dropped
     else:
         walls, dropped_by = from_pdf.walls, {}
+    # Một đoạn suy biến lọt bộ dựng không được làm hỏng cả tầng: bỏ và đếm, như `short`/`cap`.
+    valid = tuple(seg for seg in walls if _valid(seg))
+    degenerate, walls = len(walls) - len(valid), valid
+    if degenerate:
+        _log.warning(
+            "walls_degenerate_dropped", extra={"run_id": run_id, "walls_from": walls_from, "count": degenerate}
+        )
     if used == "onnx" and not _looks_like_plan(walls, mask.shape, run_id):
         raise PermanentError(NOT_A_FLOOR_PLAN)
-    dropped = {**dropped_by, "cap": max(0, len(walls) - MAX_WALLS)}
+    dropped = {**dropped_by, "degenerate": degenerate, "cap": max(0, len(walls) - MAX_WALLS)}
     if dropped["cap"]:
         walls = keep_longest(walls, MAX_WALLS)
     if used == "classic":

@@ -64,6 +64,9 @@ _OTHER_NAMES: Final[Mapping[str, str]] = MappingProxyType(
 )
 """Phòng trong nhà không thuộc công năng nào → `other` mang tên thật. Không nhận ra thì `build_rooms` đoán theo đồ đạc
 và hình dáng: phòng thờ giáp mặt ngoài thành lô gia, và lô gia không có mái (`assembly.roofed_rooms`)."""
+_ROOF_TERRACE: Final = re.compile(r"san ?thu\S{1,3}ng\b(?! mai\b)")
+"""Sân thượng đứng đầu nhãn → `loggia` mang tên thật: ngoài trời nên không lợp mái, trang 3D thay tường bao bằng lan
+can. "ƯỢ" hay bị OCR đọc thành 1-3 ký tự khác ("thurong", "thu'ong", "thupong"); "sàn thương mại" là sàn trong nhà."""
 _EN_NAMES: Final[tuple[tuple[str, RoomUsage], ...]] = (
     ("master bedroom", "bedroom"),
     ("bedroom", "bedroom"),
@@ -244,14 +247,15 @@ def _fuzzy_usage(key: str) -> RoomUsage | None:
 def match_room_label(text: str) -> RoomLabel | None:
     """Nhãn phòng của chuỗi OCR, hoặc `None` khi không nhận ra.
 
-    Mỗi phần của nhãn ghép (tách ở `+ & ,`) lần lượt: khớp nguyên khoá hay khoá bỏ hết khoảng trắng, khoá tiếng
-    Anh nguyên từ (`_english_usage`), phòng ngoài chín công năng (`_other_name`), rồi khớp gần đúng (`_fuzzy_usage`).
-    Dòng tiêu đề bản vẽ (`_TITLE_WORDS`, > `_TITLE_MAX_WORDS` từ) → `None`. Số thứ tự cuối của phần khớp được giữ
-    vào tên (`PHONG NGU 1` → `phòng ngủ 1`).
+    Mỗi phần của nhãn ghép (tách ở `+ & ,`) lần lượt: sân thượng (`_ROOF_TERRACE`), khớp nguyên khoá hay khoá bỏ hết
+    khoảng trắng, khoá tiếng Anh nguyên từ (`_english_usage`), phòng ngoài chín công năng (`_other_name`), rồi khớp
+    gần đúng (`_fuzzy_usage`).
+    Dòng tiêu đề bản vẽ ("mặt bằng …", `_TITLE_WORDS`, > `_TITLE_MAX_WORDS` từ) → `None`. Số thứ tự cuối của phần
+    khớp được giữ vào tên (`PHONG NGU 1` → `phòng ngủ 1`).
     Hàm thuần, kết quả nhớ đệm: trang lớn lặp lại nhiều chữ giống nhau (số kích thước, tên phòng).
     """
     folded = text.casefold()
-    if any(word in folded for word in _TITLE_WORDS):
+    if any(word in folded for word in _TITLE_WORDS) or _key_of(folded).startswith("mat bang "):
         return None
     for part in _PARTS.split(_DRYING_JOINT.sub(" ", unicodedata.normalize("NFC", text))):
         base, ordinal = _split_ordinal(_GLUED_NUMBER.sub(" ", part))
@@ -260,8 +264,9 @@ def match_room_label(text: str) -> RoomLabel | None:
             continue
         if any(phrase in key for phrase in _NOTE_PHRASES):
             continue
-        usage = _USAGE_BY_SQUASHED_KEY.get(key.replace(" ", "")) or _english_usage(key)
-        other = _other_name(key) if usage is None else None
+        terrace = "sân thượng" if _ROOF_TERRACE.match(key) else None
+        usage = "loggia" if terrace else _USAGE_BY_SQUASHED_KEY.get(key.replace(" ", "")) or _english_usage(key)
+        other = terrace or (_other_name(key) if usage is None else None)
         usage = usage or ("other" if other else _fuzzy_usage(key))
         if usage is not None:
             name = other or ROOM_USAGE_NAMES[usage]

@@ -12,6 +12,7 @@ Bộ đã `confirmed` → 200 `DrawingSet` hiện tại, không tạo gì (C10 k
 thấy `confirmed` sau khi chờ khoá). Mặt cắt (trước K-32c): dòng tầng `is_section`, `hidden_in_3d` (đường HS-03).
 Thay bản vẽ tầng đã có chỉ khi `replace: true`; lượt mới thay lượt cũ như tải lại hôm nay, và tầng đã duyệt phải duyệt
 lại theo luật L2-N03 (`drawings.upsert_drawing` khi lượt mới thành bản vẽ của tầng) — không cần mã riêng ở đây.
+Tầng có sẵn nhận hình giữ cốt nhưng lấy chiều cao đã duyệt (`_apply_reviewed_heights`) để khớp với tầng mới bên trên.
 """
 
 from collections.abc import Mapping, Sequence
@@ -37,8 +38,15 @@ from apps.api.drawings.schemas import CropRect
 from apps.api.drawings.uploads import KIND_MIME, file_extension
 from apps.api.floors.errors import FLOOR_ID_TAKEN
 from apps.api.floors.lookup import get_floor, new_level_id
-from apps.api.floors.schemas import ELEVATION_MAX, ELEVATION_MIN, HEIGHT_MAX, HEIGHT_MIN, FloorCreateIn
-from apps.api.floors.service import create_floor
+from apps.api.floors.schemas import (
+    ELEVATION_MAX,
+    ELEVATION_MIN,
+    HEIGHT_MAX,
+    HEIGHT_MIN,
+    FloorCreateIn,
+    FloorPatchIn,
+)
+from apps.api.floors.service import create_floor, patch_floor
 from apps.api.projects.access import ProjectAccess
 from packages.core.clock import Clock
 from packages.core.error_codes import FORBIDDEN, VALIDATION
@@ -261,6 +269,21 @@ def _reviewed_levels(frozen: BuildingProposal | None) -> _Levels:
     return found
 
 
+async def _apply_reviewed_heights(
+    db: AsyncSession, access: ProjectAccess, placements: Sequence[_Placement], clock: Clock, levels: _Levels
+) -> None:
+    """Tầng có sẵn nhận hình (đích `floor`) lấy chiều cao đã duyệt của bản đóng băng qua #34 (khoá, `version`, nhật ký).
+
+    Tầng mới phía trên đặt ở cốt tuyệt đối của bản vẽ, nên giữ chiều cao cũ của tầng có sẵn sẽ để hở/chồng giữa hai
+    tầng mà người duyệt không hề thấy (T-01 tính trên chiều cao đề xuất). Cốt thì không đổi (thiết kế §2.E, T-05
+    `existingFloor`). Vòng lặp có trần `PLANS_MAX` (R-20: #34 khoá và ghi nhật ký theo từng tầng)."""
+    for placement in placements:
+        height = levels.get(placement.view_id, (None, None))[1]
+        if placement.mode == "floor" and height is not None:
+            body = FloorPatchIn(height_mm=height)
+            await patch_floor(db, access.project_id, placement.level_id, body, access.principal, clock, app=None)
+
+
 async def _create_floors(
     db: AsyncSession, access: ProjectAccess, placements: Sequence[_Placement], clock: Clock, levels: _Levels
 ) -> None:
@@ -386,7 +409,9 @@ async def confirm_set(
     placements = await _plan(db, drawing_set, ids, clock)
     if {placement.view_id for placement in placements} != set(ids):
         raise DRAWING_SET_REVISION_STALE.error()
-    await _create_floors(db, access, placements, clock, _reviewed_levels(frozen))
+    levels = _reviewed_levels(frozen)
+    await _apply_reviewed_heights(db, access, placements, clock, levels)
+    await _create_floors(db, access, placements, clock, levels)
     await _create_uploads(db, access, placements, clock)
     if frozen is not None:
         confirmed = {"schemaVersion": FROZEN_VERSION, "proposal": frozen.model_dump(mode="json", by_alias=True)}

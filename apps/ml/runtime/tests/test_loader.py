@@ -33,6 +33,7 @@ from apps.ml.runtime.tests.helpers import (
     nested_function_model,
     sha,
     some_id,
+    storage_ref,
 )
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE, NOT_FOUND
 from packages.core.errors import AppError
@@ -49,18 +50,6 @@ def fresh_cache() -> Iterator[None]:
     clear_session_cache()
     yield
     clear_session_cache()
-
-
-def storage_ref(data: bytes, *, checksum: str | None = None, name: str = "model.onnx") -> ModelRef:
-    """`ModelRef` dạng storage của `data` (checksum mặc định là SHA-256 thật của nó)."""
-    version = some_id("mdl")
-    return ModelRef(
-        version_id=version,
-        family="wallSegmentation",
-        weights_key=f"ml/models/{version}/{name}",
-        pinned_name=None,
-        checksum_sha256=checksum or sha(data),
-    )
 
 
 def pinned_ref(data: bytes, name: str = "yolov8n") -> ModelRef:

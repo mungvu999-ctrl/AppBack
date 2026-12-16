@@ -727,7 +727,9 @@ def _seeded_outlines(
 
 def _rim_outlines(lines: Sequence[shapely.LineString], rooms: Sequence[Sequence[Point]]) -> list[list[Point]]:
     """Lô gia không có nhãn: ô do đường khép và biên bao lồi của chúng chia ra (mặt ngoài lan can thay bằng biên bao),
-    chưa thuộc phòng nào, chạm biên bao, rộng `_RIM_M2`, gần chữ nhật (≥ `_RIM_FILL` hộp bao) và ≥ 3 cạnh hộp bao có
+    chưa thuộc phòng nào, chạm biên bao, rộng `_RIM_M2`, gần chữ nhật (≥ `_RIM_FILL` hộp bao), chứa được hình tròn
+    đường kính `_RAIL_MIN_DEPTH_MM` (dải mảnh giữa tim tường vỏ và biên bao phình ra vì nét gạch chéo cột ở góc nhà
+    không phải lô gia: nó bị `_merge_fragments` gộp vào phòng kề, phòng lố ra ngoài vỏ) và ≥ 3 cạnh hộp bao có
     ≥ `_RIM_WALLED` sát đường khép (phần lồi của biên bao ngoài căn hộ chỉ sát tường một hai mặt).
 
     Chỉ chia ô bằng đường trong `_RIM_DEPTH_MM` quanh biên bao, tra phòng và đường bằng `STRtree` (K18: trần
@@ -755,7 +757,7 @@ def _rim_outlines(lines: Sequence[shapely.LineString], rooms: Sequence[Sequence[
         if overlap > 0.5 * face.area:
             continue
         x0, y0, x1, y1 = face.bounds
-        if face.area < _RIM_FILL * (x1 - x0) * (y1 - y0):
+        if face.area < _RIM_FILL * (x1 - x0) * (y1 - y0) or face.buffer(-_RAIL_MIN_DEPTH_MM / 2).is_empty:
             continue
         if _walled_sides(face, _near_walls(face, lines, line_tree)) < 3:
             continue

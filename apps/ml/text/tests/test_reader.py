@@ -5,6 +5,10 @@ Không gọi model thật ở đây (đo trên model thật nằm ở `test_read
 trong `reader.py` sai.
 """
 
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
 import cv2
 import numpy as np
 import onnx
@@ -12,6 +16,7 @@ import onnxruntime as ort  # type: ignore[import-untyped]  # onnxruntime 1.30 kh
 import pytest
 from numpy.typing import NDArray
 
+from apps.ml.text import reader
 from apps.ml.text.reader import (
     DET_OVERLAP_PX,
     DET_TILE_PX,
@@ -307,6 +312,34 @@ def test_detect_keeps_text_crossing_the_inner_edge() -> None:
     quads = _detect(_detector(), page)
     near = [q for q in quads if 1500 < q[:, 0].mean() < 1900 and 330 < q[:, 1].mean() < 450]
     assert len(near) == 1
+
+
+@pytest.fixture
+def fresh_detector() -> Iterator[None]:
+    """`_detector` là `lru_cache` của tiến trình: dựng lại theo cấu hình của test, rồi trả cache sạch cho test sau."""
+    _detector.cache_clear()
+    yield
+    _detector.cache_clear()
+
+
+@pytest.mark.usefixtures("fresh_detector")
+def test_detector_config_carries_ml_ort_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cấu hình đưa cho `TextDetector` có `ML_ORT_THREADS` luồng intra, 1 luồng inter; còn lại y nguyên `Det`."""
+    configs: list[dict[str, Any]] = []
+    monkeypatch.setenv("ML_ORT_THREADS", "3")
+    monkeypatch.setattr(reader, "TextDetector", configs.append)
+    _detector()
+    assert (configs[0]["intra_op_num_threads"], configs[0]["inter_op_num_threads"]) == (3, 1)
+    assert Path(configs[0]["model_path"]).is_file()
+    assert configs[0]["use_cuda"] is False
+
+
+@pytest.mark.usefixtures("fresh_detector")
+def test_detector_session_uses_ml_ort_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wheel thật nhận hai khoá ấy: phiên ORT của bộ dò không còn chạy `-1` (mọi nhân) của `config.yaml` (PERF-14)."""
+    monkeypatch.setenv("ML_ORT_THREADS", "1")
+    options = _detector().infer.session.get_session_options()
+    assert (options.intra_op_num_threads, options.inter_op_num_threads) == (1, 1)
 
 
 class _Scripted(RapidOcrReader):

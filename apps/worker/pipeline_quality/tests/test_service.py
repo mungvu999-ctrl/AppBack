@@ -18,6 +18,7 @@ from shapely import Polygon
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from apps.api.drawing_sets.assembly import ASSEMBLE_TASK
 from apps.api.drawings.runs import reset_sync_bus_cache, start_run
 from apps.api.floors.settings import get_floors_settings
 from apps.api.spatial_read.codec import document_to_json
@@ -296,6 +297,44 @@ async def test_run_quality__completes_with_critical_issue_and_no_extra_notificat
         stmt = select(NotificationRow).where(NotificationRow.user_id == arranged.uploader_id)
         rows = (await db.execute(stmt)).scalars().all()
     assert len(rows) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_run_quality__completed_kicks_assembly_once_and_skipped_does_not(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: ObjectStorage,
+    fake_clock: FakeClock,
+    quality_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lượt `completed` gửi ngay đúng một lượt `drawing_set.assemble`; lượt `skipped` (giao lặp) không gửi.
+
+    Chỉ thay điểm gửi broker (đã có test broker thật ở `test_celery_app`): ở đây kiểm logic khi nào gửi.
+    """
+    sent: list[str] = []
+    monkeypatch.setattr(service, "send_periodic_now", sent.append)
+    arranged = await open_run_at_quality(db_sessionmaker, local_storage, fake_clock)
+
+    first = await run_quality(arranged.payload, sessionmaker=db_sessionmaker, storage=local_storage, clock=fake_clock)
+    again = await run_quality(arranged.payload, sessionmaker=db_sessionmaker, storage=local_storage, clock=fake_clock)
+
+    assert (first, again) == ("completed", "skipped")
+    assert sent == [ASSEMBLE_TASK]
+
+
+def test_kick_assembly__broker_error_is_logged_not_raised(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Broker hỏng khi gửi sớm → chỉ log `assemble_kick_failed`; lượt pipeline không hỏng, beat vẫn là lưới an toàn."""
+
+    def refuse(name: str) -> NoReturn:
+        """Giả broker từ chối."""
+        raise ConnectionError(name)
+
+    monkeypatch.setattr(service, "send_periodic_now", refuse)
+    with caplog.at_level(logging.ERROR):
+        service._kick_assembly("run_x")
+    assert any(r.message == "assemble_kick_failed" for r in caplog.records)
 
 
 @pytest.mark.asyncio(loop_scope="function")

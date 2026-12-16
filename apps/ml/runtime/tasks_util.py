@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from apps.ml.runtime.errors import FILE_CORRUPT, IMAGE_TOO_LARGE, PIPELINE_ARTIFACT_MISSING
 from apps.ml.runtime.loader import clear_session_cache
 from apps.ml.runtime.settings import MlSettings, get_ml_settings, reset_ml_settings_cache
+from apps.ml.runtime.warm_refs import remember_ref
 from packages.core.clock import SystemClock
 from packages.messaging.celery_app import send_task
 from packages.messaging.redis import ProcessLocal
@@ -205,7 +206,8 @@ async def run_step[PreparedT](
 ) -> None:
     """Chạy một bước suy luận và báo kết quả cho B5-06c.
 
-    0. `prepare` (nạp model, dựng bộ chạy) trên vòng sự kiện, trước khi đọc trang;
+    0. `prepare` (nạp model, dựng bộ chạy) trên vòng sự kiện, trước khi đọc trang; xong thì nhớ `payload.model`
+       cho lượt làm ấm sau khi `ml` khởi động lại (`warm_refs.remember_ref`, PERF-14);
     1. đọc, kiểm, giải trang; 2. `fn` (đồng bộ, không gọi hàm `async`) ngoài vòng sự kiện;
     3. ghi artifact **rồi mới** gửi `completed`.
     `PermanentError` ở bất kỳ bước nào → gửi `failed` cùng mã, trả bình thường. Lỗi tạm
@@ -221,7 +223,10 @@ async def run_step[PreparedT](
     try:
         with cancel_scope(probe):
             probe.check(force=True)
-            prepared = None if prepare is None else await prepare(payload)
+            prepared: PreparedT | None = None
+            if prepare is not None:
+                prepared = await prepare(payload)
+                await asyncio.to_thread(remember_ref, payload.model)
             probe.check(force=True)
             image = await _load_page(storage, payload)
             output = await asyncio.to_thread(fn, image, payload, prepared)

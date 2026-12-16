@@ -7,12 +7,15 @@ from pathlib import Path
 
 import numpy as np
 import onnx
+import pytest
 from onnx import TensorProto, helper, numpy_helper
 
 from packages.core.clock import SystemClock
 from packages.core.errors import AppError
 from packages.core.ids import IdPrefix, new_id
+from packages.ml_contracts.families import ModelFamily
 from packages.ml_contracts.payloads import InferStepPayload, ModelRef
+from packages.ml_contracts.pinned import PINNED
 from packages.storage.local import LocalDiskStorage
 from packages.storage.port import CHUNK_SIZE, ObjectInfo, ObjectStorage
 
@@ -178,6 +181,45 @@ def external_tensor(name: str, location: str = "../x") -> TensorProto:
     entry = tensor.external_data.add()
     entry.key, entry.value = "location", location
     return tensor
+
+
+def storage_ref(
+    data: bytes, *, checksum: str | None = None, name: str = "model.onnx", family: ModelFamily = "wallSegmentation"
+) -> ModelRef:
+    """`ModelRef` dạng storage của `data` (checksum mặc định là SHA-256 thật của nó)."""
+    version = some_id("mdl")
+    return ModelRef(
+        version_id=version,
+        family=family,
+        weights_key=f"ml/models/{version}/{name}",
+        pinned_name=None,
+        checksum_sha256=checksum or sha(data),
+    )
+
+
+def used_pinned_ref(name: str = "yolov8n") -> ModelRef:
+    """Bản ghim `name` như payload của một lượt thật mang tới: `version_id` riêng, checksum ONNX của bảng ghim."""
+    pin = PINNED[name]
+    return ModelRef(
+        version_id=some_id("mdl"),
+        family=pin.family,
+        weights_key=None,
+        pinned_name=name,
+        checksum_sha256=str(pin.onnx_sha256),
+    )
+
+
+def enable_warm_refs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Bật `ML_WARMUP` với bộ chạy thật, trỏ `ML_WARM_REFS_DIR` vào thư mục tạm **chưa tạo** của riêng test (PERF-14).
+
+    `packages/testing/fixtures/ml_settings.py` đặt `ML_WARMUP=0` cho mọi test nên `remember_ref` và `warm_up` mặc định
+    không đụng đĩa; chỉ test gọi hàm này mới ghi, và ghi vào `tmp_path` của chính nó — không có gì rò giữa các test.
+    """
+    refs_dir = tmp_path / "warm-refs"
+    monkeypatch.setenv("ML_WARMUP", "1")
+    monkeypatch.setenv("ML_BACKEND", "onnx")
+    monkeypatch.setenv("ML_WARM_REFS_DIR", str(refs_dir))
+    return refs_dir
 
 
 def upload_prefix() -> str:

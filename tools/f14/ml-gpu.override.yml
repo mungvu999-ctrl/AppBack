@@ -1,0 +1,17 @@
+# Stack f14 luôn suy luận trên GPU: `ml` xin GPU của máy và ép ML_DEVICE=cuda.
+# Ảnh `appback-ml:f14` phải là bản cuda (pha `build` của chuoi.sh dựng với ML_VARIANT=cuda).
+# Đo 15/12/2026 trên RTX 4050, trang 2338×2253 px: bước tường CPU 17,4 s → GPU 2,2 s.
+# Nạp qua tools/f14/chuoi.sh (DC luôn có -f ml-gpu.override.yml); pha `up` dừng nếu `ml` không thấy GPU.
+services:
+  ml:
+    environment:
+      ML_DEVICE: cuda
+      # 3 tiến trình chiếm 5,8/6,1 GB VRAM (base.yml) — 2 để còn chỗ khi nạp thêm mô hình.
+      ML_INFER_CONCURRENCY: "2"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: ["gpu"]

@@ -5,7 +5,7 @@ Gương `classify()` của `F:/runs/dwglab/muc3/kernel/classify.py` (tên hình 
 dùng lại `titles.pick_title`/`parse_title` của HS-01 cho phần chữ. Số đo: `changes/K-14.md`.
 
 Khác kernel có chủ ý:
- * Dấu hiệu cốt đứng đòi thêm sự khác nhau về giá trị: >= 3 cốt phân biệt (làm tròn 0,1 m), trải >= 2,5 m và
+ * Dấu hiệu cốt đứng đòi thêm sự khác nhau về giá trị: >= 3 sàn (cốt cách nhau dưới 0,12 m là một), trải >= 2,5 m và
    trải dọc >= 0,35 chiều cao trang. Kernel chỉ đếm >= 3 cốt trải dọc, nên mặt bằng có vài dấu "±0.000" rải rác
    dễ bị coi là mặt cắt.
  * Cầu thang/cửa/cửa sổ/phòng/tường đến từ bộ dò của pipeline (`PageGeometry`), không phải nhãn đáp án như kernel.
@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from packages.domain.drawing_set.levels import levels_from_texts
+from packages.domain.drawing_set.levels import level_groups, levels_from_texts
 from packages.domain.drawing_set.titles import OcrText, PickedTitle, fold, parse_title, pick_title
 
 PageKind = Literal["plan", "section", "elevation", "roof", "site", "detail", "cover", "other"]
@@ -38,7 +38,7 @@ CONF_VERTICAL_GUESS: Final = 0.45  # không tên, dấu hiệu đứng mạnh: m
 CONF_VERTICAL_WEAK: Final = 0.3
 CONF_NOTHING: Final = 0.1
 
-LEVELS_MIN_DISTINCT: Final = 3  # cốt phân biệt tối thiểu để coi là mặt cắt/mặt đứng
+LEVELS_MIN_DISTINCT: Final = 3  # số sàn (nhóm cốt cách nhau dưới 0,12 m) tối thiểu để coi là mặt cắt/mặt đứng
 LEVELS_MIN_RANGE_M: Final = 2.5  # khoảng trải của các cốt (một tầng cao >= 2,6 m)
 LEVELS_MIN_SPREAD: Final = 0.35  # trải dọc của các cốt, theo chiều cao trang
 BUBBLE_GRID_MIN: Final = 4  # bong bóng trục tối thiểu cho "lưới hai chiều"
@@ -50,7 +50,6 @@ MIN_AXIS_SHARE: Final = 0.65  # gương `apps/worker/pipeline_quality/checks.py`
 CONF_TITLE_UNDER_ONLY: Final = 0.8  # độ tin của `pick_title` khi chỉ có tên dưới hình (không cần khung tên xác nhận)
 CONF_TITLE_CONFIRMED: Final = 0.9  # độ tin của `pick_title` khi tên dưới hình và khung tên khớp nhau
 COVER_MAX_TEXTS: Final = 60  # bìa/mục lục ít chữ hơn một mặt bằng thật; nhiều hơn thì không phải bìa
-LEVEL_DECIMALS: Final = 1
 _MIN_BUBBLES_ROW: Final = 2
 
 _COVER: Final = re.compile(
@@ -105,9 +104,12 @@ def _span(values: Sequence[float], size: float) -> float:
 
 
 def _levels_vertical(texts: Sequence[OcrText], height: float) -> bool:
-    """Nhiều cốt khác giá trị, trải cao và trải dọc: dấu hiệu của hình đứng (mặt cắt/mặt đứng)."""
+    """Cốt của nhiều sàn, trải cao và trải dọc: dấu hiệu của hình đứng (mặt cắt/mặt đứng).
+
+    Đếm theo sàn (`level_groups`), không theo giá trị: một mặt bằng ghi +3.900 ở phòng, +3.880 ở WC, +3.800 ở ban
+    công, cộng ±0.000 của bảng ký hiệu, vẫn chỉ có hai sàn."""
     marks = levels_from_texts(texts)
-    values = sorted({round(m.value_m, LEVEL_DECIMALS) for m in marks})
+    values = [value for value, _ in level_groups(m.value_m for m in marks)]
     if len(values) < LEVELS_MIN_DISTINCT or values[-1] - values[0] < LEVELS_MIN_RANGE_M:
         return False
     return _span([m.y for m in marks], height) >= LEVELS_MIN_SPREAD

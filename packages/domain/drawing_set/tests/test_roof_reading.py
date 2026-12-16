@@ -31,6 +31,14 @@ def test_section_slope_has_no_view() -> None:
     assert (pitch.source, pitch.view_ids, pitch.slope.notation) == ("section", (), "in_12")
 
 
+def test_sheet_number_below_the_lowest_level_is_not_a_slope() -> None:
+    """ "12 / 12" ở khung tên (dưới cốt thấp nhất) là số tờ; cùng chữ đó trên mái vẫn là dốc 45°."""
+    levels = (("+3.300", 600.0), ("-0.450", 900.0))
+    assert read_roof({}, [_section(*levels, ("12 / 12", 1100.0))]).pitches == ()
+    (pitch,) = read_roof({}, [_section(("12 / 12", 200.0), *levels)]).pitches
+    assert pitch.slope.rise_over_run == pytest.approx(1.0)
+
+
 def test_one_reading_per_source_roof_plan_first() -> None:
     """Mỗi nguồn một trị số, mặt bằng mái đứng trước mặt cắt."""
     reading = read_roof({"r0": _texts("30°")}, [_section(("35°", 200.0))])

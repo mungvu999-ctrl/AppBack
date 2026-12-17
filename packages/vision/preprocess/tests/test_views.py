@@ -152,11 +152,29 @@ def _bordered(width: int) -> np.ndarray:
 
 
 def test_drawing_inside_border_is_not_a_second_view() -> None:
-    """Mặt bằng nằm rời trong khung viền tờ → một khung (cả tờ), không thêm khung con lấy mất chữ trong nhà (NO-987)."""
+    """Mặt bằng nằm rời trong khung viền tờ → một khung, không thêm khung con lấy mất chữ trong nhà (NO-987); khung
+    nằm trong nét viền, nếu không bước tường đọc nét viền thành tường bao quanh tờ."""
     sheet = _bordered(2800)
     _plan(sheet, 400, 300, 2000, 1000)
     (box,) = split_views(sheet)
-    assert _near(box, (38, 38, 2762, 1762), tol=12)
+    assert _near(box, (45, 45, 2755, 1755), tol=12)
+    assert sheet[box.y0 : box.y1, box.x0 : box.x1].min(axis=0)[:20].min() == 255
+    assert sheet[box.y0 : box.y1, box.x0 : box.x1].min(axis=1)[:20].min() == 255
+
+
+def test_plan_outer_wall_is_not_taken_for_the_border() -> None:
+    """Mặt bằng không có khung viền, đồ đạc lớn nằm rời trong phòng: tường bao không bị coi là khung viền rồi cắt bỏ."""
+    sheet = np.full((1800, 2400), 255, np.uint8)
+    cv2.rectangle(sheet, (200, 180), (2200, 1600), 0, 12)
+    for y in (500, 900, 1300):
+        cv2.line(sheet, (230, y), (700, y), 0, 40)
+        cv2.line(sheet, (1700, y), (2170, y), 0, 40)
+    for x in (900, 1500):
+        cv2.line(sheet, (x, 210), (x, 500), 0, 40)
+        cv2.line(sheet, (x, 1300), (x, 1570), 0, 40)
+    cv2.rectangle(sheet, (900, 650), (1500, 1150), 0, 4)
+    (box,) = split_views(sheet)
+    assert _near(box, (194, 174, 2207, 1607), tol=3)
 
 
 def test_two_plans_inside_one_border_are_two_views() -> None:

@@ -76,6 +76,13 @@ BARE_SHARE: Final = 0.3
 """Chỉ so bậc xám trên giấy trống (xám >= 190) và ở hàng/cột có >= 30 % giấy trống."""
 WHITE_MAX: Final = 0.3
 """Hộp có dưới 30 % điểm "giấy" (xám < `PAPER_MAX`) là tờ CAD nền trắng tinh, không phải tấm quét."""
+BORDER_EDGE: Final = 0.05
+"""Nét kẻ suốt hộp cách mép <= 5 % là khung viền (viền đôi vẫn nằm trong dải này)."""
+BORDER_PAD: Final = 3
+BORDER_CLEAR: Final = 0.01
+BORDER_INK: Final = 0.02
+"""Dải rộng 1 % cạnh, cách nét viền 3 px, có <= 2 % mực: bên trong nét đó là lề trống, không phải nhà (khung thật đo
+<= 1 %)."""
 MIN_AREA: Final = 0.004
 """Hộp dưới 0,4 % tờ là ký hiệu lẻ, không phải hình (nhân chấm 0,2 rồi bỏ)."""
 COMPONENT_MIN: Final = 0.0005
@@ -408,8 +415,34 @@ def _merge_nested(work: _Work, boxes: list[Box]) -> list[Box]:
         if any(_inside(box, frame) for frame in frames):
             continue
         bodies = [b for b in boxes if _inside(b, box) and _area(b) >= LEAF_MIN * work.area] if box in frames else []
-        out += _apart(_unframed(work.ink | work.paper, box), box, bodies) if len(bodies) > 1 else [box]
+        marks = work.ink | work.paper
+        inner = _within_border(marks, box) if bodies else box
+        out += _apart(_unframed(marks, box), inner, bodies) if len(bodies) > 1 else [inner]
     return out
+
+
+def _within_border(marks: Mask, box: Box) -> Box:
+    """Hộp lùi vào trong nét khung viền: nét viền dính mép khung cắt bị bước tường đọc thành tường bao quanh tờ.
+
+    Từng cạnh chỉ lùi khi dải sát trong nét kẻ suốt để trống; tường bao của mặt bằng có tường ngăn, cửa dính vào.
+    """
+    x0, y0, x1, y1 = box
+    sub = marks[y0:y1, x0:x1]
+    edges = [0, 0, x1 - x0, y1 - y0]
+    for axis in (0, 1):
+        ruled = sub.mean(axis=axis) >= SPAN_MIN
+        size = len(ruled)
+        band, strip = max(1, int(BORDER_EDGE * size)), max(BORDER_PAD, int(BORDER_CLEAR * size))
+        for flip in (False, True):  # mép đầu, rồi mép cuối đọc ngược lại
+            lines = np.flatnonzero((ruled[::-1] if flip else ruled)[:band])
+            if lines.size == 0:
+                continue
+            start = int(lines[-1]) + BORDER_PAD
+            low, high = (size - start - strip, size - start) if flip else (start, start + strip)
+            near = sub[:, low:high] if axis == 0 else sub[low:high]
+            if near.mean() <= BORDER_INK:
+                edges[axis + 2 * flip] = size - start if flip else start
+    return x0 + edges[0], y0 + edges[1], x0 + edges[2], y0 + edges[3]
 
 
 def _unframed(ink: Mask, box: Box) -> Mask:
@@ -459,11 +492,10 @@ def split_views(gray: Gray) -> list[ViewBox]:
     scale, work = _prepare(gray)
     boxes = [leaf for comp in _components(work.paper, COMPONENT_MIN * work.area) for leaf in _cut(work, comp)]
     boxes = [b for b in _refine(work, boxes, _frame_cells(work.ink)) if _area(b) >= MIN_AREA * work.area]
-    boxes = _merge_nested(work, boxes)
+    boxes = _merge_nested(work, sorted(boxes, key=lambda b: (b[1], b[0])))  # thứ tự đọc xét trước khi lùi khỏi viền
     size = (gray.shape[1], gray.shape[0])
     if boxes and _ink_cover(work.ink, boxes) >= INK_COVER_MIN:
-        ordered = sorted(boxes, key=lambda b: (b[1], b[0]))
-        return [_to_input(b, scale, VIEW_SCORE, size) for b in ordered]
+        return [_to_input(b, scale, VIEW_SCORE, size) for b in boxes]
     whole = _tight(work.ink | work.paper, (0, 0, work.grey.shape[1], work.grey.shape[0]))
     if whole is None:
         return []

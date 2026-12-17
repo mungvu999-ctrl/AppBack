@@ -831,6 +831,31 @@ def pick_title(texts: Sequence[OcrText], size: tuple[float, float]) -> PickedTit
     return PickedTitle("", "none", 0.0)
 
 
+def is_heading(text: str) -> bool:
+    """`text` có từ chỉ loại hình (MẶT BẰNG, MẶT CẮT, ELEVATION…), không chỉ là nhãn cốt "sàn tầng 1", "mép mái"."""
+    return _KIND_WORD.search(fold(text)) is not None
+
+
+_HEADING_GAP = re.compile(r"\bMAT ?(BANG|DUNG|CAT) ?")  # OCR dính chữ: "MATCATB-B"
+_CENTRED_LINES = 4.0  # tên canh giữa ô bắt đầu trong ngần ấy dòng nhãn dưới nhãn
+
+
+def sheet_title(texts: Sequence[OcrText]) -> PickedTitle | None:
+    """Tên hình đọc riêng từ khung tên của tờ; `None` khi không có hay không nêu loại hình.
+
+    Ngoài chữ `_block_title` nhận ra còn lấy tên canh giữa ô: lệch phải, ngay dưới nhãn "TÊN BẢN VẼ".
+    """
+    items = _lines(texts)
+    found = [(0.0, _block_title(items, _short_merges(items)))]
+    for lab in items:
+        if _BLOCK_LABEL.search(lab.n):
+            near = [c for c in items if c is not lab and c.box[0] >= lab.box[0] and len(c.text) <= MAX_LEN]
+            drops = [(c.box[1] - lab.box[1], _HEADING_GAP.sub(r"MAT \1 ", _snap(c.n))) for c in near]
+            found += [(drop, title) for drop, title in drops if 0 <= drop <= _CENTRED_LINES * lab.h]
+    named = [(drop, title) for drop, title in found if is_heading(title) and parse_title(title)]
+    return PickedTitle(min(named)[1].strip(), "title_block", _CONF_BLOCK_ONLY) if named else None
+
+
 # ---------------------------------------------------------------- đoán loại hình
 _EXPECTED_CONTENT: dict[str, str] = {"plan": "plan", "roof": "plan", "section": "vertical", "elevation": "vertical"}
 _FEW_TEXTS = 2  # hình gần như trống: thường là mặt cắt/mặt đứng chưa đọc ra chữ

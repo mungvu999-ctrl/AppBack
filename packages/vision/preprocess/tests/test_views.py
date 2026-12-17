@@ -144,6 +144,50 @@ def test_two_plans_apart_are_two_views() -> None:
     assert _near(got[1], (2594, 194, 4607, 1607), tol=12)
 
 
+def _bordered(width: int) -> np.ndarray:
+    """Tờ CAD nền trắng tinh khổ `width` x 1800 có khung viền, chưa có hình."""
+    sheet = np.full((1800, width), 255, np.uint8)
+    cv2.rectangle(sheet, (40, 40), (width - 40, 1760), 0, 4)
+    return sheet
+
+
+def test_drawing_inside_border_is_not_a_second_view() -> None:
+    """Mặt bằng nằm rời trong khung viền tờ → một khung (cả tờ), không thêm khung con lấy mất chữ trong nhà (NO-987)."""
+    sheet = _bordered(2800)
+    _plan(sheet, 400, 300, 2000, 1000)
+    (box,) = split_views(sheet)
+    assert _near(box, (38, 38, 2762, 1762), tol=12)
+
+
+def test_two_plans_inside_one_border_are_two_views() -> None:
+    """Hai mặt bằng trong cùng một khung viền, khe trắng giữa hai hình → hai khung, mỗi khung kèm tên hình của nó."""
+    sheet = _bordered(5000)
+    for x0 in (250, 2750):
+        _plan(sheet, x0, 250, 2000, 1000)
+        cv2.putText(sheet, "MAT BANG", (x0 + 700, 1500), cv2.FONT_HERSHEY_SIMPLEX, 3, 0, 6)
+    left, right = split_views(sheet)
+    assert left.x1 == right.x0
+    assert 2250 < left.x1 < 2750
+    assert min(left.y1, right.y1) > 1500
+
+
+def test_tinted_drawing_inside_border_is_not_cut_by_its_fill() -> None:
+    """Mảng tô nhạt (mái ngói ở mặt đứng) nằm giữa hai thân hình không phải khe trắng → vẫn một khung."""
+    sheet = _bordered(2800)
+    sheet[700:1000, 500:2300] = 200
+    _plan(sheet, 500, 200, 1800, 480)
+    _plan(sheet, 500, 1020, 1800, 480)
+    assert len(split_views(sheet)) == 1
+
+
+def test_paving_tint_on_white_sheet_is_not_a_cut() -> None:
+    """Nền lát của hiên bắt đầu ở mép nhà đổi độ xám trên tờ trắng tinh → không phải ranh hai tờ giấy (NO-988)."""
+    sheet = _bordered(2800)
+    sheet[400:900, 700:1900], sheet[900:1300, 700:1900] = 246, 232
+    cv2.rectangle(sheet, (700, 400), (1900, 900), 0, 8)
+    assert len(split_views(sheet)) == 1
+
+
 def test_double_border_frame_is_one_view() -> None:
     """Khung viền đôi (ô trong nằm trọn trong ô viền ngoài) → ô trong bị bỏ (`_maximal`), vẫn một khung."""
     sheet = np.full((900, 1600), 255, np.uint8)

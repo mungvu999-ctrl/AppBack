@@ -19,9 +19,13 @@ Nâng độ đúng (NO-543, `changes/K-32a.md` mục "Nâng độ đúng tách h
   (hàng/cột không mực rộng >= `GAP_MIN`); không cắt được mới trả một hộp cả tờ. Hàm thuần, tất định.
 - Cắt theo đường kẻ và thay bằng ô khung chỉ khi phần/ô có hình vẽ riêng (`_drawn`): tường trong chạy suốt của
   một mặt bằng cũng thoả hai luật trên nhưng các gian không có hình vẽ riêng (NO-877, `changes/QA2-SPLIT.md`).
+- Trên nền trắng tinh (`_white`) "bậc xám giấy" chỉ là mép nền lát/gạch chéo của chính hình vẽ, nên không cắt theo
+  nó (NO-988); khung viền tờ và hình nằm rời bên trong là hai thành phần liên thông, nên hình con gộp vào khung
+  viền, trừ khi khe trắng ngăn nhiều hình trong cùng một khung (`_merge_nested`, NO-987).
 """
 
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Final
@@ -70,6 +74,8 @@ STEP_WINDOW: Final = 12
 BARE_MIN: Final = 190
 BARE_SHARE: Final = 0.3
 """Chỉ so bậc xám trên giấy trống (xám >= 190) và ở hàng/cột có >= 30 % giấy trống."""
+WHITE_MAX: Final = 0.3
+"""Hộp có dưới 30 % điểm "giấy" (xám < `PAPER_MAX`) là tờ CAD nền trắng tinh, không phải tấm quét."""
 MIN_AREA: Final = 0.004
 """Hộp dưới 0,4 % tờ là ký hiệu lẻ, không phải hình (nhân chấm 0,2 rồi bỏ)."""
 COMPONENT_MIN: Final = 0.0005
@@ -171,6 +177,12 @@ def _profile(work: _Work, box: Box, axis: int) -> NDArray[np.float64]:
     return profile
 
 
+def _white(work: _Work, box: Box) -> bool:
+    """Nền của hộp trắng tinh (tờ CAD dựng từ PDF): mặt nạ giấy chỉ là nét và mảng tô, không phải tờ giấy."""
+    x0, y0, x1, y1 = box
+    return bool(work.paper[y0:y1, x0:x1].mean() < WHITE_MAX)
+
+
 def _step_cut(work: _Work, box: Box, axis: int) -> tuple[float, int] | None:
     """`(bậc, vị trí tương đối)` của bậc xám giấy lớn nhất >= `STEP_MIN` dọc `axis`, cách mép >= `EDGE_FRAC`.
 
@@ -236,8 +248,11 @@ def _drawn(work: _Work, box: Box) -> bool:
     )
 
 
-def _gap_cut(ink: Mask, box: Box) -> tuple[int, int] | None:
-    """`(trục, vị trí tương đối)` giữa khe trắng rộng nhất (>= `GAP_MIN`, cách mép >= `GAP_EDGE`) của hộp; `None`."""
+def _gap_cut(ink: Mask, box: Box, bodies: Sequence[Box] = ()) -> tuple[int, int] | None:
+    """`(trục, vị trí tương đối)` giữa khe trắng rộng nhất (>= `GAP_MIN`, cách mép >= `GAP_EDGE`) của hộp; `None`.
+
+    Có `bodies` thì khe còn phải có ít nhất một thân hình trọn ở mỗi bên: khe giữa hình và tên của nó không tính.
+    """
     x0, y0, x1, y1 = box
     sub = ink[y0:y1, x0:x1]
     need = max(3, int(GAP_MIN * max(ink.shape)))
@@ -248,6 +263,9 @@ def _gap_cut(ink: Mask, box: Box) -> tuple[int, int] | None:
         for start, end in zip(edges[::2], edges[1::2], strict=True):
             middle, wide = int(start + end) // 2, int(end - start)
             inner = GAP_EDGE * size <= middle <= (1 - GAP_EDGE) * size
+            if bodies:
+                at, low, high = box[1 - axis] + middle, 1 - axis, 3 - axis
+                inner = inner and any(b[high] <= at for b in bodies) and any(b[low] >= at for b in bodies)
             if wide >= need and inner and (best is None or wide > best[0]):
                 best = (wide, axis, middle)
     return None if best is None else (best[1], best[2])
@@ -278,6 +296,8 @@ def _cut(work: _Work, box: Box, depth: int = 0) -> list[Box]:
     framed = _line_cut(work, tight)
     if framed is not None and len(parts := _pieces(tight, framed[0], [framed[1]])) > 1:
         return [leaf for part in parts for leaf in _cut(work, part, depth + 1)]
+    if _white(work, tight):
+        return _ink_cut(work, tight, depth)
     steps = [(found[0], axis, found[1]) for axis in (1, 0) if (found := _step_cut(work, tight, axis)) is not None]
     if steps:
         _step, axis, at = max(steps)
@@ -371,6 +391,46 @@ def _refine(work: _Work, boxes: list[Box], cells: list[Box]) -> list[Box]:
     return out
 
 
+def _inside(box: Box, other: Box) -> bool:
+    """`box` nằm >= `CELL_INSIDE` trong một hộp khác lớn hơn."""
+    return _area(box) < _area(other) and _inter(box, other) >= CELL_INSIDE * _area(box)
+
+
+def _merge_nested(work: _Work, boxes: list[Box]) -> list[Box]:
+    """Gộp hình nằm lọt trong khung viền tờ nền trắng vào khung đó; khung chứa nhiều hình rời thì thành từng hình.
+
+    Giữ cả hai khung thì chữ trong hình con (nhãn phòng, cốt sàn) rời khỏi hình mang tên tờ (NO-987). Tờ quét giữ
+    nguyên: ở đó hộp lồng nhau là các tấm ghép cạnh nhau có hộp bao chồng lên nhau.
+    """
+    frames = [b for b in _maximal(boxes) if _white(work, b)]
+    out: list[Box] = []
+    for box in boxes:
+        if any(_inside(box, frame) for frame in frames):
+            continue
+        bodies = [b for b in boxes if _inside(b, box) and _area(b) >= LEAF_MIN * work.area] if box in frames else []
+        out += _apart(_unframed(work.ink | work.paper, box), box, bodies) if len(bodies) > 1 else [box]
+    return out
+
+
+def _unframed(ink: Mask, box: Box) -> Mask:
+    """Nét và mảng tô bên trong hộp, xoá các hàng và cột kẻ gần suốt hộp (khung viền tờ)."""
+    x0, y0, x1, y1 = box
+    inner = ink[y0:y1, x0:x1]
+    rows, cols = inner.mean(axis=1) >= SPAN_MIN, inner.mean(axis=0) >= SPAN_MIN
+    out = np.zeros_like(ink)
+    out[y0:y1, x0:x1] = inner & ~rows[:, None] & ~cols
+    return out
+
+
+def _apart(ink: Mask, box: Box, bodies: Sequence[Box]) -> list[Box]:
+    """Cắt đệ quy hộp ở các khe trắng ngăn hai thân hình; không có khe nào → chính hộp đó."""
+    found = _gap_cut(ink, box, bodies)
+    parts = [] if found is None else _pieces(box, found[0], [found[1]])
+    if len(parts) < 2:
+        return [box]
+    return [leaf for part in parts for leaf in _apart(ink, part, [b for b in bodies if _inside(b, part)])]
+
+
 def _ink_cover(ink: Mask, boxes: list[Box]) -> float:
     """Phần điểm mực của tờ nằm trong ít nhất một hộp (nới `COVER_PAD`); tờ không mực → 1."""
     total = int(ink.sum())
@@ -399,6 +459,7 @@ def split_views(gray: Gray) -> list[ViewBox]:
     scale, work = _prepare(gray)
     boxes = [leaf for comp in _components(work.paper, COMPONENT_MIN * work.area) for leaf in _cut(work, comp)]
     boxes = [b for b in _refine(work, boxes, _frame_cells(work.ink)) if _area(b) >= MIN_AREA * work.area]
+    boxes = _merge_nested(work, boxes)
     size = (gray.shape[1], gray.shape[0])
     if boxes and _ink_cover(work.ink, boxes) >= INK_COVER_MIN:
         ordered = sorted(boxes, key=lambda b: (b[1], b[0]))

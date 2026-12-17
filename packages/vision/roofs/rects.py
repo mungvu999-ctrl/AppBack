@@ -18,7 +18,9 @@ from packages.domain.spatial.model import ROOF_NODES_MAX
 from packages.domain.spatial.roof_build import RoofRect, RoofRects
 
 type XY = tuple[float, float]
-type RoofRefusal = Literal["no_rooms", "split", "hole", "poor_fit", "complex"]
+type WallLine = tuple[XY, XY, float]
+"""Tường: hai đầu tim và bề dày (mm)."""
+type RoofRefusal = Literal["no_rooms", "split", "hole", "poor_fit", "complex", "unwalled"]
 type _Box = tuple[float, float, float, float]  # (u0, v0, u1, v1) trong khung trục chính
 
 _CLOSE_MM: Final = 150.0  # khép khe còn lại giữa hai phòng khi tường trong dày hơn tường ngoài (khe tới 300 mm)
@@ -36,6 +38,11 @@ _INSIDE: Final = 0.5 + 1e-6  # ô lưới bị cạnh chéo cắt đúng một n
 # Hộp chỉ thò khỏi một hộp khác tới mức này mỗi phía là bậc nhỏ, không phải cánh (NO-760). Bằng khe `_CLOSE_MM` khép
 # (nhiễu bề dày tường); NHA-52 đo trên tầng thật: mọi mẫu dưới mức này là bậc tường, từ 300 mm đã có mấu thật.
 _STEP_MM: Final = 2 * _CLOSE_MM
+_WALL_SLACK_MM: Final = 50.0  # đường bao mái lệch mép tường tới mức này vẫn là nằm trên tường
+# Nhà hở: phòng có hơn 75 % phần viền ngoài không có tường là phòng tràn ra trời (lô gia, hiên), không phải nhà. Đo trên
+# 22 tầng hở của 8 căn (changes/VIEW-FRAMES.md): phòng tràn 94-96 %, phòng thật nhiều nhất 58 %.
+_SPILL_SHARE: Final = 0.75
+_WALLED_MIN: Final = 0.95  # viền mái phải bám tường từ 95 %: tầng đúng 96-100 %, tầng có phòng tràn tới 90 %
 
 
 def roof_outline(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> tuple[XY, ...] | RoofRefusal:
@@ -54,6 +61,38 @@ def roof_outline(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> tuple[XY, 
     if closed.interiors:
         return "hole"
     return tuple((float(x), float(y)) for x, y in closed.exterior.coords[:-1])
+
+
+def walled_outline(
+    rooms_mm: Sequence[Sequence[XY]], grow_mm: float, walls: Sequence[WallLine]
+) -> tuple[XY, ...] | RoofRefusal:
+    """`roof_outline` cho tầng mà tường bao báo hở (M-15): chỉ nhận đường bao nằm trên tường.
+
+    Một khe cửa hở không làm sai đường bao, nhưng phòng không có tường chắn thì tràn ra ngoài nhà. Bỏ các phòng tràn
+    (`_SPILL_SHARE`), rồi từ chối `unwalled` khi đường bao còn lại bám tường dưới `_WALLED_MIN`.
+    """
+    whole = _footprint(rooms_mm, grow_mm)
+    if isinstance(whole, str):
+        return whole
+    reach = grow_mm + _WALL_SLACK_MM
+    walled = shapely.union_all(
+        [shapely.LineString([a, b]).buffer(max(thickness / 2, grow_mm) + reach) for a, b, thickness in walls]
+    )
+    kept = []
+    for outline in rooms_mm:
+        if len(outline) < 3:
+            continue
+        around = shapely.make_valid(shapely.Polygon(outline)).buffer(reach, join_style="mitre")
+        outer = whole.boundary.intersection(around)
+        if outer.difference(walled).length <= _SPILL_SHARE * outer.length:
+            kept.append(outline)
+    if not kept:
+        return "unwalled"
+    found = roof_outline(kept, grow_mm)
+    if isinstance(found, str):
+        return found
+    edge = shapely.LinearRing(found)
+    return found if edge.intersection(walled).length >= _WALLED_MIN * edge.length else "unwalled"
 
 
 def _footprint(rooms_mm: Sequence[Sequence[XY]], grow_mm: float) -> BaseGeometry | Literal["no_rooms", "complex"]:

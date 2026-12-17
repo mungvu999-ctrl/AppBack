@@ -7,7 +7,15 @@ import shapely
 
 from packages.domain.spatial.roof_build import RoofRect, RoofRects
 from packages.vision.roofs import rects as module
-from packages.vision.roofs.rects import XY, lower_excess_mm, lower_outline, roof_outline, roof_rects
+from packages.vision.roofs.rects import (
+    XY,
+    WallLine,
+    lower_excess_mm,
+    lower_outline,
+    roof_outline,
+    roof_rects,
+    walled_outline,
+)
 
 RECT: list[XY] = [(0, 0), (10000, 0), (10000, 6000), (0, 6000)]
 L_SHAPE: list[XY] = [(0, 0), (10000, 0), (10000, 4000), (4000, 4000), (4000, 9000), (0, 9000)]
@@ -32,6 +40,37 @@ U_SHAPE: list[XY] = [
     (0, 9000),
 ]
 ONE_RECT = RoofRects(0.0, (RoofRect(5000.0, 3000.0, 10000.0, 6000.0),))
+
+
+def walls_along(outline: list[XY], skip: tuple[int, ...] = ()) -> list[WallLine]:
+    """Tường dày 200 mm dọc mọi cạnh của `outline`, trừ các cạnh có số trong `skip`."""
+    edges = zip(outline, [*outline[1:], outline[0]], strict=True)
+    return [(a, b, 200.0) for i, (a, b) in enumerate(edges) if i not in skip]
+
+
+def test_walled_outline_survives_an_open_doorway() -> None:
+    """Tường bao hở một ô cửa 1 m: đường bao vẫn bám tường → như `roof_outline`, không mất mái."""
+    walls = [*walls_along(RECT, skip=(0,)), ((0, 0), (4500, 0), 200.0), ((5500, 0), (10000, 0), 200.0)]
+    assert walled_outline([RECT], 100, walls) == roof_outline([RECT], 100)
+
+
+def test_walled_outline_drops_a_room_spilling_outdoors() -> None:
+    """Lô gia không lan can bị đọc thành phòng tràn ra sân: bỏ phòng đó, mái chỉ phủ phần nhà có tường."""
+    spill: list[XY] = [(10000, 0), (16000, 0), (16000, 5000), (10000, 5000)]
+    assert walled_outline([RECT, spill], 100, walls_along(RECT)) == roof_outline([RECT], 100)
+
+
+@pytest.mark.parametrize("skip", [(1,), (0, 1, 2, 3)], ids=["thieu-mot-canh", "khong-tuong"])
+def test_walled_outline_refuses_an_outline_off_the_walls(skip: tuple[int, ...]) -> None:
+    """Thiếu cả một cạnh tường, hay không cạnh nào có tường → `unwalled`, mời người dùng vẽ tay."""
+    assert walled_outline([RECT], 100, walls_along(RECT, skip)) == "unwalled"
+
+
+def test_walled_outline_passes_on_refusals_of_the_outline() -> None:
+    """Không phòng, hay phòng rời nhau: trả đúng mã của `roof_outline`."""
+    far: list[XY] = [(x + 30000, y) for x, y in RECT]
+    assert walled_outline([], 100, walls_along(RECT)) == "no_rooms"
+    assert walled_outline([RECT, far], 100, [*walls_along(RECT), *walls_along(far)]) == "split"
 
 
 def turned(outline: list[XY], degrees: float) -> list[XY]:

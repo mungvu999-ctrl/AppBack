@@ -67,7 +67,7 @@ from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, Ro
 from packages.domain.drawing_set.rules import RuleHit, m04_ridge
 from packages.domain.spatial.model import Roof, Room, SpatialLayer
 from packages.domain.spatial.roof_build import RoofForm, ridge_height_mm, roof_nodes
-from packages.vision.roofs import XY, roof_outline, roof_rects
+from packages.vision.roofs import XY, WallLine, roof_outline, roof_rects, walled_outline
 
 _log: Final = logging.getLogger(__name__)
 
@@ -251,17 +251,22 @@ async def _due(db: AsyncSession, batch: int) -> list[_Planned]:
     return [_Planned(*row) for row in (await db.execute(stmt)).all()]
 
 
+def critical_checks(summary: Mapping[str, object] | None) -> frozenset[str]:
+    """Mã kiểm nghiêm trọng của lượt chạy; tóm tắt vắng hay sai hình dạng → rỗng."""
+    checks = (summary or {}).get("criticalChecks")
+    return frozenset(code for code in checks if isinstance(code, str)) if isinstance(checks, list) else frozenset()
+
+
 def envelope_refusal(summary: Mapping[str, object] | None) -> Refusal | None:
-    """M-15: lượt chạy mang `OPEN_ENVELOPE`/`WALL_FRAGMENTS` → `ROOF_SHAPE_COMPLEX` (phòng của lượt đó không tin được).
+    """M-15 cho mái tầng thấp: lượt chạy mang `OPEN_ENVELOPE`/`WALL_FRAGMENTS` → `ROOF_SHAPE_COMPLEX`.
+
+    Mái chính thì tường hở chưa phải lý do từ chối: `build_roof(leaky=True)` tự xét đường bao có nằm trên tường không.
 
     Lượt chạy **hỏng** không tự nó là lý do từ chối: nó không ghi lớp, nên tầng chưa từng có lớp ra `NO_WALLS` ở
     `build_roof` (không tường), còn tầng đang mang lớp tốt của lượt trước thì giữ mái — một lượt chạy lại bị huỷ hay
     quá hạn không được làm mất mái đang khớp tường.
     """
-    checks = (summary or {}).get("criticalChecks")
-    if isinstance(checks, list) and not _BAD_ENVELOPE.isdisjoint(code for code in checks if isinstance(code, str)):
-        return "ROOF_SHAPE_COMPLEX"
-    return None
+    return None if _BAD_ENVELOPE.isdisjoint(critical_checks(summary)) else "ROOF_SHAPE_COMPLEX"
 
 
 def _millimetres(metres: JsonValue) -> float:
@@ -307,19 +312,34 @@ def roofed_rooms(layer: SpatialLayer) -> Sequence[Sequence[XY]]:
     return room_outlines([room for room in layer.rooms if room.usage not in _UNROOFED and not open_air_room(room.name)])
 
 
+def _wall_lines(layer: SpatialLayer) -> list[WallLine]:
+    """Tim và bề dày (mm) của mọi tường, dạng `packages.vision.roofs` nhận."""
+    lines = [(wall.centreline.start, wall.centreline.end, wall.thickness_mm) for wall in layer.walls]
+    return [((start.x, start.y), (end.x, end.y), thickness) for start, end, thickness in lines]
+
+
 def build_roof(
-    layer: SpatialLayer, spec: RoofSpec, level: LevelSpec | None, *, own_id: str, level_id: str, height_mm: int
+    layer: SpatialLayer,
+    spec: RoofSpec,
+    level: LevelSpec | None,
+    *,
+    own_id: str,
+    level_id: str,
+    height_mm: int,
+    leaky: bool = False,
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI của một tầng từ tường/phòng hiện tại và `RoofSpec` đã duyệt, hoặc lý do không dựng (M-01, M-12, M-15).
 
     Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường bao (`wall_thickness`). Không tường hay không phòng →
     `NO_WALLS`. Phòng rời nhau hay có lỗ → `ROOF_SHAPE_COMPLEX`; phần còn lại ở `roof_from_outline`.
+    `leaky`: lượt chạy báo tường bao hở, nên chỉ nhận đường bao nằm trên tường (`walled_outline`).
     Phần tính hình chạy đồng bộ: vài đa giác, cỡ mili giây (dưới ngưỡng cần `to_thread` của R-23).
     """
     thickness = wall_thickness(layer)
     if thickness is None:
         return "NO_WALLS", ()
-    outline = roof_outline(roofed_rooms(layer), thickness / 2)
+    rooms = roofed_rooms(layer)
+    outline = walled_outline(rooms, thickness / 2, _wall_lines(layer)) if leaky else roof_outline(rooms, thickness / 2)
     if isinstance(outline, str):
         return ("NO_WALLS" if outline == "no_rooms" else "ROOF_SHAPE_COMPLEX"), ()
     return roof_from_outline(outline, thickness, spec, level, own_id=own_id, level_id=level_id, height_mm=height_mm)
@@ -500,9 +520,18 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     own_id = roof_id(floor.pk)
     level = next((item for item in frozen.levels if item.level_ref == due.view_id), None)
     retired = await db.scalar(select(_newer_set_on_floor(floor.pk, drawing_set.id, roofed=False)))
-    refusal = _RETIRED if retired else envelope_refusal(run[2])
+    checks = critical_checks(run[2])
+    refusal: Refusal | None = _RETIRED if retired else "ROOF_SHAPE_COMPLEX" if "WALL_FRAGMENTS" in checks else None
     built, hits = (
-        build_roof(document.layer, spec, level, own_id=own_id, level_id=floor.level_id, height_mm=floor.height_mm)
+        build_roof(
+            document.layer,
+            spec,
+            level,
+            own_id=own_id,
+            level_id=floor.level_id,
+            height_mm=floor.height_mm,
+            leaky="OPEN_ENVELOPE" in checks,
+        )
         if refusal is None
         else (refusal, ())
     )

@@ -13,6 +13,7 @@ from packages.vision.roofs.rects import (
     inside_frame,
     lower_excess_mm,
     lower_outline,
+    mansard_band_mm,
     roof_outline,
     roof_rects,
     walled_outline,
@@ -446,3 +447,13 @@ def test_inside_frame_takes_a_recessed_loggia_only() -> None:
     assert not inside_frame([(3000, -2000), (5000, -2000), (5000, 3000), (3000, 3000)], U_ROOMS)
     assert not inside_frame(NOTCH, [])
     assert not inside_frame(NOTCH[:2], U_ROOMS)
+
+
+def test_mansard_band_is_the_narrower_half_difference_on_the_upper_axes() -> None:
+    """Dải tầng dưới thò ra quanh tầng áp mái (NO-995): nửa phần chênh nhỏ hơn của hai cạnh khung bao, đo theo trục
+    chính của tầng trên (nhà xoay 30° vẫn ra đúng); dải hẹp hơn 300 mm hay đường bao suy biến → `None`."""
+    lower = room(-900, -1200, 10900, 7200)  # thò 900 ở hai đầu cạnh dài, 1200 ở hai đầu cạnh ngắn
+    assert mansard_band_mm(lower, RECT) == pytest.approx(900)
+    assert mansard_band_mm(turned(lower, 30), turned(RECT, 30)) == pytest.approx(900)
+    assert mansard_band_mm(room(-200, -200, 10200, 6200), RECT) is None  # chỉ chênh bề dày tường
+    assert mansard_band_mm(RECT[:2], RECT) is None

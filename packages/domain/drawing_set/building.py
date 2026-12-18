@@ -24,7 +24,7 @@ from packages.domain.drawing_set.feet_inch import parse_feet_inch
 from packages.domain.drawing_set.heights import LevelSource
 from packages.domain.drawing_set.levels import levels_from_texts, main_floor_level
 from packages.domain.drawing_set.proposal import FloorProposal, HouseView, SectionView, solve_house
-from packages.domain.drawing_set.roof_reading import RoofReading, read_roof
+from packages.domain.drawing_set.roof_reading import MansardRead, RoofReading, read_roof
 from packages.domain.drawing_set.rules import (
     ASSUMED_SOURCES,
     FLAT_MAX_DEG,
@@ -90,6 +90,7 @@ _MATERIAL: Final = 0.7
 _CONVENTION: Final = 0.4
 _DEFAULT: Final = 0.3
 _SLOPED_PITCH_DEG: Final = 30.0  # độ dốc mặc định khi chỉ biết là mái dốc
+_MANSARD_PITCH_DEG: Final = 70.0  # sườn dưới Mansard khi chữ không ghi độ dốc: kiểu Pháp 60-75°, lấy gần giữa
 _PITCH_BY_MATERIAL: Final[Mapping[str, float]] = {"tile": 30.0, "metal": 8.5, "shingle": 26.6}  # ngói, tôn 15 %, 6:12
 _OVERHANG_MM: Final = (300, 450)  # độ đua quy ước: bộ hệ mét, bộ feet-inch; mái bằng thì 0
 
@@ -131,8 +132,9 @@ class Conflict(DomainModel):
 class RoofSpec(DomainModel):
     """Mái đề xuất cho một tầng (thiết kế §2.E). `level_ref` là mã hình mặt bằng đại diện của tầng được che.
 
-    `form`: flat | shed | gable | hip. `pitch_deg`: độ; mái bằng vẫn ghi trị số thoát nước đọc được. `quarter_turns`:
-    số góc phần tư xoay so với trục chính của đường bao, luôn là đoán. `eave_elevation_mm` rỗng khi tầng chưa có cốt.
+    `form`: flat | shed | gable | hip | mansard. `pitch_deg`: độ (Mansard: sườn dưới); mái bằng vẫn ghi trị số thoát
+    nước đọc được. `quarter_turns`: số góc phần tư xoay so với trục chính của đường bao, luôn là đoán.
+    `eave_elevation_mm` rỗng khi tầng chưa có cốt.
     `ridge_elevation_mm` và `parapet_mm` chưa nơi nào đọc: người duyệt nhập (NHA-06).
     """
 
@@ -322,8 +324,18 @@ def _sloped_pitch(reading: RoofReading) -> Measured:
     return _assumed(_SLOPED_PITCH_DEG, "default")
 
 
+def _mansard(read: MansardRead) -> tuple[Measured, Measured]:
+    """Dạng `mansard` đọc từ chữ (độ tin trị số rõ, nguồn ghi chữ) và độ dốc sườn dưới: dốc trên 60° bộ ghi, không có
+    thì quy ước `_MANSARD_PITCH_DEG` (để người duyệt sửa)."""
+    form = Measured(value="mansard", confidence=_READ, source=read.source, view_ids=read.view_ids)
+    if read.pitch_deg is None:
+        return form, _assumed(_MANSARD_PITCH_DEG, "convention")
+    return form, form.model_copy(update={"value": read.pitch_deg})
+
+
 def _overhang(reading: RoofReading, *, flat: bool, imperial: bool) -> Measured:
-    """Độ vươn mái: mái bằng 0; số ghi trên bản vẽ ("ĐUA 900", NO-996) khi đọc được; còn lại theo quy ước của hệ đơn
+    """Độ vươn mái: mái bằng (`flat`, gồm cả Mansard: chân sườn là máng xối âm, và chỗ gãy phải trùng đỉnh tường áp
+    mái) 0; số ghi trên bản vẽ ("ĐUA 900", NO-996) khi đọc được; còn lại theo quy ước của hệ đơn
     vị (`_OVERHANG_MM`, độ tin quy ước)."""
     if flat:
         return Measured(value=0, confidence=_CONVENTION, source="convention")
@@ -344,14 +356,17 @@ def _form_and_pitch(
 ) -> tuple[Measured, Measured]:
     """Dạng và độ dốc của mái theo thứ tự suy luận của thiết kế §2.C Câu 6.
 
-    `hip` (hình mái có nét hip) thắng mọi suy luận dạng bên dưới: nét là bằng chứng trực tiếp của mái bốn mái, còn
-    `i=2%` cạnh nó chỉ là dốc của sê nô. Độ dốc khi đó là trị số mái dốc đọc được, không có thì `_sloped_pitch`. Riêng
-    tum không ghi độ dốc vẫn là mái bằng: nét hip của bộ thường thuộc mái bên dưới tum.
+    Chữ "Mansard" (NO-995) thắng tất cả: dốc 72° của sườn dưới và `i=1%` của mái bằng trên đỉnh đều thuộc nó, còn nét
+    chéo ở bốn góc sườn trông như hip. `hip` (hình mái có nét hip) thắng mọi suy luận dạng bên dưới: nét là bằng chứng
+    trực tiếp của mái bốn mái, còn `i=2%` cạnh nó chỉ là dốc của sê nô. Độ dốc khi đó là trị số mái dốc đọc được, không
+    có thì `_sloped_pitch`. Riêng tum không ghi độ dốc vẫn là mái bằng: nét hip của bộ thường thuộc mái bên dưới tum.
     Độ dốc đọc được: dưới 5 % là mái bằng (nguồn của chính trị số đó, độ tin của dạng không quá mức đoán), từ 5 %
     là mái dốc mà dạng chưa đọc được nên lấy hai mái theo quy ước. Không có trị số: hình sân thượng → bằng; tum →
     bằng mặc định; có chữ vật liệu → dốc theo quy ước của vật liệu; bộ feet-inch → hai mái, 30°; còn lại mái bằng
     mặc định.
     """
+    if reading.mansard is not None:
+        return _mansard(reading.mansard)
     if hip is not None:
         if read is not None and float(read.value) >= FLAT_MAX_DEG:
             return hip, read
@@ -481,7 +496,7 @@ def _roofs(
         if found is None
         else Measured(value=found.material, confidence=_MATERIAL, source=found.source, view_ids=found.view_ids)
     )
-    overhang = _overhang(reading, flat=flat, imperial=imperial)
+    overhang = _overhang(reading, flat=flat or form.value == "mansard", imperial=imperial)
     turns = Measured(value=0, confidence=_GUESS, source="convention")
 
     roofs: list[RoofSpec] = []

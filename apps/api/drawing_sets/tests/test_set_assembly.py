@@ -925,12 +925,54 @@ async def test_assemble_floor_skips_work_that_vanished_after_selection(
 
 
 # ---------------------------------------------------------------- build_roof (không DB)
-def _built(layer: SpatialLayer, plan: _Plan, *, leaky: bool = False) -> tuple[Roof | str, tuple[Any, ...]]:
+def _built(
+    layer: SpatialLayer, plan: _Plan, *, leaky: bool = False, below: SpatialLayer | None = None
+) -> tuple[Roof | str, tuple[Any, ...]]:
     """`build_roof` cho tầng `L-0000000001` cao 3000 với `RoofSpec` của `plan`."""
     level = LevelSpec(level_ref="V1", elevation_mm=_measured(0), height_mm=_measured(3000))
     return build_roof(
-        layer, _spec("V1", plan), level, own_id=roof_id(1), level_id="L-0000000001", height_mm=3000, leaky=leaky
+        layer,
+        _spec("V1", plan),
+        level,
+        own_id=roof_id(1),
+        level_id="L-0000000001",
+        height_mm=3000,
+        leaky=leaky,
+        below=below,
     )
+
+
+WIDE = ((-900, -900), (8900, -900), (8900, 6900), (-900, 6900))  # tầng dưới thò 900 mm quanh `RECT`
+MANSARD = _Plan(form="mansard", roof={"pitch_deg": _measured(70.0)})
+
+
+@pytest.mark.parametrize(
+    ("below", "size", "ratio", "eave"),
+    [
+        (_layer(LEVEL, _room(LEVEL, WIDE)), (10.0, 8.0), 0.1125, 0.52727),  # 3000 - 900 x tan 70°
+        (_layer(LEVEL, _room(LEVEL, RECT)), (8.2, 6.2), 0.15, 3.0),  # cùng đường bao: không có dải
+        (_layer(LEVEL), (8.2, 6.2), 0.15, 3.0),  # tầng dưới không phòng
+        (SpatialLayer(walls=(), openings=(), rooms=(), furniture=()), (8.2, 6.2), 0.15, 3.0),  # không tường
+        (None, (8.2, 6.2), 0.15, 3.0),
+    ],
+    ids=["dai-900", "khong-dai", "duoi-khong-phong", "duoi-khong-tuong", "khong-tang-duoi"],
+)
+def test_build_roof_seats_a_mansard_on_the_storey_below(
+    below: SpatialLayer | None, size: tuple[float, float], ratio: float, eave: float
+) -> None:
+    """Mansard (NO-995): chân mái ở mép tầng dưới, sườn 70° gãy đúng đỉnh tường áp mái nên diềm hạ xuống; không đo
+    được dải thì mái ngồi trên đỉnh tường với tỉ lệ sườn mặc định của Pascal."""
+    roof, _ = _built(_layer(LEVEL, _room(LEVEL, RECT)), MANSARD, below=below)
+    assert isinstance(roof, Roof)
+    segment = roof.nodes[1]
+    assert (segment["roofType"], (segment["width"], segment["depth"])) == ("mansard", size)
+    assert segment["mansardSteepWidthRatio"] == ratio
+    position = roof.nodes[0]["position"]
+    assert isinstance(position, list)
+    assert position[1] == pytest.approx(eave, abs=1e-5)
+    gable, _ = _built(_layer(LEVEL, _room(LEVEL, RECT)), _Plan(), below=below)
+    assert isinstance(gable, Roof)
+    assert (gable.nodes[1]["width"], gable.nodes[1]["depth"]) == (8.2, 6.2)  # dạng khác không nới theo tầng dưới
 
 
 def test_build_roof_covers_an_l_shape_with_two_gable_faces() -> None:
@@ -990,7 +1032,8 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
             "ROOF_SHAPE_COMPLEX",
         ),
         (_layer(LEVEL, _room(LEVEL, ((0, 0), (9000, 0), (0, 7000)))), _Plan(), "ROOF_SHAPE_COMPLEX"),
-        (_layer(LEVEL, _room(LEVEL, RECT)), _Plan(form="mansard"), "ROOF_SHAPE_COMPLEX"),
+        (_layer(LEVEL, _room(LEVEL, RECT)), _Plan(form="dutch"), "ROOF_SHAPE_COMPLEX"),
+        (_layer(LEVEL, _room(LEVEL, L_SHAPE)), _Plan(form="mansard"), "ROOF_SHAPE_COMPLEX"),
         (_layer(LEVEL, _room(LEVEL, RECT)), _Plan(roof={"pitch_deg": _measured(89.0)}), "ROOF_SHAPE_COMPLEX"),
         (_layer(LEVEL, _room(LEVEL, RECT)), _Plan(roof={"pitch_deg": _measured("dốc")}), "ROOF_SHAPE_COMPLEX"),
     ],
@@ -1002,6 +1045,7 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
         "phong-roi",
         "tam-giac",
         "dang-la",
+        "mansard-chu-L",
         "doc-qua-tran",
         "doc-khong-phai-so",
     ],
@@ -1069,6 +1113,37 @@ def test_m04_is_silent_without_a_ridge_or_on_a_flat_roof() -> None:
     unread, found = _built(layer, _Plan(roof={"ridge_elevation_mm": _measured("cao", "reviewer")}))
     assert isinstance(unread, Roof)  # cốt không phải số chỉ mất phép so, mái vẫn dựng
     assert found == ()
+
+
+async def test_assemble_measures_the_mansard_band_on_the_storey_below(
+    db_sessionmaker: Maker, fake_clock: FakeClock
+) -> None:
+    """Mái Mansard của tầng trên cùng đo dải trên tài liệu của tầng có cốt thấp hơn gần nhất (NO-995); tầng dưới không
+    mang mái thì không được ráp. Bộ chỉ một tầng: không có tầng dưới, mái ngồi trên đỉnh tường."""
+    house = await _house(db_sessionmaker, fake_clock, _Plan(outline=WIDE), MANSARD)
+    lower, attic = house.floors
+    building = _frozen([_spec(attic.view_id, MANSARD)])
+    building["confirmed"]["proposal"]["levels"] = [
+        LevelSpec(level_ref=floor.view_id, elevation_mm=_measured(mm), height_mm=_measured(3000)).model_dump(
+            mode="json", by_alias=True
+        )
+        for floor, mm in ((lower, 0), (attic, 3000))
+    ]
+    async with db_sessionmaker() as db:
+        await db.execute(update(DrawingSetRow).where(DrawingSetRow.id == house.set_id).values(building=building))
+        await db.commit()
+    alone = await _house(db_sessionmaker, fake_clock, MANSARD)
+    assert await assemble_sets(db_sessionmaker, fake_clock) == Counter({"BUILT": 2})
+
+    (roof,) = (await _document(db_sessionmaker, attic)).layer.roofs
+    assert (roof.nodes[1]["width"], roof.nodes[1]["depth"], roof.nodes[1]["mansardSteepWidthRatio"]) == (
+        10.0,
+        8.0,
+        0.1125,
+    )
+    assert not (await _document(db_sessionmaker, lower)).layer.roofs
+    (seated,) = (await _document(db_sessionmaker, alone.floors[0])).layer.roofs
+    assert (seated.nodes[1]["mansardSteepWidthRatio"], seated.nodes[0]["position"]) == (0.15, [4.0, 3.0, 3.0])
 
 
 async def test_m04_hit_is_stored_with_the_assembly_result(db_sessionmaker: Maker, fake_clock: FakeClock) -> None:

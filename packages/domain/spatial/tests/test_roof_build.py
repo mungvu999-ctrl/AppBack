@@ -7,7 +7,14 @@ from typing import Any
 import pytest
 
 from packages.domain.spatial import Roof
-from packages.domain.spatial.roof_build import RoofForm, RoofRect, RoofRects, ridge_height_mm, roof_nodes
+from packages.domain.spatial.roof_build import (
+    RoofForm,
+    RoofRect,
+    RoofRects,
+    mansard_steep,
+    ridge_height_mm,
+    roof_nodes,
+)
 
 ROOF_ID = "RF-ROOF0000000"
 ONE_RECT = RoofRects(0.0, (RoofRect(4000.0, 3000.0, 8000.0, 6000.0),))
@@ -199,9 +206,49 @@ def test_flat_roof_spans_several_rects() -> None:
         (RoofRects(0.0, (RoofRect(0.0, 0.0, math.nan, 6000.0),)), {}),
         (ONE_RECT, {"overhang_mm": -1.0}),  # Pascal kẹp số âm về 0
         (ONE_RECT, {"wall_thickness_mm": math.inf}),
+        (RoofRects(0.0, (*ONE_RECT.rects, *ONE_RECT.rects)), {"form": "mansard"}),  # sườn chồng vào mặt anh em
+        (ONE_RECT, {"form": "mansard", "mansard_ratio": 0.5}),  # Pascal kẹp tỉ lệ sườn về 0,45
     ],
 )
 def test_bad_input_raises(rects: RoofRects, changes: dict[str, Any]) -> None:
     """Tham số mà Pascal sẽ tự sửa hoặc dựng sai hình: ném `ValueError`, không sinh node."""
     with pytest.raises(ValueError, match="mái"):
         build(rects, **changes)
+
+
+def test_mansard_ridge_height_counts_only_the_steep_share() -> None:
+    """Mansard: quãng dốc là tỉ lệ sườn x cạnh ngắn (vắng: 15 % của Pascal), sườn chiếm 90 % chiều cao (NO-995)."""
+    tan = math.tan(math.radians(70.0))
+    assert ridge_height_mm("mansard", 8000.0, 6000.0, 70.0, steep_ratio=0.1) == pytest.approx(600 * tan / 0.9)
+    assert ridge_height_mm("mansard", 8000.0, 6000.0, 70.0) == pytest.approx(900 * tan / 0.9)
+
+
+@pytest.mark.parametrize(
+    ("band", "pitch", "expected"),
+    [
+        (900.0, 70.0, (0.1125, 3000 - 900 * math.tan(math.radians(70.0)))),  # gãy đúng đỉnh tường, diềm hạ xuống
+        (2000.0, 70.0, (3000 / math.tan(math.radians(70.0)) / 8000, 0.0)),  # dải rộng hơn sườn với từ sàn
+        (100.0, 70.0, (0.05, 3000 - 400 * math.tan(math.radians(70.0)))),  # kẹp vào dải tỉ lệ Pascal nhận
+        (None, 70.0, (0.15, 3000.0)),  # không dải: mái ngồi trên đỉnh tường
+        (900.0, 0.0, (0.15, 3000.0)),  # độ dốc hỏng: `roof_nodes` sẽ từ chối, không tính sườn
+    ],
+)
+def test_mansard_steep_meets_the_attic_wall_top(
+    band: float | None, pitch: float, expected: tuple[float, float]
+) -> None:
+    """Sườn Mansard trên chữ nhật cạnh ngắn 8 m, tường áp mái cao 3 m: tỉ lệ sườn và cốt diềm (NO-995)."""
+    ratio, eave = mansard_steep(8000.0, 3000.0, pitch, band)
+    assert ratio == pytest.approx(expected[0], abs=1e-6)
+    assert eave == pytest.approx(expected[1], abs=0.05)  # tỉ lệ tròn 6 chữ số lệch cốt diềm vài phần trăm mm
+
+
+def test_mansard_segment_carries_its_steep_ratios() -> None:
+    """Mặt Mansard ghi tỉ lệ sườn được truyền (vắng: 0,15) và tỉ lệ chiều cao 0,9; dạng khác không mang hai khoá."""
+    _, segment = build(form="mansard", pitch_deg=70.0, overhang_mm=0.0, mansard_ratio=0.1125)
+    assert (segment["roofType"], segment["mansardSteepWidthRatio"], segment["mansardSteepHeightRatio"]) == (
+        "mansard",
+        0.1125,
+        0.9,
+    )
+    assert build(form="mansard", pitch_deg=70.0)[1]["mansardSteepWidthRatio"] == 0.15
+    assert "mansardSteepWidthRatio" not in build()[1]

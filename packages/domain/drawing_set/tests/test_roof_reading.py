@@ -2,7 +2,7 @@
 
 import pytest
 
-from packages.domain.drawing_set.roof_reading import OverhangRead, RoofReading, read_roof
+from packages.domain.drawing_set.roof_reading import MansardRead, OverhangRead, RoofReading, read_roof
 from packages.domain.drawing_set.tests.test_proposal import _section, _Text
 
 
@@ -178,3 +178,18 @@ def test_overhang_in_the_sheet_notes_outside_the_roof_view() -> None:
     inside = read_roof({"r0": _texts("đua 600")}, [], sheet).overhang
     assert inside == OverhangRead(600, "roofPlan", ("r0",))
     assert read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], {"r0": _texts("GHI CHÚ")}).overhang is None
+
+
+def test_mansard_word_and_its_steep_face() -> None:
+    """Chữ "Mansard" (NO-995): nguồn đầu tiên ghi chữ; độ dốc sườn là dốc lớn nhất trong (60°, 85°) của mọi nguồn,
+    không có thì `None`; dốc mái chính vẫn bỏ sườn 72° (và không lấy 2% thay); chữ trên tờ mái cũng tính; dốc 72° mà
+    không chữ → không phải Mansard."""
+    levels = ("+3.300", 600.0)
+    found = read_roof({"r0": _texts("i = 72°", "i = 2%")}, [_section(("chân mái Mansard", 200.0), levels)])
+    assert found.mansard == MansardRead(72.0, "section", ())
+    assert found.pitches == ()  # nguồn chỉ có sườn Mansard và dốc thoát nước: không có dốc mái chính
+    steep_only = read_roof({}, [_section(("chan mai Mansard", 200.0), ("i = 88°", 100.0), levels)])
+    assert steep_only.mansard == MansardRead(None, "section", ())
+    sheet = read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], {"r0": _texts("Mái Mansard BTCT dán ngói")})
+    assert sheet.mansard == MansardRead(None, "roofPlan", ("r0",))
+    assert read_roof({"r0": _texts("i = 72°")}, []).mansard is None

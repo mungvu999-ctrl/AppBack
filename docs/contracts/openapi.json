@@ -7700,7 +7700,8 @@
                   "flat",
                   "shed",
                   "gable",
-                  "hip"
+                  "hip",
+                  "mansard"
                 ],
                 "type": "string"
               },

@@ -399,6 +399,27 @@ def test_overhang_written_on_the_roof_plan_replaces_the_convention() -> None:
     assert _measured(roof.overhang_mm) == (900, "roofPlan", 0.8, ("r0",))
 
 
+def test_mansard_word_beats_the_flat_top_and_the_hip_lines() -> None:
+    """Chữ "Mansard" (NO-995): dạng `mansard` nguồn hình mái, sườn 72° đọc được, không độ đua; `i=1%` của mái bằng
+    trên đỉnh và nét hip ở bốn góc sườn không đổi dạng; không hỏi M-18 vì dạng đọc từ chữ."""
+    marks = ("i = 72°", "MÁI BẰNG BTCT +10.800, dốc 1% ra phễu thu", "chân mái Mansard")
+    roofs = [_view("r0", _ROOF_PLAN, *marks)]
+    proposal = propose_building(_stack(*_TWO), roofs=roofs, order_known=True, hip_views=["r0"])
+    (roof,) = proposal.roofs
+    assert _measured(roof.form) == ("mansard", "roofPlan", 0.8, ("r0",))
+    assert _measured(roof.pitch_deg) == (72.0, "roofPlan", 0.8, ("r0",))
+    assert _measured(roof.overhang_mm) == (0, "convention", 0.4, ())
+    assert not hits(proposal, "M-18")
+
+
+def test_mansard_without_a_steep_label_takes_the_convention_and_asks() -> None:
+    """Chữ Mansard mà không nhãn dốc trên 60°: sườn 70° theo quy ước, T-07 hỏi độ dốc (NO-995)."""
+    proposal = _roofed("chân mái Mansard")
+    (roof,) = proposal.roofs
+    assert _measured(roof.pitch_deg) == (70.0, "convention", 0.4, ())
+    assert (("f1",), ("roofPitchDeg", "convention")) in hits(proposal, "T-07")
+
+
 def test_roof_plan_slope_gives_a_sourced_pitch_and_an_unsure_form() -> None:
     """Mặt bằng mái ghi `i=30%`: độ dốc có nguồn và hình; dạng là quy ước (hai mái) nên M-18 hỏi, kèm hình mái."""
     proposal = _roofed("i=30%")

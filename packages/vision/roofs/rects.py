@@ -160,6 +160,20 @@ def lower_excess_mm(lower_mm: Sequence[Sequence[XY]], upper_mm: Sequence[Sequenc
     return round(max((lx1 - lx0) - (ux1 - ux0), (ly1 - ly0) - (uy1 - uy0)))
 
 
+def mansard_band_mm(lower_mm: Sequence[XY], upper_mm: Sequence[XY]) -> float | None:
+    """Bề rộng dải tầng dưới thò ra quanh tầng trên, đo trên khung bao theo trục chính của tầng trên: nửa phần chênh
+    nhỏ hơn của hai cạnh. Đây là quãng ngang của sườn dốc Mansard (tường áp mái lùi vào đúng quãng đó).
+
+    `None` khi dải hẹp hơn `_STEP_MM` ở một trục (chênh bề dày tường, không phải dải mái) hay đường bao hỏng.
+    """
+    if min(len(lower_mm), len(upper_mm)) < 3:
+        return None
+    angle = _main_axis_deg(upper_mm)
+    lower, upper = (affinity.rotate(shapely.Polygon(mm), -angle, origin=(0, 0)).bounds for mm in (lower_mm, upper_mm))
+    band = min((lower[2] - lower[0]) - (upper[2] - upper[0]), (lower[3] - lower[1]) - (upper[3] - upper[1])) / 2
+    return band if band >= _STEP_MM else None
+
+
 def inside_frame(room_mm: Sequence[XY], others_mm: Sequence[Sequence[XY]]) -> bool:
     """Phòng `room_mm` nằm trọn trong khung bao theo trục chính (bao định hướng nhỏ nhất, nới `_SNAP_MM`) của các
     phòng `others_mm`: lô gia lõm vào thân nhà, mái dốc phủ qua (NO-994). Không phòng nào khác → `False`."""

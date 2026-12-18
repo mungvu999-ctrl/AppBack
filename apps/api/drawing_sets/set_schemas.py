@@ -137,6 +137,7 @@ class RoofDecisionIn(WireRequest):
     skip: bool = False
     form: Literal["flat", "shed", "gable", "hip", "mansard"] | None = None
     pitch_deg: Annotated[float, Field(ge=0, lt=PITCH_DEG_MAX)] | None = None
+    upper_pitch_deg: Annotated[float, Field(ge=0, lt=PITCH_DEG_MAX)] | None = None
     quarter_turns: Annotated[int, Field(strict=True, ge=0, le=3)] | None = None
     eave_elevation_mm: _ElevationMm | None = None
     ridge_elevation_mm: _ElevationMm | None = None

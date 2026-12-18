@@ -186,10 +186,34 @@ def test_mansard_word_and_its_steep_face() -> None:
     không chữ → không phải Mansard."""
     levels = ("+3.300", 600.0)
     found = read_roof({"r0": _texts("i = 72°", "i = 2%")}, [_section(("chân mái Mansard", 200.0), levels)])
-    assert found.mansard == MansardRead(72.0, "section", ())
+    assert found.mansard is not None
+    assert (found.mansard.pitch_deg, found.mansard.source, found.mansard.view_ids) == (72.0, "section", ())
+    assert found.mansard.pitch_from == ("roofPlan", ("r0",))  # nhãn dốc mang nguồn của chính nó, không của chữ
+    assert found.mansard.upper is not None
+    assert found.mansard.upper.slope.text == "i = 2%"  # dốc phần trên (NO-999): mái bằng trên đỉnh
     assert found.pitches == ()  # nguồn chỉ có sườn Mansard và dốc thoát nước: không có dốc mái chính
     steep_only = read_roof({}, [_section(("chan mai Mansard", 200.0), ("i = 88°", 100.0), levels)])
     assert steep_only.mansard == MansardRead(None, "section", ())
     sheet = read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], {"r0": _texts("Mái Mansard BTCT dán ngói")})
     assert sheet.mansard == MansardRead(None, "roofPlan", ("r0",))
     assert read_roof({"r0": _texts("i = 72°")}, []).mansard is None
+
+
+@pytest.mark.parametrize(
+    ("label", "deg"),
+    [
+        ("=72*", 72.0),
+        ("1= 72", 72.0),
+        ("i = 72", 72.0),
+        ("= 72.5°", 72.0),
+        ("= 45", None),
+        ("= 88", None),
+        ("72", None),
+    ],
+)
+def test_garbled_steep_label_of_a_mansard(label: str, deg: float | None) -> None:
+    """Nhãn sườn `i = 72°` OCR đọc méo (NO-998, can03: "=72*", "1= 72"): còn dấu "=" và hai chữ số trong (60°, 85°)
+    thì là dốc sườn; số trần hay ngoài dải thì không. Không có chữ Mansard thì nhãn méo không nói gì."""
+    found = read_roof({"r0": _texts(label, "chân mái Mansard")}, []).mansard
+    assert found == MansardRead(deg, "roofPlan", ("r0",), pitch_from=None if deg is None else ("roofPlan", ("r0",)))
+    assert read_roof({"r0": _texts(label)}, []).mansard is None

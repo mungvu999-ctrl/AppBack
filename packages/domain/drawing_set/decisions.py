@@ -24,6 +24,7 @@ from packages.domain.spatial.roof_build import RoofForm
 ROOF_FIELDS: Final = (
     "form",
     "pitch_deg",
+    "upper_pitch_deg",
     "quarter_turns",
     "eave_elevation_mm",
     "ridge_elevation_mm",
@@ -49,6 +50,7 @@ class RoofDecision(DomainModel):
     skip: bool = False
     form: RoofForm | None = None
     pitch_deg: float | None = None
+    upper_pitch_deg: float | None = None
     quarter_turns: int | None = None
     eave_elevation_mm: int | None = None
     ridge_elevation_mm: int | None = None

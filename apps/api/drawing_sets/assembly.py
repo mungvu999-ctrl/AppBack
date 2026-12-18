@@ -33,7 +33,7 @@ from typing import Any, Final, cast
 
 from pydantic import JsonValue, ValidationError
 from shapely.errors import GEOSException
-from sqlalchemy import ColumnElement, Text, func, or_, select, true
+from sqlalchemy import BigInteger, ColumnElement, Text, func, or_, select, true
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -91,7 +91,7 @@ _ACTOR_NAME: Final = "hệ thống AI"  # tên hiển thị của pipeline (`app
 FLOOR_MODES: Final = ("floor", "newFloor")
 _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân thượng/ban công nhận theo tên (`open_air_room`)
 _FORMS: Final = frozenset({"flat", "shed", "gable", "hip", "mansard"})
-_SINGLE_FACE: Final = frozenset({"shed", "mansard"})  # `roof_nodes` chỉ dựng các dạng này trên một chữ nhật
+_SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
 _BAD_ENVELOPE: Final = frozenset({"OPEN_ENVELOPE", "WALL_FRAGMENTS"})  # M-15: phòng của lượt này không tin được
 _RETIRED: Final[Refusal] = "OUT_OF_SCOPE"  # mã của tầng mà một bộ mới hơn nhắm tới mà không mang mái (NO-602)
 FLOOR_ERRORS: Final = (AppError, ValueError, DocumentCorruptError, GEOSException)
@@ -147,6 +147,13 @@ def frozen_proposal(building: Mapping[str, Any] | None, set_id: str) -> Building
 def _stored(key: str) -> Any:
     """Một trường (dạng chữ) của kết quả ráp đã lưu cho hình đang xét; SQL NULL khi chưa lưu."""
     return func.jsonb_extract_path_text(DrawingSetRow.building, "assembly", DrawingSetViewRow.id, key)
+
+
+def _below_revision() -> Any:
+    """`revision` (dạng chữ) của tài liệu tầng dưới mà kết quả ráp đã lưu ghi (`belowFloorPk`); tài liệu mất → NULL."""
+    below = aliased(FloorDocumentRow)
+    owner = sql_cast(_stored("belowFloorPk"), BigInteger)
+    return select(sql_cast(below.revision, Text)).where(below.floor_pk == owner).scalar_subquery()
 
 
 def _frozen_roof(view_id: Any) -> Any:
@@ -248,6 +255,8 @@ async def _due(db: AsyncSession, batch: int) -> list[_Planned]:
                 _stored("runId").is_distinct_from(run.c.id),
                 _stored("revision").is_distinct_from(sql_cast(revision, Text)),
                 _stored("heightMm").is_distinct_from(sql_cast(FloorRow.height_mm, Text)),
+                # NO-999: tầng dưới của mái Mansard đổi (chân mái đặt theo đường bao của nó)
+                _stored("belowFloorPk").is_not(None) & _stored("belowRevision").is_distinct_from(_below_revision()),
                 # NO-602: bộ mới hơn không mái xuất hiện (cần gỡ) hay biến mất (cần dựng lại) mà bộ ba không đổi
                 (func.coalesce(_stored("code"), "") == _RETIRED)
                 != _newer_set_on_floor(FloorRow.pk, DrawingSetRow.id, roofed=False),
@@ -303,6 +312,7 @@ def _ridge_hits(spec: RoofSpec, form: RoofForm, nodes: tuple[dict[str, JsonValue
             _millimetres(node["depth"]),
             pitch,
             steep_ratio=cast("float | None", node.get("mansardSteepWidthRatio")),
+            steep_height=cast("float | None", node.get("mansardSteepHeightRatio")),
         )
         for node in nodes[1:]
     )
@@ -405,7 +415,8 @@ def roof_from_outline(
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI phủ một đường bao mái đã có (mái chính, hay mái tầng thấp của NHA-12), kèm vi phạm M-04.
 
-    Mansard: `band_mm` là quãng ngang sườn dốc (`mansard_steep` tính tỉ lệ sườn và hạ diềm theo nó).
+    Mansard: `band_mm` là quãng ngang sườn dốc (`mansard_steep` tính quãng chung cho mọi mặt và hạ diềm theo nó), dốc
+    phần trên là `spec.upper_pitch_deg`.
 
     Hình không phủ nổi bằng chữ nhật, mái một dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà
     `roof_nodes`/`Roof` từ chối (kể cả trị số không đọc nổi thành số) → `ROOF_SHAPE_COMPLEX`.
@@ -417,10 +428,11 @@ def roof_from_outline(
     try:
         pitch = float(spec.pitch_deg.value)
         eave: float = eave_above_floor_mm(spec, level, height_mm)
-        ratio = None
-        if form == "mansard":  # một chữ nhật (`_SINGLE_FACE`)
-            short = min(rects.rects[0].along_mm, rects.rects[0].across_mm)
-            ratio, eave = mansard_steep(short, eave, pitch, band_mm)
+        run = top = None
+        if form == "mansard":
+            short = min(min(rect.along_mm, rect.across_mm) for rect in rects.rects)
+            run, eave = mansard_steep(short, eave, pitch, band_mm)
+            top = None if spec.upper_pitch_deg is None else float(spec.upper_pitch_deg.value)
         nodes = roof_nodes(
             rects,
             form=cast("RoofForm", form),
@@ -430,7 +442,8 @@ def roof_from_outline(
             overhang_mm=float(spec.overhang_mm.value),
             wall_thickness_mm=thickness,
             roof_id=own_id,
-            mansard_ratio=ratio,
+            mansard_run_mm=run,
+            mansard_top_deg=top,
         )
         confidence = min(spec.form.confidence, spec.pitch_deg.confidence, spec.quarter_turns.confidence)
         roof = Roof(id=own_id, level_id=level_id, nodes=nodes, confidence=confidence, source="ai", reviewed=False)
@@ -551,12 +564,10 @@ async def forget_restored[T: FloorAssembly](
     return previous.model_copy(update={"user_removed": False, "roof_ids": (own_id,) if row[0] else ()})
 
 
-async def _below_layer(db: AsyncSession, frozen: BuildingProposal, view_id: str) -> SpatialLayer | None:
-    """Lớp của tầng ngay dưới hình `view_id` (cốt thấp hơn gần nhất trong bản đóng băng), để đo dải Mansard. Chỉ đọc,
-    không khoá: lớp này không bị ghi. Thiếu cốt, không có tầng dưới, đã gỡ bản vẽ hay chưa có tài liệu → `None`.
-
-    shortcut: mái chỉ ráp lại khi tầng mái đổi (bộ ba của `_due`); sửa tường tầng dưới không dời chân Mansard tới lần
-    ráp sau của tầng mái. Đưa `revision` tầng dưới vào khoá của `_due` khi người dùng hay sửa tầng dưới nhà Mansard.
+async def _below(db: AsyncSession, frozen: BuildingProposal, view_id: str) -> tuple[int, FloorDocument] | None:
+    """Tầng ngay dưới hình `view_id` (cốt thấp hơn gần nhất trong bản đóng băng) và tài liệu của nó, để đo dải Mansard.
+    Chỉ đọc, không khoá: tài liệu này không bị ghi; nó đổi về sau thì `_due` thấy `revision` lệch và ráp lại (NO-999).
+    Thiếu cốt, không có tầng dưới, đã gỡ bản vẽ hay chưa có tài liệu → `None`.
     """
     elevations = {
         level.level_ref: float(level.elevation_mm.value) for level in frozen.levels if level.elevation_mm is not None
@@ -572,7 +583,7 @@ async def _below_layer(db: AsyncSession, frozen: BuildingProposal, view_id: str)
     )
     floor_pk = await db.scalar(stmt)
     document = None if floor_pk is None else await load_document(db, floor_pk)
-    return None if document is None else document.layer
+    return None if floor_pk is None or document is None else (floor_pk, document)
 
 
 async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
@@ -602,6 +613,7 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     level = next((item for item in frozen.levels if item.level_ref == due.view_id), None)
     retired = await db.scalar(select(_newer_set_on_floor(floor.pk, drawing_set.id, roofed=False)))
     checks = critical_checks(run[2])
+    below = await _below(db, frozen, due.view_id) if spec.form.value == "mansard" else None
     refusal: Refusal | None = _RETIRED if retired else "ROOF_SHAPE_COMPLEX" if "WALL_FRAGMENTS" in checks else None
     built, hits = (
         build_roof(
@@ -612,7 +624,7 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
             level_id=floor.level_id,
             height_mm=floor.height_mm,
             leaky="OPEN_ENVELOPE" in checks,
-            below=await _below_layer(db, frozen, due.view_id) if spec.form.value == "mansard" else None,
+            below=None if below is None else below[1].layer,
         )
         if refusal is None
         else (refusal, ())
@@ -631,6 +643,8 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
         roof_ids=settled.roof_ids,
         user_removed=settled.user_removed,
         hits=hits if code == "BUILT" else (),
+        below_floor_pk=None if below is None else below[0],
+        below_revision=None if below is None else below[1].revision,
     )
     assembly = {**stored, due.view_id: entry.model_dump(mode="json", by_alias=True)}
     drawing_set.building = {**building, "assembly": assembly}

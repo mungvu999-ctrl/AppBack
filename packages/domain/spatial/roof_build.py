@@ -22,9 +22,9 @@ _SHINGLE_M: Final = 0.05
 _QUARTER_TURN: Final = math.pi / 2
 _MANSARD_RATIO: Final = (0.05, 0.45)  # dải `mansardSteepWidthRatio` schema Pascal nhận
 _MANSARD_DEFAULT: Final = 0.15  # mặc định của Pascal: sườn dốc chiếm 15 % cạnh ngắn
-# `mansardSteepHeightRatio` lớn nhất Pascal nhận: sườn dốc chiếm 90 % chiều cao, phần trên gần như bằng (mái bằng BTCT
-# trên áp mái, như mọi bộ Mansard đã gặp). shortcut: chưa đọc độ dốc phần trên; đọc được thì tính tỉ lệ từ nó.
-_MANSARD_HEIGHT: Final = 0.9
+# Dải `mansardSteepHeightRatio` Pascal nhận. Không biết dốc phần trên thì lấy trần: sườn chiếm 90 % chiều cao, phần
+# trên gần như bằng (mái bằng BTCT trên áp mái, như mọi bộ Mansard đã gặp).
+_MANSARD_HEIGHT: Final = (0.1, 0.9)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,13 +46,19 @@ class RoofRects:
 
 
 def ridge_height_mm(
-    form: RoofForm, width_mm: float, depth_mm: float, pitch_deg: float, *, steep_ratio: float | None = None
+    form: RoofForm,
+    width_mm: float,
+    depth_mm: float,
+    pitch_deg: float,
+    *,
+    steep_ratio: float | None = None,
+    steep_height: float | None = None,
 ) -> float:
     """Chiều cao từ diềm tới đỉnh = quãng dốc x tan(độ dốc); quãng dốc theo dạng như `getPrimarySlopeRun` của Pascal.
 
     `width_mm` là cạnh mang đỉnh mái. Mái bằng không có đỉnh nên ra 0, dù node ghi `pitch` 40. Mansard: quãng dốc là
-    `steep_ratio` (vắng: mặc định của Pascal) x cạnh ngắn, và sườn dốc chỉ chiếm `_MANSARD_HEIGHT` chiều cao
-    (`getPrimarySlopeRiseFraction`).
+    `steep_ratio` (vắng: mặc định của Pascal) x cạnh ngắn, và sườn dốc chỉ chiếm `steep_height` chiều cao (vắng: trần
+    `_MANSARD_HEIGHT`, như `getPrimarySlopeRiseFraction`).
     """
     short = min(width_mm, depth_mm)
     run = {
@@ -63,22 +69,40 @@ def ridge_height_mm(
         "mansard": short * (steep_ratio or _MANSARD_DEFAULT),
     }[form]
     rise = run * math.tan(math.radians(pitch_deg))
-    return rise / _MANSARD_HEIGHT if form == "mansard" else rise
+    return rise / (steep_height or _MANSARD_HEIGHT[1]) if form == "mansard" else rise
+
+
+def _clamp(value: float, bounds: tuple[float, float]) -> float:
+    """`value` kẹp vào `bounds`, tròn 6 chữ số như các số khác ghi vào node."""
+    return round(min(max(value, bounds[0]), bounds[1]), 6)
 
 
 def mansard_steep(short_mm: float, wall_top_mm: float, pitch_deg: float, band_mm: float | None) -> tuple[float, float]:
-    """Sườn dốc Mansard trên chữ nhật cạnh ngắn `short_mm`: (tỉ lệ quãng ngang / cạnh ngắn, cốt diềm so với sàn), mm.
+    """Sườn dốc Mansard chung cho mọi chữ nhật của mái: (quãng ngang sườn, cốt diềm so với sàn), mm. `short_mm` là cạnh
+    ngắn nhỏ nhất trong các chữ nhật.
 
     Có dải `band_mm` (tường áp mái lùi vào so với tầng dưới): sườn vươn đúng dải nên chỗ gãy chạm đỉnh tường
     `wall_top_mm`, và diềm hạ xuống `wall_top_mm - dải x tan(độ dốc)`; dải rộng hơn quãng sườn với được từ sàn thì sườn
-    đứng từ sàn. Không dải: mái ngồi trên đỉnh tường, sườn theo tỉ lệ mặc định của Pascal. Tỉ lệ kẹp vào dải schema
-    Pascal nhận (`_MANSARD_RATIO`) rồi mới tính diềm, để node nạp vào không bị Pascal tự sửa.
+    đứng từ sàn. Không dải: mái ngồi trên đỉnh tường, sườn theo tỉ lệ mặc định của Pascal. Quãng kẹp theo dải tỉ lệ
+    Pascal nhận (`_MANSARD_RATIO` x `short_mm`) rồi mới tính diềm, để node nạp vào không bị Pascal tự sửa.
     """
     tan = math.tan(math.radians(pitch_deg))
     if band_mm is None or not 0 < pitch_deg < _MAX_PITCH_DEG or short_mm <= 0:
-        return _MANSARD_DEFAULT, wall_top_mm
-    ratio = round(min(max(min(band_mm, wall_top_mm / tan) / short_mm, _MANSARD_RATIO[0]), _MANSARD_RATIO[1]), 6)
-    return ratio, max(0.0, wall_top_mm - ratio * short_mm * tan)
+        return _MANSARD_DEFAULT * short_mm, wall_top_mm
+    run = _clamp(min(band_mm, wall_top_mm / tan) / short_mm, _MANSARD_RATIO) * short_mm
+    return run, max(0.0, wall_top_mm - run * tan)
+
+
+def _mansard_ratios(short_mm: float, run_mm: float | None, pitch_deg: float, top_deg: float | None) -> dict[str, float]:
+    """Hai tỉ lệ Mansard của một chữ nhật cạnh ngắn `short_mm`: quãng sườn `run_mm` / cạnh ngắn (vắng: mặc định của
+    Pascal), và phần chiều cao của sườn sao cho phần trên dốc `top_deg` (vắng: trần, phần trên gần như bằng)."""
+    width = _MANSARD_DEFAULT if run_mm is None else _clamp(run_mm / short_mm, _MANSARD_RATIO)
+    height = _MANSARD_HEIGHT[1]
+    if top_deg is not None:
+        rise = width * short_mm * math.tan(math.radians(pitch_deg))
+        upper = (0.5 - width) * short_mm * math.tan(math.radians(top_deg))
+        height = _clamp(rise / (rise + upper), _MANSARD_HEIGHT)
+    return {"mansardSteepWidthRatio": width, "mansardSteepHeightRatio": height}
 
 
 def _metres(mm: float) -> float:
@@ -96,7 +120,8 @@ def roof_nodes(
     overhang_mm: float,
     wall_thickness_mm: float,
     roof_id: str,
-    mansard_ratio: float | None = None,
+    mansard_run_mm: float | None = None,
+    mansard_top_deg: float | None = None,
 ) -> tuple[dict[str, JsonValue], ...]:
     """Phần tử của `Roof.nodes`: node `roof` rồi mỗi chữ nhật một `roof-segment`, không mang cây.
 
@@ -105,10 +130,10 @@ def roof_nodes(
     nằm ở phía -z cục bộ của mặt mái (`getRoofSegmentSurfaceY` của Pascal), tức phía âm của trục vuông góc trục chính
     khi `quarter_turns` = 0 trên chữ nhật nằm dọc trục; mỗi phần tư vòng đưa mép cao sang -dọc, +vuông góc, +dọc.
     Mái bằng bỏ qua `pitch_deg`. Ném `ValueError` cho tham số Pascal sẽ tự sửa (độ dốc ngoài (0, 85), kích thước
-    không dương) hoặc dựng sai hình: shed hay Mansard nhiều mặt không che được mặt anh em. Mansard ghi thêm
-    `mansard_ratio` (quãng ngang sườn dốc / cạnh ngắn từ `mansard_steep`; vắng: mặc định của Pascal) và tỉ lệ chiều
-    cao `_MANSARD_HEIGHT`. Mái bằng nhiều chữ nhật là mỗi chữ nhật một tấm `flat` cùng cao độ; trang 3D dựng các tấm
-    chồng nhau thành một khối liền (`changes/NHA-10g.md`).
+    không dương) hoặc dựng sai hình: shed nhiều mặt không che được mặt anh em. Mansard ghi thêm hai tỉ lệ mỗi mặt
+    (`_mansard_ratios`): mọi mặt chung quãng sườn `mansard_run_mm` (từ `mansard_steep`) nên các mặt chồng nhau gặp
+    nhau đúng chỗ gãy; `mansard_top_deg` là dốc phần trên. Mái bằng nhiều chữ nhật là mỗi chữ nhật một tấm `flat`
+    cùng cao độ; trang 3D dựng các tấm chồng nhau thành một khối liền (`changes/NHA-10g.md`).
     """
     sloped = form != "flat"
     if not rects.rects:
@@ -122,11 +147,8 @@ def roof_nodes(
         raise ValueError(f"độ dốc mái {pitch_deg}° nằm ngoài (0, {_MAX_PITCH_DEG})")
     if quarter_turns not in range(4):
         raise ValueError(f"hướng mái {quarter_turns} phải là 0..3 phần tư vòng")
-    if form in {"shed", "mansard"} and len(rects.rects) > 1:
-        raise ValueError(f"mái {form} chỉ dựng được trên một chữ nhật")
-    steep = _MANSARD_DEFAULT if mansard_ratio is None else mansard_ratio
-    if form == "mansard" and not _MANSARD_RATIO[0] <= steep <= _MANSARD_RATIO[1]:
-        raise ValueError(f"tỉ lệ sườn mái Mansard {steep} nằm ngoài {_MANSARD_RATIO}")
+    if form == "shed" and len(rects.rects) > 1:
+        raise ValueError("mái một dốc chỉ dựng được trên một chữ nhật")
 
     angle = math.radians(rects.angle_deg)
     cos, sin = math.cos(angle), math.sin(angle)
@@ -173,6 +195,6 @@ def roof_nodes(
             "shingleThickness": _SHINGLE_M,
         }
         if form == "mansard":
-            segment |= {"mansardSteepWidthRatio": steep, "mansardSteepHeightRatio": _MANSARD_HEIGHT}
+            segment |= _mansard_ratios(min(width, depth), mansard_run_mm, pitch_deg, mansard_top_deg)
         segments.append(segment)
     return (roof, *segments)

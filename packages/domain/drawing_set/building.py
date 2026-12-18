@@ -134,7 +134,8 @@ class RoofSpec(DomainModel):
 
     `form`: flat | shed | gable | hip | mansard. `pitch_deg`: độ (Mansard: sườn dưới); mái bằng vẫn ghi trị số thoát
     nước đọc được. `quarter_turns`: số góc phần tư xoay so với trục chính của đường bao, luôn là đoán.
-    `eave_elevation_mm` rỗng khi tầng chưa có cốt.
+    `eave_elevation_mm` rỗng khi tầng chưa có cốt. `upper_pitch_deg`: chỉ Mansard, dốc phần mái trên chỗ gãy (dốc mái
+    chính đọc được, kể cả dốc thoát nước của mái bằng trên đỉnh); vắng thì phần trên gần như bằng.
     `ridge_elevation_mm` và `parapet_mm` chưa nơi nào đọc: người duyệt nhập (NHA-06).
     """
 
@@ -147,6 +148,7 @@ class RoofSpec(DomainModel):
     ridge_elevation_mm: Measured | None = None
     parapet_mm: Measured | None = None
     material: Measured | None = None
+    upper_pitch_deg: Measured | None = None
 
 
 class LevelSpec(DomainModel):
@@ -325,12 +327,26 @@ def _sloped_pitch(reading: RoofReading) -> Measured:
 
 
 def _mansard(read: MansardRead) -> tuple[Measured, Measured]:
-    """Dạng `mansard` đọc từ chữ (độ tin trị số rõ, nguồn ghi chữ) và độ dốc sườn dưới: dốc trên 60° bộ ghi, không có
-    thì quy ước `_MANSARD_PITCH_DEG` (để người duyệt sửa)."""
+    """Dạng `mansard` đọc từ chữ (độ tin trị số rõ, nguồn ghi chữ) và độ dốc sườn dưới: dốc trên 60° bộ ghi (nguồn và
+    hình của chính nhãn dốc), không có thì quy ước `_MANSARD_PITCH_DEG` (để người duyệt sửa)."""
     form = Measured(value="mansard", confidence=_READ, source=read.source, view_ids=read.view_ids)
-    if read.pitch_deg is None:
+    if read.pitch_deg is None or read.pitch_from is None:
         return form, _assumed(_MANSARD_PITCH_DEG, "convention")
-    return form, form.model_copy(update={"value": read.pitch_deg})
+    source, view_ids = read.pitch_from
+    return form, Measured(value=read.pitch_deg, confidence=_READ, source=source, view_ids=view_ids)
+
+
+def _upper(read: MansardRead | None) -> Measured | None:
+    """Dốc phần trên của mái Mansard (độ, một chữ số lẻ) từ dốc chữ ghi, `None` khi không ghi (NO-999)."""
+    if read is None or read.upper is None:
+        return None
+    slope = read.upper.slope
+    return Measured(
+        value=round(math.degrees(math.atan(slope.rise_over_run)), 1),
+        confidence=_AMBIGUOUS if slope.ambiguous else _READ,
+        source=read.upper.source,
+        view_ids=read.upper.view_ids,
+    )
 
 
 def _overhang(reading: RoofReading, *, flat: bool, imperial: bool) -> Measured:
@@ -511,6 +527,7 @@ def _roofs(
             eave_elevation_mm=top,
             overhang_mm=overhang,
             material=material,
+            upper_pitch_deg=_upper(reading.mansard) if form.value == "mansard" else None,
         )
         typed = {field: _reviewed(value, view) for field, value in edits.get(view, {}).items()}
         roofs.append(machine.model_copy(update=typed))

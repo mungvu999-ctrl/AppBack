@@ -409,6 +409,7 @@ def test_mansard_word_beats_the_flat_top_and_the_hip_lines() -> None:
     assert _measured(roof.form) == ("mansard", "roofPlan", 0.8, ("r0",))
     assert _measured(roof.pitch_deg) == (72.0, "roofPlan", 0.8, ("r0",))
     assert _measured(roof.overhang_mm) == (0, "convention", 0.4, ())
+    assert _measured(roof.upper_pitch_deg) == (0.6, "roofPlan", 0.8, ("r0",))  # mái bằng trên đỉnh (NO-999)
     assert not hits(proposal, "M-18")
 
 
@@ -417,6 +418,7 @@ def test_mansard_without_a_steep_label_takes_the_convention_and_asks() -> None:
     proposal = _roofed("chân mái Mansard")
     (roof,) = proposal.roofs
     assert _measured(roof.pitch_deg) == (70.0, "convention", 0.4, ())
+    assert roof.upper_pitch_deg is None
     assert (("f1",), ("roofPitchDeg", "convention")) in hits(proposal, "T-07")
 
 
@@ -424,6 +426,7 @@ def test_roof_plan_slope_gives_a_sourced_pitch_and_an_unsure_form() -> None:
     """Mặt bằng mái ghi `i=30%`: độ dốc có nguồn và hình; dạng là quy ước (hai mái) nên M-18 hỏi, kèm hình mái."""
     proposal = _roofed("i=30%")
     (roof,) = proposal.roofs
+    assert roof.upper_pitch_deg is None  # chỉ Mansard mang dốc phần trên
     assert _measured(roof.pitch_deg) == (16.7, "roofPlan", 0.8, ("r0",))
     assert _measured(roof.form) == ("gable", "convention", 0.4, ())
     assert roof.overhang_mm.value == 300

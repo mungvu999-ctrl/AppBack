@@ -57,7 +57,9 @@ class FloorAssembly(DomainModel):
 
     `run_id`, `revision`, `height_mm` là bộ ba dấu vân của lượt ráp: cả ba không đổi thì lượt quét sau bỏ qua tầng mà
     không đọc lớp. `fingerprint` là dấu vân của mái máy dựng **lần gần nhất nó ghi**; mái đã sửa/duyệt lệch dấu vân này
-    là `ROOF_STALE`. `hits` là vi phạm luật kiểm lúc ráp (M-04), chỉ có khi `code` là `BUILT`.
+    là `ROOF_STALE`. `hits` là vi phạm luật kiểm lúc ráp (M-04), chỉ có khi `code` là `BUILT`. Mái Mansard đặt chân ở
+    tầng dưới nên ghi thêm `below_floor_pk` và `below_revision` của tài liệu tầng đó: tầng dưới đổi thì mái ráp lại
+    (NO-999). Dạng khác để rỗng.
 
     Khoá lạ bị bỏ qua (không cấm như `DomainModel`, NO-600): mục do mã mới hơn ghi vẫn đọc được khi mã lùi phiên bản,
     và route đọc không phải bỏ cả mục vì một trường nó không biết. Trường mới thêm về sau phải có mặc định.
@@ -74,6 +76,8 @@ class FloorAssembly(DomainModel):
     roof_ids: tuple[str, ...] = ()
     user_removed: bool = False
     hits: tuple[RuleHit, ...] = ()
+    below_floor_pk: int | None = None
+    below_revision: int | None = None
 
 
 class LowerRoof(FloorAssembly):

@@ -17,12 +17,14 @@ from packages.core.text import nfc
 from packages.domain.drawing_set.building import BuildingProposal, Source, UnitCounts, propose_building
 from packages.domain.drawing_set.proposal import HouseView, SectionView
 from packages.domain.drawing_set.rules import RuleHit
+from packages.domain.drawing_set.titles import OcrText
 from packages.domain.spatial.model import DomainModel
 from packages.domain.spatial.roof_build import RoofForm
 
 ROOF_FIELDS: Final = (
     "form",
     "pitch_deg",
+    "upper_pitch_deg",
     "quarter_turns",
     "eave_elevation_mm",
     "ridge_elevation_mm",
@@ -48,6 +50,7 @@ class RoofDecision(DomainModel):
     skip: bool = False
     form: RoofForm | None = None
     pitch_deg: float | None = None
+    upper_pitch_deg: float | None = None
     quarter_turns: int | None = None
     eave_elevation_mm: int | None = None
     ridge_elevation_mm: int | None = None
@@ -77,13 +80,14 @@ def decide(
     units: UnitCounts | None = None,
     targeted: Collection[str] = (),
     hip_views: Sequence[str] = (),
+    roof_sheets: Mapping[str, Sequence[OcrText]] | None = None,
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà tính kèm quyết định của người duyệt (`None` = chưa có quyết định nào: đề xuất của máy).
 
     `storey_nos`: số tầng người duyệt đặt cho từng hình ở N59 (cột của hình, không thuộc `Decisions`; NHA-20).
     `existing`: hình → cốt đang lưu của tầng có sẵn mà hình được gán; `units`: bằng chứng hệ đơn vị của cả bộ đã lưu
-    lúc phân tích (NO-702); `targeted`: mặt bằng đã có đích tầng (BUG-67); `hip_views`: hình mái có nét hip. Cả bốn
-    như ở `propose_building`.
+    lúc phân tích (NO-702); `targeted`: mặt bằng đã có đích tầng (BUG-67); `hip_views`: hình mái có nét hip;
+    `roof_sheets`: chữ cả tờ của hình mái (độ vươn, NO-996). Tất cả như ở `propose_building`.
 
     Quyết định trỏ tới hình không còn trong `views` bị bỏ qua ở đây; `blockers` báo nó để N60 từ chối.
     """
@@ -105,6 +109,7 @@ def decide(
         units=units,
         targeted=targeted,
         hip_views=hip_views,
+        roof_sheets=roof_sheets,
     )
 
 

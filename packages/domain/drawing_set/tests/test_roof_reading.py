@@ -2,7 +2,7 @@
 
 import pytest
 
-from packages.domain.drawing_set.roof_reading import RoofReading, read_roof
+from packages.domain.drawing_set.roof_reading import MansardRead, OverhangRead, RoofReading, read_roof
 from packages.domain.drawing_set.tests.test_proposal import _section, _Text
 
 
@@ -141,3 +141,79 @@ def test_ambiguous_ratio_on_a_section_is_ignored() -> None:
     """`1:2`, `1:5` trên mặt cắt thường là tỉ lệ của chi tiết: không lấy làm độ dốc; trên hình mái thì vẫn lấy."""
     assert read_roof({}, [_section(("1:2", 100.0), ("1:5", 200.0))]).pitches == ()
     assert [p.slope.text for p in read_roof({"r0": _texts("1:2")}, [_section(("1:2", 100.0))]).pitches] == ["1:2"]
+
+
+@pytest.mark.parametrize(
+    ("line", "mm"),
+    [
+        ("+7.000, đua 900 tmen con-sơn gỗ", 900),  # OCR thật, mái Pháp can04
+        ("Đua 1000, trần gỗ dưới mái đua", 1000),
+        ("vươn mái 600 mm", 600),
+        ("TẤM MÁI ĐUA +7.500 DÀY 300", None),  # cốt của tấm mái phẳng, không phải độ vươn
+        ("MÁI ĐUA", None),
+        ("đua 50", None),  # ngoài dải
+        ("đua 9000", None),
+        ("đua 1.000,5", None),  # số thập phân, không phải mm
+    ],
+)
+def test_overhang_written_on_the_roof_plan(line: str, mm: int | None) -> None:
+    """Độ vươn ghi bằng chữ ("đua 900") trên mặt bằng mái: số mm trong dải, nguồn `roofPlan`, kèm hình (NO-996)."""
+    found = read_roof({"r0": _texts("MẶT BẰNG MÁI", line)}, []).overhang
+    assert found == (None if mm is None else OverhangRead(mm, "roofPlan", ("r0",)))
+
+
+def test_first_overhang_wins_and_sections_read_too() -> None:
+    """Mặt bằng mái đọc trước mặt cắt; mặt cắt một mình cũng cho độ vươn (nguồn `section`, không mã hình)."""
+    both = read_roof({"r0": _texts("đua 900")}, [_section(("ĐUA 1200", 200.0), ("+3.300", 600.0))])
+    assert both.overhang == OverhangRead(900, "roofPlan", ("r0",))
+    alone = read_roof({}, [_section(("ĐUA 1200", 200.0), ("+3.300", 600.0))])
+    assert alone.overhang == OverhangRead(1200, "section", ())
+
+
+def test_overhang_in_the_sheet_notes_outside_the_roof_view() -> None:
+    """ "đua 900" ở cột ghi chú của tờ mái (ngoài khung hình): đọc từ chữ cả tờ, nguồn `roofPlan`, mã hình mái; chữ
+    trong khung hình vẫn thắng; tờ không ghi gì thì không có độ vươn (NO-996)."""
+    sheet = {"r0": _texts("GHI CHÚ", "+7.000, đua 900 tmen con-sơn gỗ")}
+    assert read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], sheet).overhang == OverhangRead(900, "roofPlan", ("r0",))
+    inside = read_roof({"r0": _texts("đua 600")}, [], sheet).overhang
+    assert inside == OverhangRead(600, "roofPlan", ("r0",))
+    assert read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], {"r0": _texts("GHI CHÚ")}).overhang is None
+
+
+def test_mansard_word_and_its_steep_face() -> None:
+    """Chữ "Mansard" (NO-995): nguồn đầu tiên ghi chữ; độ dốc sườn là dốc lớn nhất trong (60°, 85°) của mọi nguồn,
+    không có thì `None`; dốc mái chính vẫn bỏ sườn 72° (và không lấy 2% thay); chữ trên tờ mái cũng tính; dốc 72° mà
+    không chữ → không phải Mansard."""
+    levels = ("+3.300", 600.0)
+    found = read_roof({"r0": _texts("i = 72°", "i = 2%")}, [_section(("chân mái Mansard", 200.0), levels)])
+    assert found.mansard is not None
+    assert (found.mansard.pitch_deg, found.mansard.source, found.mansard.view_ids) == (72.0, "section", ())
+    assert found.mansard.pitch_from == ("roofPlan", ("r0",))  # nhãn dốc mang nguồn của chính nó, không của chữ
+    assert found.mansard.upper is not None
+    assert found.mansard.upper.slope.text == "i = 2%"  # dốc phần trên (NO-999): mái bằng trên đỉnh
+    assert found.pitches == ()  # nguồn chỉ có sườn Mansard và dốc thoát nước: không có dốc mái chính
+    steep_only = read_roof({}, [_section(("chan mai Mansard", 200.0), ("i = 88°", 100.0), levels)])
+    assert steep_only.mansard == MansardRead(None, "section", ())
+    sheet = read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], {"r0": _texts("Mái Mansard BTCT dán ngói")})
+    assert sheet.mansard == MansardRead(None, "roofPlan", ("r0",))
+    assert read_roof({"r0": _texts("i = 72°")}, []).mansard is None
+
+
+@pytest.mark.parametrize(
+    ("label", "deg"),
+    [
+        ("=72*", 72.0),
+        ("1= 72", 72.0),
+        ("i = 72", 72.0),
+        ("= 72.5°", 72.0),
+        ("= 45", None),
+        ("= 88", None),
+        ("72", None),
+    ],
+)
+def test_garbled_steep_label_of_a_mansard(label: str, deg: float | None) -> None:
+    """Nhãn sườn `i = 72°` OCR đọc méo (NO-998, can03: "=72*", "1= 72"): còn dấu "=" và hai chữ số trong (60°, 85°)
+    thì là dốc sườn; số trần hay ngoài dải thì không. Không có chữ Mansard thì nhãn méo không nói gì."""
+    found = read_roof({"r0": _texts(label, "chân mái Mansard")}, []).mansard
+    assert found == MansardRead(deg, "roofPlan", ("r0",), pitch_from=None if deg is None else ("roofPlan", ("r0",)))
+    assert read_roof({"r0": _texts(label)}, []).mansard is None

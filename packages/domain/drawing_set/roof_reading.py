@@ -1,4 +1,4 @@
-"""Đọc chữ mái của cả bộ (NHA-05b, thiết kế §2.C Câu 6): độ dốc, vật liệu và chữ thoát nước.
+"""Đọc chữ mái của cả bộ (NHA-05b, thiết kế §2.C Câu 6): độ dốc, vật liệu, độ vươn, mái Mansard và chữ thoát nước.
 
 Nguồn là chữ OCR của các hình mặt bằng mái và các mặt cắt. Mỗi nguồn cho nhiều nhất một trị số dốc; hai nguồn lệch nhau
 là việc của lớp trên (`building`, luật M-03). Trị số dốc là cả dòng chữ (`i=30%`), hoặc số độ / phần trăm nằm trong một
@@ -34,11 +34,20 @@ _ROOF_WORD: Final = re.compile(r"\b(?:MAI|NGOI|ROOF(?:ING)?)\b")
 # Biên hai đầu: "GÓC 135°" không phải 35°, "60°C" không phải 60°.
 _NOTED_SLOPE: Final = re.compile(r"(?<![\d.,])\d{1,2}(?:[.,]\d{1,2})?\s*[%°º](?!\w)")
 _DRAIN: Final = re.compile(r"\bDRAINS?\b|\bSCUPPERS?\b")
+# "ĐUA 900", "vươn mái 1000 mm": số mm ngay sau từ. "MÁI ĐUA +7.500" là cốt (dấu +, phần lẻ) nên không khớp.
+_OVERHANG: Final = re.compile(r"\b(?:DUA|VUON)(?: MAI)?(?: RA)? ?(\d{3,4})(?: ?MM)?(?!\d|[.,]\d)")
+_OVERHANG_MM: Final = (100, 2500)
+"""Dải độ vươn mái nhận được (mm): ngoài dải là số khác ghi cạnh chữ "đua" (cốt, kích thước tổng)."""
 _DRAIN_ROLES: Final = frozenset({"parapet", "gutter"})
 _DRAIN_FALL: Final = math.tan(math.radians(5))
 """Dốc tới 5° là dốc thoát nước (`i = 2%`) hay mái gần bằng: chỉ dùng khi nguồn không ghi độ dốc mái nào lớn hơn."""
 _MAX_PITCH: Final = math.tan(math.radians(60))
 """Dốc trên 60° là mặt dưới của mái Mansard (72°), không phải độ dốc của mái hai hay bốn dốc."""
+_STEEP_DEG: Final = (60.0, 85.0)  # sườn Mansard: trên `_MAX_PITCH`, dưới trần độ dốc của Pascal (trên đó là nét đứng)
+_MANSARD: Final = re.compile(r"\bMANSARD\b")  # "chân mái Mansard" trên mặt cắt, ghi chú hình mái hay tờ mái
+# Nhãn sườn Mansard `i = 72°` OCR đọc méo ở cỡ chữ nhỏ (NO-998, can03: "=72*", "1= 72"): còn dấu "=", mất "i" hay dấu
+# độ. Chỉ dùng khi bộ có chữ Mansard và trị số nằm trong `_STEEP_DEG`: một mình "= 72" có thể là số khác.
+_STEEP_MARK: Final = re.compile(r"[I1L|]?\s*=\s*(\d{2})(?:[.,]\d)?\s*[°º*O]?")
 _SOURCES: Final[tuple[RoofSource, ...]] = ("roofPlan", "section")  # thứ tự trả về: hình mái trước
 
 
@@ -61,6 +70,28 @@ class MaterialRead:
 
 
 @dataclass(frozen=True, slots=True)
+class OverhangRead:
+    """Độ vươn mái (mm) ghi bằng chữ trên một nguồn ("ĐUA 900"), kèm nguồn và hình."""
+
+    mm: int
+    source: RoofSource
+    view_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MansardRead:
+    """Chữ "Mansard" trên một nguồn, kèm độ dốc sườn dưới (độ) khi bộ ghi một dốc trên 60° (`None` khi không ghi) và
+    nguồn, hình của nhãn dốc đó (`pitch_from`), và dốc phần trên: dốc chính của nguồn đầu tiên trong các dốc tới 60°,
+    kể cả dốc thoát nước của mái bằng trên đỉnh."""
+
+    pitch_deg: float | None
+    source: RoofSource
+    view_ids: tuple[str, ...]
+    upper: PitchRead | None = None
+    pitch_from: tuple[RoofSource, tuple[str, ...]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RoofReading:
     """Những gì chữ của bộ nói về mái: độ dốc theo nguồn, vật liệu, có chữ thoát nước không, và các hình mái."""
 
@@ -68,6 +99,8 @@ class RoofReading:
     material: MaterialRead | None
     drains: bool
     roof_view_ids: tuple[str, ...]
+    overhang: OverhangRead | None = None
+    mansard: MansardRead | None = None
 
 
 def _rank(slope: Slope) -> tuple[bool, float]:
@@ -90,7 +123,7 @@ def _main_slope(reads: Sequence[PitchRead]) -> PitchRead | None:
 
     Không lấy thẳng trị số dốc nhất: hồi nhà 49° hay mái chòi 37° chỉ ghi một hai lần cạnh mái chính 30°. Trị số chắc
     (không `ambiguous`) luôn thắng; không có dốc nào trên `_DRAIN_FALL` thì lấy dốc thoát nước. Nguồn chỉ ghi mặt
-    Mansard và dốc thoát nước thì trả `None` (chưa dựng được mái Mansard): người duyệt chọn, không lấy 2% làm dốc mái.
+    Mansard và dốc thoát nước thì trả `None`: sườn Mansard đọc riêng (`MansardRead`), không lấy 2% làm dốc mái.
     """
     sloped = [read for read in reads if read.slope.rise_over_run > _DRAIN_FALL]
     pitched = [read for read in sloped if read.slope.rise_over_run <= _MAX_PITCH] if sloped else reads
@@ -102,8 +135,27 @@ def _main_slope(reads: Sequence[PitchRead]) -> PitchRead | None:
     )
 
 
-def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[SectionView]) -> RoofReading:
-    """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt.
+def _degrees(slope: Slope) -> float:
+    """Góc (độ) của một độ dốc."""
+    return math.degrees(math.atan(slope.rise_over_run))
+
+
+def _overhang(folded: str) -> int | None:
+    """Số mm của độ vươn ghi trong một dòng chữ đã bỏ dấu, trong dải `_OVERHANG_MM`; không có → `None`."""
+    found = _OVERHANG.search(folded)
+    mm = None if found is None else int(found[1])
+    return mm if mm is not None and _OVERHANG_MM[0] <= mm <= _OVERHANG_MM[1] else None
+
+
+def read_roof(
+    roof_views: Mapping[str, Sequence[OcrText]],
+    sections: Sequence[SectionView],
+    sheets: Mapping[str, Sequence[OcrText]] | None = None,
+) -> RoofReading:
+    """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt; `sheets` (`mã hình → chữ cả tờ`) chỉ để
+    tìm độ vươn khi hình mái không ghi: "đua 900" hay nằm ở cột ghi chú của tờ, ngoài khung hình (NO-996), và chữ
+    Mansard (NO-995). Mansard lấy nguồn đầu tiên ghi chữ đó, độ dốc sườn là dốc lớn nhất trong (60°, 85°) của mọi nguồn,
+    kể cả nhãn sườn OCR đọc méo ("=72*", NO-998).
 
     shortcut: mỗi nguồn lấy một độ dốc (`_main_slope`), và vật liệu là từ khoá gặp đầu tiên; nhà có hai mái khác độ
     dốc hoặc khác vật liệu sẽ bị gộp. Tách theo từng mái khi có mái nhiều cấp (NHA-11).
@@ -114,6 +166,9 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
     pages += [("section", (), section.texts) for section in sections]
     found: dict[RoofSource, list[PitchRead]] = {source: [] for source in _SOURCES}
     material: MaterialRead | None = None
+    overhang: OverhangRead | None = None
+    mansard: tuple[RoofSource, tuple[str, ...]] | None = None
+    steep: list[tuple[float, RoofSource, tuple[str, ...]]] = []  # nhãn sườn méo (`_STEEP_MARK`), rồi dốc đọc được
     drains = False
     for source, view_ids, texts in pages:
         ground = max((mark.y for mark in levels_from_texts(texts)), default=math.inf)
@@ -129,6 +184,29 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
             name = next((name for name, pattern in _MATERIALS if pattern.search(folded)), None)
             if material is None and name is not None:
                 material = MaterialRead(name, source, view_ids)
+            if overhang is None and (mm := _overhang(folded)) is not None:
+                overhang = OverhangRead(mm, source, view_ids)
+            if mansard is None and _MANSARD.search(folded) is not None:
+                mansard = source, view_ids
+            if slope is None and (mark := _STEEP_MARK.fullmatch(folded.strip())) is not None:
+                steep.append((float(mark[1]), source, view_ids))
             drains = drains or level_role(item.text) in _DRAIN_ROLES or _DRAIN.search(folded) is not None
+    for view_id, texts in (sheets or {}).items():
+        folded_sheet = [fold(item.text) for item in texts]
+        sheet_mm = next((mm for folded in folded_sheet if (mm := _overhang(folded)) is not None), None)
+        if overhang is None and sheet_mm is not None:
+            overhang = OverhangRead(sheet_mm, "roofPlan", (view_id,))
+        if mansard is None and any(_MANSARD.search(folded) is not None for folded in folded_sheet):
+            mansard = "roofPlan", (view_id,)
     pitches = tuple(main for source in _SOURCES if (main := _main_slope(found[source])) is not None)
-    return RoofReading(pitches, material, drains, tuple(roof_views))
+    steep += [(_degrees(read.slope), read.source, read.view_ids) for reads in found.values() for read in reads]
+    best = max(
+        (item for item in steep if _STEEP_DEG[0] < item[0] < _STEEP_DEG[1]), key=lambda item: item[0], default=None
+    )
+    gentle = ([read for read in found[source] if read.slope.rise_over_run <= _MAX_PITCH] for source in _SOURCES)
+    upper = next((main for reads in gentle if (main := _main_slope(reads)) is not None), None)
+    read = None
+    if mansard is not None:
+        pitch_deg, pitch_from = (None, None) if best is None else (round(best[0], 1), (best[1], best[2]))
+        read = MansardRead(pitch_deg, *mansard, upper=upper, pitch_from=pitch_from)
+    return RoofReading(pitches, material, drains, tuple(roof_views), overhang, read)

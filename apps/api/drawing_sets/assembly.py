@@ -33,7 +33,7 @@ from typing import Any, Final, cast
 
 from pydantic import JsonValue, ValidationError
 from shapely.errors import GEOSException
-from sqlalchemy import ColumnElement, Text, func, or_, select, true
+from sqlalchemy import BigInteger, ColumnElement, Text, func, or_, select, true
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -66,8 +66,16 @@ from packages.domain.drawing_set.assembly import (
 from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, RoofSpec
 from packages.domain.drawing_set.rules import RuleHit, m04_ridge
 from packages.domain.spatial.model import Roof, Room, SpatialLayer
-from packages.domain.spatial.roof_build import RoofForm, ridge_height_mm, roof_nodes
-from packages.vision.roofs import XY, WallLine, roof_outline, roof_rects, walled_outline
+from packages.domain.spatial.roof_build import RoofForm, mansard_steep, ridge_height_mm, roof_nodes
+from packages.vision.roofs import (
+    XY,
+    WallLine,
+    inside_frame,
+    mansard_band_mm,
+    roof_outline,
+    roof_rects,
+    walled_outline,
+)
 
 _log: Final = logging.getLogger(__name__)
 
@@ -82,7 +90,7 @@ FROZEN_VERSION: Final = 1
 _ACTOR_NAME: Final = "hệ thống AI"  # tên hiển thị của pipeline (`apps.worker`; `apps.api` không được nhập worker)
 FLOOR_MODES: Final = ("floor", "newFloor")
 _UNROOFED: Final = frozenset({"loggia"})  # phòng không có mái che; sân thượng/ban công nhận theo tên (`open_air_room`)
-_FORMS: Final = frozenset({"flat", "shed", "gable", "hip"})
+_FORMS: Final = frozenset({"flat", "shed", "gable", "hip", "mansard"})
 _SINGLE_FACE: Final = frozenset({"shed"})  # `roof_nodes` chỉ dựng dạng này trên một chữ nhật
 _BAD_ENVELOPE: Final = frozenset({"OPEN_ENVELOPE", "WALL_FRAGMENTS"})  # M-15: phòng của lượt này không tin được
 _RETIRED: Final[Refusal] = "OUT_OF_SCOPE"  # mã của tầng mà một bộ mới hơn nhắm tới mà không mang mái (NO-602)
@@ -139,6 +147,13 @@ def frozen_proposal(building: Mapping[str, Any] | None, set_id: str) -> Building
 def _stored(key: str) -> Any:
     """Một trường (dạng chữ) của kết quả ráp đã lưu cho hình đang xét; SQL NULL khi chưa lưu."""
     return func.jsonb_extract_path_text(DrawingSetRow.building, "assembly", DrawingSetViewRow.id, key)
+
+
+def _below_revision() -> Any:
+    """`revision` (dạng chữ) của tài liệu tầng dưới mà kết quả ráp đã lưu ghi (`belowFloorPk`); tài liệu mất → NULL."""
+    below = aliased(FloorDocumentRow)
+    owner = sql_cast(_stored("belowFloorPk"), BigInteger)
+    return select(sql_cast(below.revision, Text)).where(below.floor_pk == owner).scalar_subquery()
 
 
 def _frozen_roof(view_id: Any) -> Any:
@@ -240,6 +255,8 @@ async def _due(db: AsyncSession, batch: int) -> list[_Planned]:
                 _stored("runId").is_distinct_from(run.c.id),
                 _stored("revision").is_distinct_from(sql_cast(revision, Text)),
                 _stored("heightMm").is_distinct_from(sql_cast(FloorRow.height_mm, Text)),
+                # NO-999: tầng dưới của mái Mansard đổi (chân mái đặt theo đường bao của nó)
+                _stored("belowFloorPk").is_not(None) & _stored("belowRevision").is_distinct_from(_below_revision()),
                 # NO-602: bộ mới hơn không mái xuất hiện (cần gỡ) hay biến mất (cần dựng lại) mà bộ ba không đổi
                 (func.coalesce(_stored("code"), "") == _RETIRED)
                 != _newer_set_on_floor(FloorRow.pk, DrawingSetRow.id, roofed=False),
@@ -289,7 +306,15 @@ def _ridge_hits(spec: RoofSpec, form: RoofForm, nodes: tuple[dict[str, JsonValue
         return ()
     pitch = float(spec.pitch_deg.value)
     rise = max(
-        ridge_height_mm(form, _millimetres(node["width"]), _millimetres(node["depth"]), pitch) for node in nodes[1:]
+        ridge_height_mm(
+            form,
+            _millimetres(node["width"]),
+            _millimetres(node["depth"]),
+            pitch,
+            steep_ratio=cast("float | None", node.get("mansardSteepWidthRatio")),
+            steep_height=cast("float | None", node.get("mansardSteepHeightRatio")),
+        )
+        for node in nodes[1:]
     )
     hit = m04_ridge(spec.level_ref, round(ridge_mm), round(eave_mm + rise))
     return () if hit is None else (hit,)
@@ -307,9 +332,19 @@ def room_outlines(rooms: Sequence[Room]) -> Sequence[Sequence[XY]]:
     return [[(point.x, point.y) for point in room.outline] for room in rooms]
 
 
-def roofed_rooms(layer: SpatialLayer) -> Sequence[Sequence[XY]]:
-    """Đường bao các phòng có mái che: bỏ loggia và phòng mang tên sân thượng/ban công (thiết kế §2.C Câu 5 bước 1)."""
-    return room_outlines([room for room in layer.rooms if room.usage not in _UNROOFED and not open_air_room(room.name)])
+def roofed_rooms(layer: SpatialLayer, *, pitched: bool = False) -> Sequence[Sequence[XY]]:
+    """Đường bao các phòng có mái che: bỏ loggia và phòng mang tên sân thượng/ban công (thiết kế §2.C Câu 5 bước 1).
+
+    `pitched`: mái dốc phủ cả lô gia lõm vào thân nhà (nằm trong khung bao các phòng có mái khác, `inside_frame`):
+    bỏ nó thì đường bao thành răng lược và mái vỡ thành nhiều mảnh (NO-994, mái Pháp can04 ra 5 mảnh). Mái bằng giữ
+    luật cũ: lô gia lõm dưới mái bằng có thể lộ trời thật.
+    """
+    covered = [room for room in layer.rooms if not open_air_room(room.name)]
+    outlines = room_outlines([room for room in covered if room.usage not in _UNROOFED])
+    if not pitched:
+        return outlines
+    loggias = room_outlines([room for room in covered if room.usage in _UNROOFED])
+    return [*outlines, *(loggia for loggia in loggias if inside_frame(loggia, outlines))]
 
 
 def _wall_lines(layer: SpatialLayer) -> list[WallLine]:
@@ -327,22 +362,44 @@ def build_roof(
     level_id: str,
     height_mm: int,
     leaky: bool = False,
+    below: SpatialLayer | None = None,
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI của một tầng từ tường/phòng hiện tại và `RoofSpec` đã duyệt, hoặc lý do không dựng (M-01, M-12, M-15).
 
     Đường bao lấy từ các phòng có mái che, nới ra nửa bề dày tường bao (`wall_thickness`). Không tường hay không phòng →
     `NO_WALLS`. Phòng rời nhau hay có lỗ → `ROOF_SHAPE_COMPLEX`; phần còn lại ở `roof_from_outline`.
     `leaky`: lượt chạy báo tường bao hở, nên chỉ nhận đường bao nằm trên tường (`walled_outline`).
+    `below`: lớp của tầng ngay dưới, chỉ dùng cho Mansard: chân mái đặt ở mép tầng dưới, đường bao mái nới ra đúng dải
+    tầng dưới thò ra quanh tầng này (`_mansard_band`), để sườn dốc gãy đúng đỉnh tường áp mái lùi vào.
     Phần tính hình chạy đồng bộ: vài đa giác, cỡ mili giây (dưới ngưỡng cần `to_thread` của R-23).
     """
     thickness = wall_thickness(layer)
     if thickness is None:
         return "NO_WALLS", ()
-    rooms = roofed_rooms(layer)
+    rooms = roofed_rooms(layer, pitched=spec.form.value != "flat")
     outline = walled_outline(rooms, thickness / 2, _wall_lines(layer)) if leaky else roof_outline(rooms, thickness / 2)
     if isinstance(outline, str):
         return ("NO_WALLS" if outline == "no_rooms" else "ROOF_SHAPE_COMPLEX"), ()
-    return roof_from_outline(outline, thickness, spec, level, own_id=own_id, level_id=level_id, height_mm=height_mm)
+    band = _mansard_band(spec, outline, below)
+    footprint = outline if band is None else roof_outline([outline], band)
+    if isinstance(footprint, str):
+        return "ROOF_SHAPE_COMPLEX", ()
+    return roof_from_outline(
+        footprint, thickness, spec, level, own_id=own_id, level_id=level_id, height_mm=height_mm, band_mm=band
+    )
+
+
+def _mansard_band(spec: RoofSpec, outline: Sequence[XY], below: SpatialLayer | None) -> float | None:
+    """Quãng ngang sườn Mansard (mm): dải mà đường bao mái tầng dưới thò ra quanh `outline` (`mansard_band_mm`).
+
+    Dạng khác Mansard, không có tầng dưới, tầng dưới không tường hay không dựng nổi đường bao → `None` (mái Mansard
+    ngồi trên đỉnh tường, sườn theo tỉ lệ mặc định).
+    """
+    thickness = None if below is None or spec.form.value != "mansard" else wall_thickness(below)
+    if below is None or thickness is None:
+        return None
+    lower = roof_outline(roofed_rooms(below, pitched=True), thickness / 2)
+    return None if isinstance(lower, str) else mansard_band_mm(lower, outline)
 
 
 def roof_from_outline(
@@ -354,8 +411,12 @@ def roof_from_outline(
     own_id: str,
     level_id: str,
     height_mm: int,
+    band_mm: float | None = None,
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI phủ một đường bao mái đã có (mái chính, hay mái tầng thấp của NHA-12), kèm vi phạm M-04.
+
+    Mansard: `band_mm` là quãng ngang sườn dốc (`mansard_steep` tính quãng chung cho mọi mặt và hạ diềm theo nó), dốc
+    phần trên là `spec.upper_pitch_deg`.
 
     Hình không phủ nổi bằng chữ nhật, mái một dốc trên nhiều chữ nhật, dạng lạ, hay thông số mà
     `roof_nodes`/`Roof` từ chối (kể cả trị số không đọc nổi thành số) → `ROOF_SHAPE_COMPLEX`.
@@ -365,15 +426,24 @@ def roof_from_outline(
     if isinstance(rects, str) or form not in _FORMS or (form in _SINGLE_FACE and len(rects.rects) > 1):
         return "ROOF_SHAPE_COMPLEX", ()
     try:
+        pitch = float(spec.pitch_deg.value)
+        eave: float = eave_above_floor_mm(spec, level, height_mm)
+        run = top = None
+        if form == "mansard":
+            short = min(min(rect.along_mm, rect.across_mm) for rect in rects.rects)
+            run, eave = mansard_steep(short, eave, pitch, band_mm)
+            top = None if spec.upper_pitch_deg is None else float(spec.upper_pitch_deg.value)
         nodes = roof_nodes(
             rects,
             form=cast("RoofForm", form),
-            pitch_deg=float(spec.pitch_deg.value),
+            pitch_deg=pitch,
             quarter_turns=int(spec.quarter_turns.value),
-            eave_above_floor_mm=eave_above_floor_mm(spec, level, height_mm),
+            eave_above_floor_mm=eave,
             overhang_mm=float(spec.overhang_mm.value),
             wall_thickness_mm=thickness,
             roof_id=own_id,
+            mansard_run_mm=run,
+            mansard_top_deg=top,
         )
         confidence = min(spec.form.confidence, spec.pitch_deg.confidence, spec.quarter_turns.confidence)
         roof = Roof(id=own_id, level_id=level_id, nodes=nodes, confidence=confidence, source="ai", reviewed=False)
@@ -494,6 +564,28 @@ async def forget_restored[T: FloorAssembly](
     return previous.model_copy(update={"user_removed": False, "roof_ids": (own_id,) if row[0] else ()})
 
 
+async def _below(db: AsyncSession, frozen: BuildingProposal, view_id: str) -> tuple[int, FloorDocument] | None:
+    """Tầng ngay dưới hình `view_id` (cốt thấp hơn gần nhất trong bản đóng băng) và tài liệu của nó, để đo dải Mansard.
+    Chỉ đọc, không khoá: tài liệu này không bị ghi; nó đổi về sau thì `_due` thấy `revision` lệch và ráp lại (NO-999).
+    Thiếu cốt, không có tầng dưới, đã gỡ bản vẽ hay chưa có tài liệu → `None`.
+    """
+    elevations = {
+        level.level_ref: float(level.elevation_mm.value) for level in frozen.levels if level.elevation_mm is not None
+    }
+    own = elevations.get(view_id)
+    lower = [ref for ref, mm in elevations.items() if own is not None and mm < own]
+    if not lower:
+        return None
+    stmt = (
+        select(UploadRow.floor_pk)
+        .join(DrawingSetViewRow, DrawingSetViewRow.upload_id == UploadRow.id)
+        .where(DrawingSetViewRow.id == max(lower, key=elevations.__getitem__), UploadRow.removed_at.is_(None))
+    )
+    floor_pk = await db.scalar(stmt)
+    document = None if floor_pk is None else await load_document(db, floor_pk)
+    return None if floor_pk is None or document is None else (floor_pk, document)
+
+
 async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     """Ráp một tầng trong giao dịch của `db`; trả mã kết quả, hoặc `SKIPPED` khi việc không còn (J06).
 
@@ -521,6 +613,7 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     level = next((item for item in frozen.levels if item.level_ref == due.view_id), None)
     retired = await db.scalar(select(_newer_set_on_floor(floor.pk, drawing_set.id, roofed=False)))
     checks = critical_checks(run[2])
+    below = await _below(db, frozen, due.view_id) if spec.form.value == "mansard" else None
     refusal: Refusal | None = _RETIRED if retired else "ROOF_SHAPE_COMPLEX" if "WALL_FRAGMENTS" in checks else None
     built, hits = (
         build_roof(
@@ -531,6 +624,7 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
             level_id=floor.level_id,
             height_mm=floor.height_mm,
             leaky="OPEN_ENVELOPE" in checks,
+            below=None if below is None else below[1].layer,
         )
         if refusal is None
         else (refusal, ())
@@ -549,6 +643,8 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
         roof_ids=settled.roof_ids,
         user_removed=settled.user_removed,
         hits=hits if code == "BUILT" else (),
+        below_floor_pk=None if below is None else below[0],
+        below_revision=None if below is None else below[1].revision,
     )
     assembly = {**stored, due.view_id: entry.model_dump(mode="json", by_alias=True)}
     drawing_set.building = {**building, "assembly": assembly}

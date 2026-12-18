@@ -13,6 +13,7 @@ import math
 from collections.abc import Coroutine
 from typing import Any, Final
 
+import cv2
 import numpy as np
 import pypdfium2 as pdfium  # type: ignore[import-untyped]  # pypdfium2 5.14 không có py.typed
 import pytest
@@ -590,7 +591,7 @@ async def test_publish_reads_roof_lines_of_vector_pdf_roof_views(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:
     """Hình mái trên trang PDF vector → `roofLines` `ok` (4 hip, 1 nóc, gợi ý `hip`), cả hai trang của cùng tệp; hình
-    mái trên ảnh PNG → `notPdf`. Loại và câu hỏi của hình không đổi."""
+    mái trên ảnh PNG chưa có ảnh trang đã dựng → `missing`. Loại và câu hỏi của hình không đổi."""
     views = await _roof_set(db_sessionmaker, local_storage, fake_clock)
     first, second, _image = views
     assert [v.kind for v in views] == ["roof", "roof", "roof"]
@@ -603,7 +604,7 @@ async def test_publish_reads_roof_lines_of_vector_pdf_roof_views(
             0,
             1,
         )
-    assert _statuses(views) == ["ok", "ok", "notPdf"]
+    assert _statuses(views) == ["ok", "ok", "missing"]
 
 
 async def test_publish_opens_each_pdf_page_once(
@@ -622,7 +623,7 @@ async def test_publish_opens_each_pdf_page_once(
     views = await _roof_set(db_sessionmaker, local_storage, fake_clock, page0=reading_to_json(_two_views(ROOF, ROOF)))
     assert [v.kind for v in views] == ["roof"] * 4
     assert calls == [(0, False), (1, False)]
-    assert _statuses(views) == ["ok", "ok", "ok", "notPdf"]
+    assert _statuses(views) == ["ok", "ok", "ok", "missing"]
 
 
 @pytest.mark.parametrize(
@@ -630,18 +631,18 @@ async def test_publish_opens_each_pdf_page_once(
     [
         (make_pdf(PDF_PAGES, size=ROOF_PAGE_PT, ops=ROOF_OPS)[:20], ["error", "error"]),  # PDF cụt
         (make_pdf(1, size=ROOF_PAGE_PT, ops=ROOF_OPS), ["ok", "error"]),  # trang 1 ngoài khoảng
-        (make_pdf(PDF_PAGES, size=ROOF_PAGE_PT, ops=scan_ops(ROOF_PAGE_PT) + ROOF_OPS), ["scan", "scan"]),
+        (make_pdf(PDF_PAGES, size=ROOF_PAGE_PT, ops=scan_ops(ROOF_PAGE_PT) + ROOF_OPS), ["missing", "missing"]),
     ],
     ids=["truncated", "page-out-of-range", "scan"],
 )
 async def test_publish_roof_lines_real_failures_keep_the_view(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, pdf: bytes, expected: list[str]
 ) -> None:
-    """PDF thật hỏng (cụt, trang khai trong DB vượt số trang thật) → `error`; trang quét → `scan`. Hình mái vẫn ghi,
-    bộ vẫn sang `review` (không giả lập lỗi)."""
+    """PDF thật hỏng (cụt, trang khai trong DB vượt số trang thật) → `error`; trang quét chưa có ảnh trang đã dựng →
+    `missing`. Hình mái vẫn ghi, bộ vẫn sang `review` (không giả lập lỗi)."""
     views = await _roof_set(db_sessionmaker, local_storage, fake_clock, pdf=pdf)
     assert [v.kind for v in views] == ["roof", "roof", "roof"]
-    assert _statuses(views) == [*expected, "notPdf"]
+    assert _statuses(views) == [*expected, "missing"]
 
 
 @pytest.mark.parametrize(
@@ -672,7 +673,7 @@ async def test_publish_roof_lines_error_types_are_isolated(
 
     monkeypatch.setattr(analysis, "view_roof_lines", broken)
     views = await _roof_set(db_sessionmaker, local_storage, fake_clock)
-    assert _statuses(views) == ["error", "error", "notPdf"]
+    assert _statuses(views) == ["error", "error", "missing"]
 
 
 @pytest.mark.parametrize("too_small", [False, True], ids=["missing", "too-large"])
@@ -688,7 +689,7 @@ async def test_publish_roof_lines_original_missing_or_too_large(
         monkeypatch.setattr(analysis, "ORIGINAL_MAX_BYTES", 16)
     store = (True, True) if too_small else (False, True)
     views = await _roof_set(db_sessionmaker, local_storage, fake_clock, store=store)
-    assert _statuses(views) == ["missing", "missing", "notPdf"]
+    assert _statuses(views) == ["missing", "missing", "missing"]
 
 
 async def test_roof_lines_storage_error_propagates(
@@ -704,8 +705,43 @@ async def test_roof_lines_storage_error_propagates(
     monkeypatch.setattr(local_storage, "open_read", unavailable)
     guess = ViewGuess(0, (0.0, 0.0, 1.0, 1.0), "roof", 0.8)
     with pytest.raises(AppError) as caught:
-        await analysis.with_roof_lines(local_storage, [guess], [("dsf_1", 0)], {"dsf_1": "k/ho-so.pdf"})
+        await analysis.with_roof_lines(local_storage, [guess], [("dsf_1", 0)], {"dsf_1": "k/ho-so.pdf"}, ("p", "s"))
     assert caught.value.code is DEPENDENCY_UNAVAILABLE
+
+
+def _roof_page_png() -> bytes:
+    """Ảnh trang PNG 1.200 x 800 vẽ mái bốn mái `HIP_ROOF_PT` gấp 2, nét dày 3 px, như ảnh trang bước phân tích dựng."""
+    image = np.full((800, 1200), 255, dtype=np.uint8)
+    for x0, y0, x1, y1 in HIP_ROOF_PT:
+        cv2.line(image, (x0 * 2, y0 * 2), (x1 * 2, y1 * 2), 0, 3)
+    return cv2.imencode(".png", image)[1].tobytes()
+
+
+async def _page(storage: LocalDiskStorage, view: DrawingSetViewRow, project_id: str, data: bytes) -> None:
+    """Ghi ảnh trang đã dựng của trang chứa `view` (như `drawing_set.analyze`)."""
+    key = drawing_set_page(project_id, view.set_id, view.file_id, view.page_index)
+    await storage.put(key, data, content_type="image/png", max_bytes=len(data))
+
+
+@pytest.mark.parametrize(("page", "expected"), [(None, "ok"), (b"not a png", "error")], ids=["drawn", "corrupt"])
+async def test_roof_lines_of_image_and_scan_pages_read_the_page_raster(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, page: bytes | None, expected: str
+) -> None:
+    """Tệp ảnh và trang PDF quét không có nét vector → đọc trên ảnh trang đã dựng: mái bốn mái vẽ trên ảnh → `ok`, gợi
+    ý `hip` như bản vector; ảnh trang hỏng → `error`, hình vẫn ghi. Hai hình mái trên trang 0 dùng chung ảnh đã tải."""
+    scan = make_pdf(PDF_PAGES, size=ROOF_PAGE_PT, ops=scan_ops(ROOF_PAGE_PT) + ROOF_OPS)
+    two = reading_to_json(_two_views(ROOF, ROOF))
+    views = await _roof_set(db_sessionmaker, local_storage, fake_clock, pdf=scan, page0=two)
+    async with db_sessionmaker() as db:
+        project_id = (await db.execute(select(DrawingSetRow.project_id))).scalars().one()
+    for view in views:
+        await _page(local_storage, view, project_id, page or _roof_page_png())
+    await _forget_roof_lines(db_sessionmaker, [view.id for view in views])
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, views[0].set_id) == 4
+    after = (await _state(db_sessionmaker, views[0].set_id))[3]
+    assert _statuses(after) == [expected] * 4
+    if expected == "ok":  # hai nửa trang 0 chỉ thấy nửa mái; trang 1 và ảnh PNG thấy trọn
+        assert [v.machine["roofLines"]["hint"] for v in after[2:]] == ["hip", "hip"]
 
 
 # ---------------------------------------------------------------- drawing_set.roof_lines (NO-751)
@@ -720,8 +756,8 @@ async def _forget_roof_lines(maker: Maker, view_ids: list[str]) -> None:
 async def test_read_drawing_set_roof_lines__J01(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Hình mái chưa có `roofLines` → việc nền đọc nét như publish (PDF vector `ok`, ảnh `notPdf`), chỉ mở trang của
-    hình chờ đọc, giữ phần còn lại của `machine`; hình đã có nét không đọc lại."""
+    """Hình mái chưa có `roofLines` → việc nền đọc nét như publish (PDF vector `ok`, ảnh chưa dựng `missing`), chỉ mở
+    trang của hình chờ đọc, giữ phần còn lại của `machine`; hình đã có nét không đọc lại."""
     first, second, image = await _roof_set(db_sessionmaker, local_storage, fake_clock)
     kept = second.machine["roofLines"]
     await _forget_roof_lines(db_sessionmaker, [first.id, image.id])
@@ -736,7 +772,7 @@ async def test_read_drawing_set_roof_lines__J01(
     monkeypatch.setattr(analysis, "pdf_page_vectors", counted)
     assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 2
     views = (await _state(db_sessionmaker, first.set_id))[3]
-    assert _statuses(views) == ["ok", "ok", "notPdf"]
+    assert _statuses(views) == ["ok", "ok", "missing"]
     assert (views[0].machine["roofLines"]["hint"], views[1].machine["roofLines"]) == ("hip", kept)
     assert views[0].machine["questions"] == first.machine["questions"]
     assert calls == [0]
@@ -782,7 +818,7 @@ async def test_read_roof_lines_skips_views_changed_while_reading(
     monkeypatch.setattr(analysis, "_store_roof_lines", edit_then_store)
     assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, first.set_id) == 1
     views = (await _state(db_sessionmaker, first.set_id))[3]
-    assert [view.machine.get("roofLines", {}).get("status") for view in views] == [None, None, "notPdf"]
+    assert [view.machine.get("roofLines", {}).get("status") for view in views] == [None, None, "missing"]
 
 
 async def test_read_roof_lines_storage_error_propagates_for_retry(

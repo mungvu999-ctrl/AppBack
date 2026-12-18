@@ -2,9 +2,9 @@
 
 Đọc `PageReadingDoc` worker `ml` ghi cho từng trang (có trần byte, kiểm hợp đồng — worker `ml` không được tin),
 gọi `packages.domain.drawing_set.set_analysis.solve_set` (loại K-14, tên, tầng của cả bộ, khung tên K-65), thêm
-nét mái đọc từ PDF vector cho hình mái (NHA-13, `machine.roofLines`), rồi dưới khoá dòng bộ thay mọi hình bằng hình
-máy đề xuất và chuyển bộ sang `review`. Trang thiếu/hỏng kết quả → một hình cả trang `other` + `NO_TEXT` (như bản
-tạm PR(2)): lỗi một trang không làm hỏng cả bộ.
+nét mái đọc từ PDF vector (hay ảnh trang) cho hình mái (NHA-13, `machine.roofLines`), rồi dưới khoá dòng bộ thay mọi
+hình bằng hình máy đề xuất và chuyển bộ sang `review`. Trang thiếu/hỏng kết quả → một hình cả trang `other` +
+`NO_TEXT` (như bản tạm PR(2)): lỗi một trang không làm hỏng cả bộ.
 
 Cũng là lõi của `drawing_set.roof_lines` (NO-751, `read_pending_roof_lines`): nét mái cho hình người duyệt vừa xếp
 mái hay đổi vùng ở N59, đọc sau commit thay vì trên đường request.
@@ -31,11 +31,11 @@ from packages.domain.drawing_set.building import UnitCounts
 from packages.domain.drawing_set.set_analysis import PageReading, Text, ViewGuess, solve_set
 from packages.ml_contracts.artifacts import ARTIFACT_JSON_MAX_BYTES
 from packages.ml_contracts.drawing_sets import PageReadingDoc, reading_from_json
-from packages.storage.keys import drawing_set_reading
+from packages.storage.keys import drawing_set_page, drawing_set_reading
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import VisionError
 from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
-from packages.vision.roofs.lines import view_roof_lines
+from packages.vision.roofs.lines import raster_roof_lines, view_roof_lines
 
 _log: Final = logging.getLogger(__name__)
 
@@ -104,7 +104,8 @@ async def page_readings(
 
 
 async def _original(storage: ObjectStorage, key: str) -> bytes | None:
-    """Tệp gốc PDF để đọc nét mái; vắng hay quá trần → `None` (ghi log, `status: missing`). Lỗi kho tạm thời lan ra."""
+    """Tệp gốc PDF hay ảnh trang đã dựng để đọc nét mái; vắng hay quá trần → `None` (ghi log, `status: missing`). Lỗi
+    kho tạm thời lan ra."""
     try:
         return await read_all_capped(
             storage, key, max_bytes=ORIGINAL_MAX_BYTES, too_large=_no_reading, on_missing=_no_reading
@@ -128,15 +129,20 @@ async def _guarded[**P, T](
 
 
 class _RoofReader:
-    """Đọc `roofLines` từng hình mái; giữ **một** tệp gốc (≤ `ORIGINAL_MAX_BYTES`) và **một** trang vector trong bộ
-    nhớ mỗi lúc. Đề xuất theo thứ tự trang, trang theo thứ tự tệp, nên mỗi tệp đọc một lần, mỗi trang mở PDFium một
-    lần dù có nhiều hình mái; lỗi cũng được nhớ (không mở lại trang hỏng)."""
+    """Đọc `roofLines` từng hình mái; giữ **một** tệp gốc (≤ `ORIGINAL_MAX_BYTES`), **một** trang vector và **một** ảnh
+    trang trong bộ nhớ mỗi lúc. Đề xuất theo thứ tự trang, trang theo thứ tự tệp, nên mỗi tệp đọc một lần, mỗi trang
+    mở PDFium hay tải ảnh một lần dù có nhiều hình mái; lỗi cũng được nhớ (không mở lại trang hỏng).
 
-    def __init__(self, storage: ObjectStorage, pdf_keys: Mapping[str, str]) -> None:
-        """Bộ đọc rỗng cho các tệp PDF `pdf_keys` (mã tệp → khoá gốc)."""
+    Tệp ảnh và trang PDF quét không có nét vector: đọc trên ảnh trang tác vụ phân tích đã dựng (`drawing_set_page`).
+    """
+
+    def __init__(self, storage: ObjectStorage, pdf_keys: Mapping[str, str], project_id: str, set_id: str) -> None:
+        """Bộ đọc rỗng cho các tệp PDF `pdf_keys` (mã tệp → khoá gốc) của bộ `set_id` trong dự án `project_id`."""
         self._storage, self._pdf_keys = storage, pdf_keys
+        self._project_id, self._set_id = project_id, set_id
         self._file: tuple[str, bytes | None] = ("", None)
         self._page: tuple[tuple[str, int], PdfPageVectors | None] = (("", -1), None)
+        self._png: tuple[tuple[str, int], bytes | None] = (("", -1), None)
 
     async def _data(self, file_id: str) -> bytes | None:
         """Tệp gốc của `file_id` (đọc lại chỉ khi đổi tệp)."""
@@ -151,26 +157,45 @@ class _RoofReader:
             self._page = ((file_id, page_index), vectors)
         return self._page[1]
 
+    async def _raster(self, file_id: str, page_index: int, crop: tuple[float, float, float, float]) -> dict[str, Any]:
+        """`roofLines` đọc trên ảnh trang đã dựng (tải lại chỉ khi đổi trang): vắng → `missing`, hỏng → `error`."""
+        if self._png[0] != (file_id, page_index):
+            key = drawing_set_page(self._project_id, self._set_id, file_id, page_index)
+            self._png = ((file_id, page_index), await _original(self._storage, key))
+        png = self._png[1]
+        if png is None:
+            return {"status": "missing"}
+        found = await _guarded(file_id, page_index, raster_roof_lines, png, crop)
+        return {"status": "error"} if found is None else found
+
     async def doc(self, file_id: str, page_index: int, crop: tuple[float, float, float, float]) -> dict[str, Any]:
-        """`machine.roofLines` của một hình: kết quả đọc (`ok`/`scan`/`degenerate`) hay lý do không đọc."""
+        """`machine.roofLines` của một hình: kết quả đọc (`ok`/`degenerate`) hay lý do không đọc. Nét vector của PDF
+        trước; tệp ảnh và trang quét đọc trên ảnh trang."""
         if file_id not in self._pdf_keys:
-            return {"status": "notPdf"}
+            return await self._raster(file_id, page_index, crop)
         data = await self._data(file_id)
         if data is None:
             return {"status": "missing"}
         vectors = await self._vectors(data, file_id, page_index)
         found = None if vectors is None else await _guarded(file_id, page_index, view_roof_lines, vectors, crop)
+        if found is not None and found["status"] == "scan":
+            return await self._raster(file_id, page_index, crop)
         return {"status": "error"} if found is None else found
 
 
 async def with_roof_lines(
-    storage: ObjectStorage, guesses: Sequence[ViewGuess], pages: Sequence[tuple[str, int]], pdf_keys: Mapping[str, str]
+    storage: ObjectStorage,
+    guesses: Sequence[ViewGuess],
+    pages: Sequence[tuple[str, int]],
+    pdf_keys: Mapping[str, str],
+    set_ref: tuple[str, str],
 ) -> list[ViewGuess]:
-    """Thêm `machine.roofLines` (NHA-13) cho mọi hình máy xếp `roof`; `pdf_keys`: mã tệp PDF → khoá gốc. Chỉ là tín
+    """Thêm `machine.roofLines` (NHA-13) cho mọi hình máy xếp `roof` của bộ `set_ref` (`project_id`, `set_id`);
+    `pdf_keys`: mã tệp PDF → khoá gốc, tệp khác đọc trên ảnh trang. Chỉ là tín
     hiệu nội bộ: chưa đo, chưa ai đọc (móc vào ráp mái: NO-672). Luôn có `status`; lỗi kho tạm thời khi đọc tệp gốc
     lan ra (hàng đợi thử lại cả lượt publish). Đọc tuần tự trong việc nền, không phải N+1 của request (R-20).
     """
-    reader = _RoofReader(storage, pdf_keys)
+    reader = _RoofReader(storage, pdf_keys, *set_ref)
     out = list(guesses)
     for index, guess in enumerate(guesses):
         if guess.kind == "roof":
@@ -198,9 +223,10 @@ def has_roof_lines(machine: object) -> bool:
 
 async def _pending_roofs(
     sessionmaker: async_sessionmaker[AsyncSession], set_id: str
-) -> tuple[dict[str, str], list[_PendingRoof]]:
-    """Khoá gốc các tệp PDF lành và hình mái chưa có `roofLines` của bộ chưa xoá, theo tệp rồi trang (mỗi tệp đọc một
-    lần, `_RoofReader`). Session ngắn, trả kết nối trước khi chạm kho (K36); bộ không còn → không hình nào."""
+) -> tuple[str, dict[str, str], list[_PendingRoof]]:
+    """Dự án của bộ, khoá gốc các tệp PDF lành và hình mái chưa có `roofLines` của bộ chưa xoá, theo tệp rồi trang
+    (mỗi tệp đọc một lần, `_RoofReader`). Session ngắn, trả kết nối trước khi chạm kho (K36); bộ không còn → không hình
+    nào (dự án rỗng)."""
     async with sessionmaker() as db:
         views = (
             await db.execute(
@@ -210,6 +236,7 @@ async def _pending_roofs(
                     DrawingSetViewRow.page_index,
                     DrawingSetViewRow.crop,
                     DrawingSetViewRow.machine,
+                    DrawingSetRow.project_id,
                 )
                 .join(DrawingSetRow, DrawingSetRow.id == DrawingSetViewRow.set_id)
                 .where(
@@ -235,7 +262,7 @@ async def _pending_roofs(
         for view in views
         if not has_roof_lines(view.machine)
     ]
-    return {file_id: key for file_id, key in files}, pending
+    return (views[0].project_id if views else ""), {file_id: key for file_id, key in files}, pending
 
 
 async def _store_roof_lines(
@@ -276,10 +303,10 @@ async def read_pending_roof_lines(
     kết nối DB hay khoá dòng nào. Cùng bộ đọc và kết quả với publish (`_RoofReader`); lỗi kho tạm thời lan ra để hàng
     đợi thử lại (J02). Hình chờ đọc chỉ thiếu `roofLines` trên dây, như hình đọc hỏng trước đây.
     """
-    pdf_keys, pending = await _pending_roofs(sessionmaker, set_id)
+    project_id, pdf_keys, pending = await _pending_roofs(sessionmaker, set_id)
     if not pending:
         return 0
-    reader = _RoofReader(storage, pdf_keys)
+    reader = _RoofReader(storage, pdf_keys, project_id, set_id)
     read: list[tuple[_PendingRoof, dict[str, Any]]] = []
     for view in pending:
         box = (view.crop["x_ratio"], view.crop["y_ratio"], view.crop["width_ratio"], view.crop["height_ratio"])
@@ -355,5 +382,5 @@ async def publish_set(
     của bộ; trả `True` khi bộ đã sang `review`."""
     readings = await page_readings(storage, project_id, set_id, pages)
     guesses, _, units = await asyncio.to_thread(solve_set, readings)  # luật chữ thuần Python, vài giây/40 trang (R-23)
-    guesses = await with_roof_lines(storage, guesses, pages, pdf_keys)
+    guesses = await with_roof_lines(storage, guesses, pages, pdf_keys, (project_id, set_id))
     return await publish_views(sessionmaker, set_id, view_rows(set_id, pages, guesses, clock), units)

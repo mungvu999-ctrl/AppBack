@@ -7700,7 +7700,8 @@
                   "flat",
                   "shed",
                   "gable",
-                  "hip"
+                  "hip",
+                  "mansard"
                 ],
                 "type": "string"
               },
@@ -7789,6 +7790,19 @@
             "default": false,
             "title": "Skip",
             "type": "boolean"
+          },
+          "upperPitchDeg": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 85.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upperpitchdeg"
           }
         },
         "required": [
@@ -7896,6 +7910,17 @@
           "skip": {
             "title": "Skip",
             "type": "boolean"
+          },
+          "upperPitchDeg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upperpitchdeg"
           }
         },
         "required": [
@@ -8066,7 +8091,7 @@
       },
       "RoofSpecOut": {
         "additionalProperties": false,
-        "description": "Mái đề xuất cho tầng có hình đại diện `levelRef`; cốt diềm vắng khi tầng chưa có cốt.",
+        "description": "Mái đề xuất cho tầng có hình đại diện `levelRef`; cốt diềm vắng khi tầng chưa có cốt, độ dốc phần trên vắng trừ\nmái Mansard (`pitchDeg` của Mansard là sườn dưới).",
         "properties": {
           "eaveElevationMm": {
             "anyOf": [
@@ -8115,6 +8140,16 @@
             "$ref": "#/components/schemas/MeasuredOut"
           },
           "ridgeElevationMm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasuredOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "upperPitchDeg": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/MeasuredOut"

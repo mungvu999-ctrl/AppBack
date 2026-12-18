@@ -33,11 +33,13 @@ class MeasuredOut(WireModel):
 
 
 class RoofSpecOut(WireModel):
-    """Mái đề xuất cho tầng có hình đại diện `levelRef`; cốt diềm vắng khi tầng chưa có cốt."""
+    """Mái đề xuất cho tầng có hình đại diện `levelRef`; cốt diềm vắng khi tầng chưa có cốt, độ dốc phần trên vắng trừ
+    mái Mansard (`pitchDeg` của Mansard là sườn dưới)."""
 
     level_ref: str
     form: MeasuredOut
     pitch_deg: MeasuredOut
+    upper_pitch_deg: MeasuredOut | None = None
     quarter_turns: MeasuredOut
     eave_elevation_mm: MeasuredOut | None = None
     overhang_mm: MeasuredOut
@@ -103,6 +105,7 @@ class RoofDecisionOut(WireModel):
     skip: bool
     form: str | None = None
     pitch_deg: float | None = None
+    upper_pitch_deg: float | None = None
     quarter_turns: int | None = None
     eave_elevation_mm: int | None = None
     ridge_elevation_mm: int | None = None

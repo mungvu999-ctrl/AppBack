@@ -23,6 +23,7 @@ from apps.worker.pipeline_build.residual import PageRaster, decode_page_raster
 from apps.worker.pipeline_build.settings import get_pipeline_build_settings
 from apps.worker.pipeline_quality.checks import not_a_floor_plan
 from packages.core.clock import SystemClock
+from packages.core.gather import gather_in_order
 from packages.messaging.celery_app import send_task
 from packages.messaging.payloads.pipeline import BuildStepPayload
 from packages.messaging.redis import ProcessLocal
@@ -96,12 +97,15 @@ async def _read_artifact(storage: ObjectStorage, key: str, max_bytes: int) -> by
 async def _read_inputs(
     storage: ObjectStorage, payload: BuildStepPayload, max_bytes: int
 ) -> tuple[WallsResult, ObjectsResult, TextResult]:
-    """Đọc ba artifact ML dưới `run_prefix`; JSON sai hợp đồng B5-01 → `PIPELINE_ARTIFACT_INVALID`."""
-    walls_bytes = await _read_artifact(storage, input_key(payload.run_prefix, "wallSegmentation"), max_bytes)
-    objects_bytes = await _read_artifact(
-        storage, input_key(payload.run_prefix, "openingAndFurnitureDetection"), max_bytes
+    """Đọc ba artifact ML dưới `run_prefix`; JSON sai hợp đồng B5-01 → `PIPELINE_ARTIFACT_INVALID`.
+
+    Ba lượt đọc song song (PERF); nhiều lượt hỏng thì lỗi của artifact đứng trước (tường, vật, chữ) thắng như tuần tự.
+    """
+    walls_bytes, objects_bytes, text_bytes = await gather_in_order(
+        _read_artifact(storage, input_key(payload.run_prefix, "wallSegmentation"), max_bytes),
+        _read_artifact(storage, input_key(payload.run_prefix, "openingAndFurnitureDetection"), max_bytes),
+        _read_artifact(storage, input_key(payload.run_prefix, "dimensionReading"), max_bytes),
     )
-    text_bytes = await _read_artifact(storage, input_key(payload.run_prefix, "dimensionReading"), max_bytes)
     try:
         return walls_from_json(walls_bytes), objects_from_json(objects_bytes), text_from_json(text_bytes)
     except ValueError as exc:
@@ -113,12 +117,15 @@ async def _read_page(storage: ObjectStorage, payload: BuildStepPayload, max_byte
 
     `DEPENDENCY_UNAVAILABLE` (lỗi tạm của kho) vẫn nổi lên cho `define_task` thử lại như ba artifact chính; chỉ lỗi vĩnh
     viễn mới thành `None`, và khi thông điệp có `page_key` thì lớp dựng mang `page_unavailable` (L2-N02).
+    Trang và mặt nạ đọc song song; lỗi của trang thắng lỗi của mặt nạ như khi đọc tuần tự.
     """
     if payload.page_key is None:
         return None
     try:
-        page = await _read_artifact(storage, payload.page_key, max_bytes)
-        mask = await _read_artifact(storage, walls_mask_key(payload.run_prefix), max_bytes)
+        page, mask = await gather_in_order(
+            _read_artifact(storage, payload.page_key, max_bytes),
+            _read_artifact(storage, walls_mask_key(payload.run_prefix), max_bytes),
+        )
         return await asyncio.to_thread(
             decode_page_raster, page, mask, width_px=payload.width_px, height_px=payload.height_px
         )
@@ -138,13 +145,23 @@ async def _vector_page(storage: ObjectStorage, payload: BuildStepPayload) -> boo
     return await storage.stat(f"{payload.run_prefix}{PAGE_VECTORS_STEP}/{PAGE_VECTORS_NAME}") is not None
 
 
+async def _read_extras(
+    storage: ObjectStorage, payload: BuildStepPayload, max_bytes: int
+) -> tuple[PageRaster | None, bool]:
+    """`(_read_page, _vector_page)` song song; lỗi của trang thắng lỗi của `stat` như khi chạy tuần tự.
+
+    Gọi **sau** `_read_inputs`, không gộp vào đó: `_read_page` ghi log khi nuốt lỗi trang, gộp thì dòng log ấy hiện cả
+    khi artifact chính hỏng — bản tuần tự không bao giờ tới bước đọc trang trong trường hợp đó.
+    """
+    return await gather_in_order(_read_page(storage, payload, max_bytes), _vector_page(storage, payload))
+
+
 async def _build_and_write(storage: ObjectStorage, payload: BuildStepPayload, key: str) -> None:
     """Dựng `BuiltLayer` (bước C) rồi ghi `layer.json`; đầu vào xấu (`ValueError`) → `PIPELINE_BUILD_INVALID`, tường
     phần lớn xiên (ảnh phối cảnh, `not_a_floor_plan`) → `NOT_A_FLOOR_PLAN`, cả hai không ghi gì."""
     max_bytes = get_pipeline_build_settings().PIPELINE_ARTIFACT_MAX_BYTES
     walls, objects, text = await _read_inputs(storage, payload, max_bytes)
-    page = await _read_page(storage, payload, max_bytes)
-    vector_page = await _vector_page(storage, payload)
+    page, vector_page = await _read_extras(storage, payload, max_bytes)
     try:
         built = await asyncio.to_thread(
             build_layer,

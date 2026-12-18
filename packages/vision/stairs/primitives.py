@@ -90,19 +90,23 @@ def join_pieces(d: Array, t0: Array, t1: Array, tol: float, gap: float) -> Array
     """Nối mảnh của cùng một nét (lệch pháp tuyến < `tol`, chồng hoặc khe ≤ `gap`) → hàng [d, t0, t1].
 
     Duyệt theo t0 tăng dần và gắn vào nét đầu tiên khớp; offset là trung bình theo độ dài. Thứ tự này quyết định nét
-    nào hút mảnh nào, giữ nguyên như nhân đã đo.
+    nào hút mảnh nào, giữ nguyên như nhân đã đo. Tìm "nét đầu tiên khớp" bằng mặt nạ numpy trên các nét đã có
+    (PERF: vòng Python cũ gọi `abs` ~774k lần mỗi trang); phép tính float64 và thứ tự cộng giữ y như vòng cũ.
     """
-    keep: list[list[float]] = []
+    keep = np.empty((len(d), 3), dtype=np.float64)
+    count = 0
     for i in np.argsort(t0):
-        for k in keep:
-            if abs(d[i] - k[0]) < tol and t0[i] - k[2] <= gap:
-                w0, w1 = k[2] - k[1], t1[i] - t0[i]
-                k[0] = (k[0] * w0 + d[i] * w1) / (w0 + w1)
-                k[2] = max(k[2], float(t1[i]))
-                break
+        live = keep[:count]
+        hit = np.flatnonzero((np.abs(d[i] - live[:, 0]) < tol) & (t0[i] - live[:, 2] <= gap))
+        if hit.size:
+            k = live[hit[0]]
+            w0, w1 = k[2] - k[1], t1[i] - t0[i]
+            k[0] = (k[0] * w0 + d[i] * w1) / (w0 + w1)
+            k[2] = max(k[2], t1[i])
         else:
-            keep.append([float(d[i]), float(t0[i]), float(t1[i])])
-    return np.array(keep, dtype=np.float64).reshape(-1, 3)
+            keep[count] = d[i], t0[i], t1[i]
+            count += 1
+    return keep[:count].copy()
 
 
 def join_family(seg: Array, theta_deg: float, mm_per_px: float) -> Array:

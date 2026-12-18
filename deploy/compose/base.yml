@@ -194,6 +194,9 @@ services:
       - --factory
       - --workers
       - ${API_WORKERS:-4}
+      # NO-1003: cùng số với CMD của api.Dockerfile (lý do ghi ở đó).
+      - --timeout-worker-healthcheck
+      - "30"
       - --host
       - "0.0.0.0"
       - --port

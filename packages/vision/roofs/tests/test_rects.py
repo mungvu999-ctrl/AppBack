@@ -10,6 +10,7 @@ from packages.vision.roofs import rects as module
 from packages.vision.roofs.rects import (
     XY,
     WallLine,
+    inside_frame,
     lower_excess_mm,
     lower_outline,
     roof_outline,
@@ -421,3 +422,27 @@ def test_footprint_refuses_rooms_with_too_many_vertices_before_any_shapely_work(
     assert lower_outline([_box(0, 0, 8000, 9000)], 100, over, 100, (0, 0), 1500) == "complex"
     assert lower_outline([_box(0, 0, 8000, 9000)], 100, [], 100, (0, 0), 1500) == "no_rooms"
     assert lower_excess_mm(over, [_box(0, 0, 8000, 6000)]) is None
+
+
+U_ROOMS: list[list[XY]] = [
+    [(0, 0), (3000, 0), (3000, 6000), (0, 6000)],
+    [(5000, 0), (8000, 0), (8000, 6000), (5000, 6000)],
+    [(3000, 3000), (5000, 3000), (5000, 6000), (3000, 6000)],
+]
+NOTCH: list[XY] = [(3000, 0), (5000, 0), (5000, 3000), (3000, 3000)]
+
+
+def _turned(points: list[XY], degrees: float) -> list[XY]:
+    """Các điểm quay `degrees` quanh gốc."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return [(x * c - y * s, x * s + y * c) for x, y in points]
+
+
+def test_inside_frame_takes_a_recessed_loggia_only() -> None:
+    """Lô gia lõm giữa hai cánh nằm trong khung bao (kể cả nhà xoay 30°); lô gia thò ra ngoài khung thì không; thiếu
+    phòng hay phòng suy biến → `False` (NO-994)."""
+    assert inside_frame(NOTCH, U_ROOMS)
+    assert inside_frame(_turned(NOTCH, 30), [_turned(room, 30) for room in U_ROOMS])
+    assert not inside_frame([(3000, -2000), (5000, -2000), (5000, 3000), (3000, 3000)], U_ROOMS)
+    assert not inside_frame(NOTCH, [])
+    assert not inside_frame(NOTCH[:2], U_ROOMS)

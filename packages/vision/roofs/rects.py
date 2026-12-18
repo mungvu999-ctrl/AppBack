@@ -160,6 +160,16 @@ def lower_excess_mm(lower_mm: Sequence[Sequence[XY]], upper_mm: Sequence[Sequenc
     return round(max((lx1 - lx0) - (ux1 - ux0), (ly1 - ly0) - (uy1 - uy0)))
 
 
+def inside_frame(room_mm: Sequence[XY], others_mm: Sequence[Sequence[XY]]) -> bool:
+    """Phòng `room_mm` nằm trọn trong khung bao theo trục chính (bao định hướng nhỏ nhất, nới `_SNAP_MM`) của các
+    phòng `others_mm`: lô gia lõm vào thân nhà, mái dốc phủ qua (NO-994). Không phòng nào khác → `False`."""
+    points = [point for room in others_mm for point in room]
+    if len(points) < 3 or len(room_mm) < 3:
+        return False
+    frame = shapely.oriented_envelope(shapely.MultiPoint(points)).buffer(_SNAP_MM, join_style="mitre")
+    return bool(frame.covers(shapely.Polygon(room_mm)))
+
+
 def _main_axis_deg(outline: Sequence[XY]) -> float:
     """Góc trục chính trong [-90, 90): hướng cạnh cho khung bao nhỏ nhất, cạnh dài của khung dọc trục.
 

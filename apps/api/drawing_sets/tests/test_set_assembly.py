@@ -942,6 +942,21 @@ def test_build_roof_covers_an_l_shape_with_two_gable_faces() -> None:
     assert hits == ()
 
 
+@pytest.mark.parametrize(("form", "faces"), [("gable", 1), ("hip", 1), ("flat", 3)])
+def test_build_roof_covers_a_recessed_loggia_only_when_pitched(form: str, faces: int) -> None:
+    """Lô gia lõm giữa hai cánh nhà (NO-994): mái dốc phủ qua nên đường bao là một chữ nhật, một mặt mái; mái bằng giữ
+    luật cũ (lô gia không có mái) nên đường bao chữ U ra ba mặt."""
+    rooms = [
+        _room(LEVEL, ((0, 0), (3000, 0), (3000, 6000), (0, 6000))),
+        _room(LEVEL, ((5000, 0), (8000, 0), (8000, 6000), (5000, 6000)), suffix="2"),
+        _room(LEVEL, ((3000, 3000), (5000, 3000), (5000, 6000), (3000, 6000)), suffix="3"),
+        _room(LEVEL, ((3000, 0), (5000, 0), (5000, 3000), (3000, 3000)), usage="loggia", suffix="4"),
+    ]
+    roof, _ = _built(_layer(LEVEL, *rooms), _Plan(form=form))
+    assert isinstance(roof, Roof)
+    assert sum(node["type"] == "roof-segment" for node in roof.nodes) == faces
+
+
 @pytest.mark.parametrize(
     ("name", "width_m"),
     [

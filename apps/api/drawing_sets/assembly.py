@@ -67,7 +67,7 @@ from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, Ro
 from packages.domain.drawing_set.rules import RuleHit, m04_ridge
 from packages.domain.spatial.model import Roof, Room, SpatialLayer
 from packages.domain.spatial.roof_build import RoofForm, ridge_height_mm, roof_nodes
-from packages.vision.roofs import XY, WallLine, roof_outline, roof_rects, walled_outline
+from packages.vision.roofs import XY, WallLine, inside_frame, roof_outline, roof_rects, walled_outline
 
 _log: Final = logging.getLogger(__name__)
 
@@ -307,9 +307,19 @@ def room_outlines(rooms: Sequence[Room]) -> Sequence[Sequence[XY]]:
     return [[(point.x, point.y) for point in room.outline] for room in rooms]
 
 
-def roofed_rooms(layer: SpatialLayer) -> Sequence[Sequence[XY]]:
-    """Đường bao các phòng có mái che: bỏ loggia và phòng mang tên sân thượng/ban công (thiết kế §2.C Câu 5 bước 1)."""
-    return room_outlines([room for room in layer.rooms if room.usage not in _UNROOFED and not open_air_room(room.name)])
+def roofed_rooms(layer: SpatialLayer, *, pitched: bool = False) -> Sequence[Sequence[XY]]:
+    """Đường bao các phòng có mái che: bỏ loggia và phòng mang tên sân thượng/ban công (thiết kế §2.C Câu 5 bước 1).
+
+    `pitched`: mái dốc phủ cả lô gia lõm vào thân nhà (nằm trong khung bao các phòng có mái khác, `inside_frame`):
+    bỏ nó thì đường bao thành răng lược và mái vỡ thành nhiều mảnh (NO-994, mái Pháp can04 ra 5 mảnh). Mái bằng giữ
+    luật cũ: lô gia lõm dưới mái bằng có thể lộ trời thật.
+    """
+    covered = [room for room in layer.rooms if not open_air_room(room.name)]
+    outlines = room_outlines([room for room in covered if room.usage not in _UNROOFED])
+    if not pitched:
+        return outlines
+    loggias = room_outlines([room for room in covered if room.usage in _UNROOFED])
+    return [*outlines, *(loggia for loggia in loggias if inside_frame(loggia, outlines))]
 
 
 def _wall_lines(layer: SpatialLayer) -> list[WallLine]:
@@ -338,7 +348,7 @@ def build_roof(
     thickness = wall_thickness(layer)
     if thickness is None:
         return "NO_WALLS", ()
-    rooms = roofed_rooms(layer)
+    rooms = roofed_rooms(layer, pitched=spec.form.value != "flat")
     outline = walled_outline(rooms, thickness / 2, _wall_lines(layer)) if leaky else roof_outline(rooms, thickness / 2)
     if isinstance(outline, str):
         return ("NO_WALLS" if outline == "no_rooms" else "ROOF_SHAPE_COMPLEX"), ()

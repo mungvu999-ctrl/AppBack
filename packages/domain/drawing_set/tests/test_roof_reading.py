@@ -168,3 +168,13 @@ def test_first_overhang_wins_and_sections_read_too() -> None:
     assert both.overhang == OverhangRead(900, "roofPlan", ("r0",))
     alone = read_roof({}, [_section(("ĐUA 1200", 200.0), ("+3.300", 600.0))])
     assert alone.overhang == OverhangRead(1200, "section", ())
+
+
+def test_overhang_in_the_sheet_notes_outside_the_roof_view() -> None:
+    """ "đua 900" ở cột ghi chú của tờ mái (ngoài khung hình): đọc từ chữ cả tờ, nguồn `roofPlan`, mã hình mái; chữ
+    trong khung hình vẫn thắng; tờ không ghi gì thì không có độ vươn (NO-996)."""
+    sheet = {"r0": _texts("GHI CHÚ", "+7.000, đua 900 tmen con-sơn gỗ")}
+    assert read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], sheet).overhang == OverhangRead(900, "roofPlan", ("r0",))
+    inside = read_roof({"r0": _texts("đua 600")}, [], sheet).overhang
+    assert inside == OverhangRead(600, "roofPlan", ("r0",))
+    assert read_roof({"r0": _texts("MẶT BẰNG MÁI")}, [], {"r0": _texts("GHI CHÚ")}).overhang is None

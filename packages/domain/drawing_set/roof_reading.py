@@ -123,8 +123,13 @@ def _overhang(folded: str) -> int | None:
     return mm if mm is not None and _OVERHANG_MM[0] <= mm <= _OVERHANG_MM[1] else None
 
 
-def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[SectionView]) -> RoofReading:
-    """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt.
+def read_roof(
+    roof_views: Mapping[str, Sequence[OcrText]],
+    sections: Sequence[SectionView],
+    sheets: Mapping[str, Sequence[OcrText]] | None = None,
+) -> RoofReading:
+    """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt; `sheets` (`mã hình → chữ cả tờ`) chỉ để
+    tìm độ vươn khi hình mái không ghi: "đua 900" hay nằm ở cột ghi chú của tờ, ngoài khung hình (NO-996).
 
     shortcut: mỗi nguồn lấy một độ dốc (`_main_slope`), và vật liệu là từ khoá gặp đầu tiên; nhà có hai mái khác độ
     dốc hoặc khác vật liệu sẽ bị gộp. Tách theo từng mái khi có mái nhiều cấp (NHA-11).
@@ -154,5 +159,9 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
             if overhang is None and (mm := _overhang(folded)) is not None:
                 overhang = OverhangRead(mm, source, view_ids)
             drains = drains or level_role(item.text) in _DRAIN_ROLES or _DRAIN.search(folded) is not None
+    for view_id, texts in (sheets or {}).items():
+        sheet_mm = next((mm for item in texts if (mm := _overhang(fold(item.text))) is not None), None)
+        if overhang is None and sheet_mm is not None:
+            overhang = OverhangRead(sheet_mm, "roofPlan", (view_id,))
     pitches = tuple(main for source in _SOURCES if (main := _main_slope(found[source])) is not None)
     return RoofReading(pitches, material, drains, tuple(roof_views), overhang)

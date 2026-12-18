@@ -528,6 +528,7 @@ def propose_building(
     units: UnitCounts | None = None,
     targeted: Collection[str] = (),
     hip_views: Sequence[str] = (),
+    roof_sheets: Mapping[str, Sequence[OcrText]] | None = None,
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
@@ -548,6 +549,7 @@ def propose_building(
     `targeted` = mặt bằng người duyệt đã gán đích tầng: đích khác nhau (T-04) nên hai hình trong đó cùng cốt là hai tầng
     chồng lên nhau → T-01 (BUG-67); hình chưa có đích có thể là hai bản của một tầng nên không xét.
     `hip_views` = mã các hình trong `roofs` mà nét vector cho gợi ý `hip` (`machine.roofLines.hint`): dạng mái là `hip`.
+    `roof_sheets` = mã hình mái → chữ cả tờ chứa nó: độ vươn ghi ở cột ghi chú ngoài khung hình (NO-996).
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn; cốt lệch tầng có sẵn), T-06, T-07 và M-02, M-03,
     M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
 
@@ -622,7 +624,7 @@ def propose_building(
     for hit in (t02_storey_count(plans, _section_storeys(rungs_mm)), unit_hit):
         if hit is not None:
             hits.append(hit)
-    reading = read_roof({view.floor_id: view.texts for view in roofs}, sections)
+    reading = read_roof({view.floor_id: view.texts for view in roofs}, sections, roof_sheets)
     imperial = unit.value == "imperial"
     edits = roof_edits or {}
     specs, roof_conflicts, roof_hits = _roofs(

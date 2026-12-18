@@ -217,6 +217,11 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
         units=inputs.units,
         targeted={source.view_id for source in plans if source.targeted},
         hip_views=[source.view_id for source in sure if source.kind == "roof" and source.hip],
+        roof_sheets={  # chữ cả tờ của hình mái: ghi chú "đua 900" nằm ngoài khung hình (NO-996)
+            source.view_id: readings[source.page].texts
+            for source in sure
+            if source.kind == "roof" and source.page in readings
+        },
     )
 
 

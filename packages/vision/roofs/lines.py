@@ -50,8 +50,9 @@ MIN_LEN: Final = 0.05
 SNAP: Final = 0.005
 """Hai đầu nét cách nhau dưới 0,5 % cạnh ngắn là một điểm (CAD xuất đúng tuyệt đối; chừa sai số làm tròn)."""
 AXIS_TOL_DEG: Final = 2.0
-DIAGONAL_DEG: Final = (30.0, 60.0)
-"""Hip/valley của mái đều dốc nằm đúng 45° trên mặt bằng; hai mặt khác dốc lệch khỏi 45°, 30°-60° phủ dốc gấp đôi."""
+DIAGONAL_DEG: Final = (25.0, 65.0)
+"""Hip/valley của mái đều dốc nằm đúng 45° trên mặt bằng; hai mặt khác dốc lệch khỏi 45° theo atan(tan dốc đầu / tan dốc
+sườn): 25°-65° phủ tỉ số tới 2,1 (mái Pháp can04 du-an-2: đầu 49°, sườn 30° → hip 63°; dải 30°-60° cũ chỉ tới 1,7)."""
 MAX_EVIDENCE: Final = 64
 """Trần số đường bằng chứng ghi vào `machine` (JSONB của hình): mái thật vài chục đường. Cắt theo vòng hip, valley,
 ridge xen nhau nên loại nào cũng còn đại diện."""
@@ -225,9 +226,28 @@ def _ridges(axis: Iterable[Line], inner: _Ends) -> list[Line]:
     return [line for line in axis if any(inner.at(line[:2])) and any(inner.at(line[2:]))]
 
 
-def roof_lines(segments: NDArray[np.float64], box: Box, snap: float = SNAP) -> RoofLines | None:
+def _ridges_through(axis: Iterable[Line], inner: Iterable[Point], tol: float) -> list[Line]:
+    """Nóc trên ảnh: đoạn thẳng trục đi **qua** (lệch ≤ `tol`) ≥ 2 đầu trong của hip/valley, cắt về đoạn giữa hai điểm
+    xa nhau nhất. Trên ảnh, nóc bị gộp với vạch gạch lợp thẳng hàng nên chạy quá điểm gặp hip, không dừng ở đó."""
+    points = np.array(list(inner), dtype=np.float64).reshape(-1, 2)
+    out: list[Line] = []
+    for x0, y0, x1, y1 in axis:
+        start, length = np.array([x0, y0]), math.hypot(x1 - x0, y1 - y0)
+        along = np.array([x1 - x0, y1 - y0]) / length
+        rel = points - start
+        t, off = rel @ along, np.abs(rel @ np.array([-along[1], along[0]]))
+        on = t[(off <= tol) & (t >= -tol) & (t <= length + tol)]
+        if on.size >= 2 and on.max() - on.min() > tol:
+            out.append((*(start + on.min() * along), *(start + on.max() * along)))
+    return out
+
+
+def roof_lines(
+    segments: NDArray[np.float64], box: Box, snap: float = SNAP, *, through: bool = False
+) -> RoofLines | None:
     """Hip, valley, ridge trong khung `box` từ mảng `(n, ≥ 4)` đoạn `[x0, y0, x1, y1, …]` (`PdfPageVectors.segments`
-    theo point, hay đường tim ảnh theo px); `snap`: dung sai đầu nét theo cạnh ngắn khung.
+    theo point, hay đường tim ảnh theo px); `snap`: dung sai đầu nét theo cạnh ngắn khung; `through`: nóc là nét đi
+    qua đầu trong hip (`_ridges_through`, cho ảnh) thay vì nét dừng ở đó.
 
     Khung suy biến (cạnh ≤ 0) → `None`, không bao giờ là "0 đường"; không có đoạn nào → `RoofLines` rỗng.
     """
@@ -237,7 +257,11 @@ def roof_lines(segments: NDArray[np.float64], box: Box, snap: float = SNAP) -> R
     tol = snap * size
     axis, diagonals = _select(segments, box, size, tol)
     hips, valleys = _classify(diagonals, axis, tol)
-    return RoofLines(tuple(hips), tuple(valleys), tuple(_ridges(axis, _inner_ends(hips + valleys, tol))))
+    if through:
+        ridges = _ridges_through(axis, ((x1, y1) for *_, x1, y1 in hips + valleys), tol)
+    else:
+        ridges = _ridges(axis, _inner_ends(hips + valleys, tol))
+    return RoofLines(tuple(hips), tuple(valleys), tuple(ridges))
 
 
 def _centre_lines(segments: NDArray[np.float64], size: float) -> NDArray[np.float64]:
@@ -275,7 +299,7 @@ def raster_roof_lines(png: bytes, crop: tuple[float, float, float, float]) -> di
     x, y, w, h = crop
     box = (x * width, y * height, (x + w) * width, (y + h) * height)
     size = min(box[2] - box[0], box[3] - box[1])
-    found = None if size <= 0 else roof_lines(_centre_lines(lsd(gray), size), box, snap=RASTER_SNAP)
+    found = None if size <= 0 else roof_lines(_centre_lines(lsd(gray), size), box, snap=RASTER_SNAP, through=True)
     return {"status": "degenerate"} if found is None else found.to_json(box)
 
 

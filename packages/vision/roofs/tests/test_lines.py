@@ -94,6 +94,24 @@ def test_corner_snap_tolerance(start: tuple[float, float], hips: int) -> None:
     assert counts(roof_lines(segs(moved), BOX)) == (hips, 0, 1)
 
 
+def test_steep_end_hips_are_hips() -> None:
+    """Mái Pháp đầu dốc 49°, sườn 30°: hip trên mặt bằng nghiêng ~63° (atan(tan 49° / tan 30°)) vẫn là hip."""
+    steep = [*RECT_EDGES, (0, 0, 25, 50), (0, 100, 25, 50), (200, 0, 175, 50), (200, 100, 175, 50), (25, 50, 175, 50)]
+    assert counts(roof_lines(segs(steep), BOX)) == (4, 0, 1)
+
+
+def test_ridge_running_past_the_hip_ends_counts_only_when_through() -> None:
+    """Nóc gộp với vạch gạch lợp thẳng hàng chạy quá điểm gặp hip: luật vector (nóc dừng ở đầu hip) không nhận, luật ảnh
+    (`through`) nhận và cắt nóc về đúng đoạn giữa hai đầu trong."""
+    long_ridge = [*HIP_ROOF[:-1], (20, 50, 180, 50)]
+    assert counts(roof_lines(segs(long_ridge), BOX)) == (4, 0, 0)
+    found = roof_lines(segs(long_ridge), BOX, through=True)
+    assert found is not None
+    assert [tuple(round(v) for v in line) for line in found.ridges] == [(50, 50, 150, 50)]
+    lone = roof_lines(segs([*RECT_EDGES, (20, 50, 180, 50)]), BOX, through=True)
+    assert counts(lone) == (0, 0, 0)
+
+
 def test_gable_roof_gives_no_hint() -> None:
     """Mái hai mái: nóc chạy suốt từ mép tới mép, không đường chéo → không đọc được gì (không đoán gable)."""
     found = read_box(segs([*RECT_EDGES, (0, 50, 200, 50)]), BOX)

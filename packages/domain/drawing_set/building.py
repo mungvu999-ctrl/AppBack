@@ -322,6 +322,17 @@ def _sloped_pitch(reading: RoofReading) -> Measured:
     return _assumed(_SLOPED_PITCH_DEG, "default")
 
 
+def _overhang(reading: RoofReading, *, flat: bool, imperial: bool) -> Measured:
+    """Độ vươn mái: mái bằng 0; số ghi trên bản vẽ ("ĐUA 900", NO-996) khi đọc được; còn lại theo quy ước của hệ đơn
+    vị (`_OVERHANG_MM`, độ tin quy ước)."""
+    if flat:
+        return Measured(value=0, confidence=_CONVENTION, source="convention")
+    found = reading.overhang
+    if found is None:
+        return Measured(value=_OVERHANG_MM[imperial], confidence=_CONVENTION, source="convention")
+    return Measured(value=found.mm, confidence=_READ, source=found.source, view_ids=found.view_ids)
+
+
 def _form_and_pitch(
     read: Measured | None,
     reading: RoofReading,
@@ -470,7 +481,7 @@ def _roofs(
         if found is None
         else Measured(value=found.material, confidence=_MATERIAL, source=found.source, view_ids=found.view_ids)
     )
-    overhang = Measured(value=0 if flat else _OVERHANG_MM[imperial], confidence=_CONVENTION, source="convention")
+    overhang = _overhang(reading, flat=flat, imperial=imperial)
     turns = Measured(value=0, confidence=_GUESS, source="convention")
 
     roofs: list[RoofSpec] = []

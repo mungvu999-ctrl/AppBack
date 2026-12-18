@@ -2,7 +2,7 @@
 
 import pytest
 
-from packages.domain.drawing_set.roof_reading import RoofReading, read_roof
+from packages.domain.drawing_set.roof_reading import OverhangRead, RoofReading, read_roof
 from packages.domain.drawing_set.tests.test_proposal import _section, _Text
 
 
@@ -141,3 +141,30 @@ def test_ambiguous_ratio_on_a_section_is_ignored() -> None:
     """`1:2`, `1:5` trên mặt cắt thường là tỉ lệ của chi tiết: không lấy làm độ dốc; trên hình mái thì vẫn lấy."""
     assert read_roof({}, [_section(("1:2", 100.0), ("1:5", 200.0))]).pitches == ()
     assert [p.slope.text for p in read_roof({"r0": _texts("1:2")}, [_section(("1:2", 100.0))]).pitches] == ["1:2"]
+
+
+@pytest.mark.parametrize(
+    ("line", "mm"),
+    [
+        ("+7.000, đua 900 tmen con-sơn gỗ", 900),  # OCR thật, mái Pháp can04
+        ("Đua 1000, trần gỗ dưới mái đua", 1000),
+        ("vươn mái 600 mm", 600),
+        ("TẤM MÁI ĐUA +7.500 DÀY 300", None),  # cốt của tấm mái phẳng, không phải độ vươn
+        ("MÁI ĐUA", None),
+        ("đua 50", None),  # ngoài dải
+        ("đua 9000", None),
+        ("đua 1.000,5", None),  # số thập phân, không phải mm
+    ],
+)
+def test_overhang_written_on_the_roof_plan(line: str, mm: int | None) -> None:
+    """Độ vươn ghi bằng chữ ("đua 900") trên mặt bằng mái: số mm trong dải, nguồn `roofPlan`, kèm hình (NO-996)."""
+    found = read_roof({"r0": _texts("MẶT BẰNG MÁI", line)}, []).overhang
+    assert found == (None if mm is None else OverhangRead(mm, "roofPlan", ("r0",)))
+
+
+def test_first_overhang_wins_and_sections_read_too() -> None:
+    """Mặt bằng mái đọc trước mặt cắt; mặt cắt một mình cũng cho độ vươn (nguồn `section`, không mã hình)."""
+    both = read_roof({"r0": _texts("đua 900")}, [_section(("ĐUA 1200", 200.0), ("+3.300", 600.0))])
+    assert both.overhang == OverhangRead(900, "roofPlan", ("r0",))
+    alone = read_roof({}, [_section(("ĐUA 1200", 200.0), ("+3.300", 600.0))])
+    assert alone.overhang == OverhangRead(1200, "section", ())

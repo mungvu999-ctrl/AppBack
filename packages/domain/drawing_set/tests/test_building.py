@@ -393,6 +393,12 @@ def test_set_without_roof_evidence_gets_a_default_flat_roof_and_a_question() -> 
     assert hits(proposal, "M-07") == [(("f1",), ())]
 
 
+def test_overhang_written_on_the_roof_plan_replaces_the_convention() -> None:
+    """Mặt bằng mái ghi "đua 900" (NO-996): độ vươn 900 mm, nguồn `roofPlan`, kèm hình, độ tin trị số ghi rõ."""
+    (roof,) = _roofed("i=30%", "+7.000, đua 900 tmen con-sơn gỗ").roofs
+    assert _measured(roof.overhang_mm) == (900, "roofPlan", 0.8, ("r0",))
+
+
 def test_roof_plan_slope_gives_a_sourced_pitch_and_an_unsure_form() -> None:
     """Mặt bằng mái ghi `i=30%`: độ dốc có nguồn và hình; dạng là quy ước (hai mái) nên M-18 hỏi, kèm hình mái."""
     proposal = _roofed("i=30%")

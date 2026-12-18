@@ -1,4 +1,4 @@
-"""Đọc chữ mái của cả bộ (NHA-05b, thiết kế §2.C Câu 6): độ dốc, vật liệu và chữ thoát nước.
+"""Đọc chữ mái của cả bộ (NHA-05b, thiết kế §2.C Câu 6): độ dốc, vật liệu, độ vươn và chữ thoát nước.
 
 Nguồn là chữ OCR của các hình mặt bằng mái và các mặt cắt. Mỗi nguồn cho nhiều nhất một trị số dốc; hai nguồn lệch nhau
 là việc của lớp trên (`building`, luật M-03). Trị số dốc là cả dòng chữ (`i=30%`), hoặc số độ / phần trăm nằm trong một
@@ -34,6 +34,10 @@ _ROOF_WORD: Final = re.compile(r"\b(?:MAI|NGOI|ROOF(?:ING)?)\b")
 # Biên hai đầu: "GÓC 135°" không phải 35°, "60°C" không phải 60°.
 _NOTED_SLOPE: Final = re.compile(r"(?<![\d.,])\d{1,2}(?:[.,]\d{1,2})?\s*[%°º](?!\w)")
 _DRAIN: Final = re.compile(r"\bDRAINS?\b|\bSCUPPERS?\b")
+# "ĐUA 900", "vươn mái 1000 mm": số mm ngay sau từ. "MÁI ĐUA +7.500" là cốt (dấu +, phần lẻ) nên không khớp.
+_OVERHANG: Final = re.compile(r"\b(?:DUA|VUON)(?: MAI)?(?: RA)? ?(\d{3,4})(?: ?MM)?(?!\d|[.,]\d)")
+_OVERHANG_MM: Final = (100, 2500)
+"""Dải độ vươn mái nhận được (mm): ngoài dải là số khác ghi cạnh chữ "đua" (cốt, kích thước tổng)."""
 _DRAIN_ROLES: Final = frozenset({"parapet", "gutter"})
 _DRAIN_FALL: Final = math.tan(math.radians(5))
 """Dốc tới 5° là dốc thoát nước (`i = 2%`) hay mái gần bằng: chỉ dùng khi nguồn không ghi độ dốc mái nào lớn hơn."""
@@ -61,6 +65,15 @@ class MaterialRead:
 
 
 @dataclass(frozen=True, slots=True)
+class OverhangRead:
+    """Độ vươn mái (mm) ghi bằng chữ trên một nguồn ("ĐUA 900"), kèm nguồn và hình."""
+
+    mm: int
+    source: RoofSource
+    view_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class RoofReading:
     """Những gì chữ của bộ nói về mái: độ dốc theo nguồn, vật liệu, có chữ thoát nước không, và các hình mái."""
 
@@ -68,6 +81,7 @@ class RoofReading:
     material: MaterialRead | None
     drains: bool
     roof_view_ids: tuple[str, ...]
+    overhang: OverhangRead | None = None
 
 
 def _rank(slope: Slope) -> tuple[bool, float]:
@@ -102,6 +116,13 @@ def _main_slope(reads: Sequence[PitchRead]) -> PitchRead | None:
     )
 
 
+def _overhang(folded: str) -> int | None:
+    """Số mm của độ vươn ghi trong một dòng chữ đã bỏ dấu, trong dải `_OVERHANG_MM`; không có → `None`."""
+    found = _OVERHANG.search(folded)
+    mm = None if found is None else int(found[1])
+    return mm if mm is not None and _OVERHANG_MM[0] <= mm <= _OVERHANG_MM[1] else None
+
+
 def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[SectionView]) -> RoofReading:
     """Đọc chữ mái từ các hình mặt bằng mái (`mã hình → chữ`) và các mặt cắt.
 
@@ -114,6 +135,7 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
     pages += [("section", (), section.texts) for section in sections]
     found: dict[RoofSource, list[PitchRead]] = {source: [] for source in _SOURCES}
     material: MaterialRead | None = None
+    overhang: OverhangRead | None = None
     drains = False
     for source, view_ids, texts in pages:
         ground = max((mark.y for mark in levels_from_texts(texts)), default=math.inf)
@@ -129,6 +151,8 @@ def read_roof(roof_views: Mapping[str, Sequence[OcrText]], sections: Sequence[Se
             name = next((name for name, pattern in _MATERIALS if pattern.search(folded)), None)
             if material is None and name is not None:
                 material = MaterialRead(name, source, view_ids)
+            if overhang is None and (mm := _overhang(folded)) is not None:
+                overhang = OverhangRead(mm, source, view_ids)
             drains = drains or level_role(item.text) in _DRAIN_ROLES or _DRAIN.search(folded) is not None
     pitches = tuple(main for source in _SOURCES if (main := _main_slope(found[source])) is not None)
-    return RoofReading(pitches, material, drains, tuple(roof_views))
+    return RoofReading(pitches, material, drains, tuple(roof_views), overhang)

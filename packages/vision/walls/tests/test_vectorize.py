@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+from skimage.morphology import skeletonize
 
 from packages.vision.walls.types import VectorizeResult, WallSegment
 from packages.vision.walls.vectorize import (
@@ -25,6 +26,7 @@ from packages.vision.walls.vectorize import (
     _off_node,
     _seated,
     _Seg,
+    _skeletonize,
     _straighten_jogs,
     keep_longest,
     vectorize,
@@ -879,3 +881,42 @@ def test_finalise__sagitta_shrinks_with_a_chord_clamped_into_the_image() -> None
     (wall,), _ = _finalise([arc], (200, 300))
     assert wall.start == (0.0, 50.0)
     assert abs(wall.sagitta_px) == 30.0
+
+
+def _old_skeletonize(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Bản tham chiếu: `_skeletonize` trước khi cắt theo khung bao nét (ec6d40d6), để so trùng từng điểm."""
+    thinned = skeletonize(  # type: ignore[no-untyped-call]  # skimage chưa có chú kiểu
+        np.array(mask, dtype=np.bool_),
+        method="zhang",
+    )
+    return np.asarray(thinned, dtype=np.bool_)
+
+
+def _skeleton_masks() -> list[NDArray[np.bool_]]:
+    """Mặt nạ biên và ngẫu nhiên: rỗng, đầy, một điểm (giữa và góc), 1xN, nét chạm bốn mép, nhiễu, tường vẽ."""
+    rng = np.random.default_rng(20261218)
+    masks = [np.zeros((40, 60), dtype=np.bool_), np.ones((40, 60), dtype=np.bool_), np.ones((1, 30), dtype=np.bool_)]
+    for y, x in ((20, 30), (0, 0), (39, 59)):
+        dot = np.zeros((40, 60), dtype=np.bool_)
+        dot[y, x] = True
+        masks.append(dot)
+    border = np.zeros((50, 70), dtype=np.bool_)
+    border[:6, :] = border[-6:, :] = border[:, :6] = border[:, -6:] = True
+    masks.append(border)
+    masks += [rng.random((int(rng.integers(1, 120)), int(rng.integers(1, 120)))) < p for p in (0.1, 0.5, 0.9)]
+    walls = _canvas()
+    for _ in range(12):
+        x0, y0, x1, y1 = (int(v) for v in rng.integers(-40, 440, 4))
+        cv2.line(walls, (x0, y0), (x1, y1), 255, int(rng.integers(1, 20)))
+    masks.append(walls > 0)
+    return masks
+
+
+@pytest.mark.parametrize("index", range(11))
+def test_skeletonize__identical_to_full_image_reference(index: int) -> None:
+    """Cắt theo khung bao nét cho đúng từng điểm như làm mỏng trên cả ảnh, kể cả nét chạm mép ảnh."""
+    mask = _skeleton_masks()[index]
+    mask.flags.writeable = False
+    new, old = _skeletonize(mask), _old_skeletonize(mask)
+    assert new.dtype == old.dtype == np.bool_
+    assert np.array_equal(new, old)

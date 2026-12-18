@@ -168,12 +168,23 @@ def _skeletonize(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
 
     Chép sang bộ đệm ghi được vì `skeletonize` ghi tại chỗ, còn mặt nạ đáp án của
     `render_plan` là mảng chỉ đọc.
+
+    Chỉ làm mỏng khung bao nét + 1 px (kẹp trong ảnh), rồi dán lại vào mảng 0: Zhang-Suen xoá điểm
+    song song theo lân cận 3x3, coi ngoài ảnh là 0, và không bao giờ bật điểm nền — ngoài khung bao
+    luôn là 0 nên mọi lân cận trong khung giống hệt trên ảnh đầy, kết quả trùng từng điểm.
     """
+    skeleton = np.zeros(mask.shape, dtype=np.bool_)
+    rows, cols = np.nonzero(np.any(mask, axis=1))[0], np.nonzero(np.any(mask, axis=0))[0]
+    if rows.size == 0:
+        return skeleton
+    r0, r1 = max(int(rows[0]) - 1, 0), int(rows[-1]) + 2
+    c0, c1 = max(int(cols[0]) - 1, 0), int(cols[-1]) + 2
     thinned = skeletonize(  # type: ignore[no-untyped-call]  # skimage chưa có chú kiểu
-        np.array(mask, dtype=np.bool_),
+        np.array(mask[r0:r1, c0:c1], dtype=np.bool_),
         method="zhang",
     )
-    return np.asarray(thinned, dtype=np.bool_)
+    skeleton[r0:r1, c0:c1] = thinned
+    return skeleton
 
 
 def _validate(mask: NDArray[np.bool_]) -> None:

@@ -4,8 +4,11 @@ from collections.abc import Sequence
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from apps.ml.objects.detector import (
+    _EMPTY_CANDIDATES,
+    _MIN_BOX_SIDE_PX,
     COCO_CONFIDENCE_MIN,
     CONFIDENCE_MIN,
     LABEL_CONFIDENCE_MIN,
@@ -357,3 +360,81 @@ def test_merge_candidates__no_labels_keeps_cross_label_pairs() -> None:
     """Không truyền `labels` (đánh giá mAP, test cũ) → không khử trùng khác nhãn."""
     rows = [((100.0, 100.0, 200.0, 200.0), 3, 0.9, _TILE), ((105.0, 105.0, 205.0, 205.0), 4, 0.6, _TILE)]
     assert len(merge_candidates(_candidates(rows), page_w=640, page_h=640)) == 2
+
+
+def _old_decode_tile(
+    output: NDArray[np.float32],
+    window: Window,
+    labels: tuple[DetectionLabel | None, ...],
+    thresholds: NDArray[np.float64] | None = None,
+) -> _Candidates:
+    """Bản tham chiếu: `decode_tile` trước khi argmax trên float32 (ec6d40d6), để so trùng từng bit."""
+    arr = output[0].T.astype(np.float64)
+    class_scores = arr[:, 4:]
+    none_mask = np.array([label is None for label in labels], dtype=bool)
+    if tuple(labels) != COCO_LABELS:
+        class_scores = np.where(none_mask[None, :], -np.inf, class_scores)
+    classes = class_scores.argmax(axis=1)
+    scores = class_scores[np.arange(classes.shape[0]), classes]
+    per_class = label_thresholds(labels) if thresholds is None else thresholds
+    keep = (scores >= per_class[classes]) & ~none_mask[classes]
+    if not np.any(keep):
+        return _EMPTY_CANDIDATES
+    cx, cy, w, h = arr[keep, 0], arr[keep, 1], arr[keep, 2], arr[keep, 3]
+    x1, y1 = cx - w / 2 + window.x, cy - h / 2 + window.y
+    x2, y2 = cx + w / 2 + window.x, cy + h / 2 + window.y
+    finite = np.isfinite(x1) & np.isfinite(y1) & np.isfinite(x2) & np.isfinite(y2)
+    inner_x1, inner_y1 = float(window.x), float(window.y)
+    inner_x2, inner_y2 = float(window.x + window.width), float(window.y + window.height)
+    x1c, x2c = np.clip(x1, inner_x1, inner_x2), np.clip(x2, inner_x1, inner_x2)
+    y1c, y2c = np.clip(y1, inner_y1, inner_y2), np.clip(y2, inner_y1, inner_y2)
+    valid = finite & (x2c - x1c >= _MIN_BOX_SIDE_PX) & (y2c - y1c >= _MIN_BOX_SIDE_PX)
+    if not np.any(valid):
+        return _EMPTY_CANDIDATES
+    boxes = np.stack([x1c, y1c, x2c, y2c], axis=1)[valid]
+    n = boxes.shape[0]
+    tile_row = np.array([window.x, window.y, window.width, window.height], dtype=np.float64)
+    return _Candidates(
+        boxes=boxes,
+        scores=scores[keep][valid],
+        classes=classes[keep][valid].astype(np.int64),
+        tiles=np.tile(tile_row, (n, 1)),
+    )
+
+
+def _assert_same_candidates(new: _Candidates, old: _Candidates) -> None:
+    """Hai bộ ứng viên trùng từng bit: cùng dtype, cùng hình, cùng mẫu bit (NaN/±0 cũng phải khớp)."""
+    for field in ("boxes", "scores", "classes", "tiles"):
+        a, b = getattr(new, field), getattr(old, field)
+        assert a.dtype == b.dtype, field
+        assert a.shape == b.shape, field
+        assert np.array_equal(a.view(np.uint64), b.view(np.uint64)), field
+
+
+_RANDOM_LABEL_SETS: tuple[tuple[DetectionLabel | None, ...], ...] = (
+    ("door",),
+    ("door", None, "chair"),
+    (None, "chair"),
+    COCO_LABELS,
+)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_decode_tile__bit_identical_to_reference(seed: int) -> None:
+    """Đầu ra ngẫu nhiên (điểm hoà, NaN, ±vô cực, hộp tràn mép, ngưỡng thấp/mặc định): trùng từng bit bản cũ."""
+    rng = np.random.default_rng(seed)
+    labels = _RANDOM_LABEL_SETS[seed % len(_RANDOM_LABEL_SETS)]
+    anchors = int(rng.integers(0, 400))
+    output = np.empty((1, 4 + len(labels), anchors), dtype=np.float32)
+    output[0, :2] = rng.uniform(-50, 700, (2, anchors))
+    output[0, 2:4] = rng.uniform(0, 300, (2, anchors))
+    # Điểm lượng tử thô để sinh nhiều anchor hoà điểm giữa các lớp.
+    output[0, 4:] = rng.integers(0, 21, (len(labels), anchors)) / np.float32(20)
+    specials = np.array([np.nan, np.inf, -np.inf, -0.0], dtype=np.float32)
+    holes = rng.random(output.shape) < 0.01
+    output[holes] = rng.choice(specials, int(holes.sum()))
+    window = Window(int(rng.integers(0, 2000)), int(rng.integers(0, 2000)), int(rng.integers(1, 641)), 640)
+    thresholds = None if seed % 2 else label_thresholds(labels, 0.05)
+    _assert_same_candidates(
+        decode_tile(output, window, labels, 640, thresholds), _old_decode_tile(output, window, labels, thresholds)
+    )

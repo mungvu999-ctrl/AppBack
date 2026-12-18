@@ -47,6 +47,7 @@ from apps.api.spatial_read.wire import (
     layer_out,
 )
 from packages.core.error_codes import NOT_FOUND
+from packages.core.gather import gather_in_order
 from packages.db.models.drawings import DrawingRow
 from packages.db.models.floors import FloorRow
 
@@ -183,11 +184,12 @@ async def spatial_read_detected_geometry(
     run = await detected.latest_run(db, floor.pk)
     walls_bytes = objects_bytes = None
     if run is not None:
-        walls_bytes = await detected.read_artifact(
-            storage, project_id=project_id, floor_id=floor_id, run=run, step="wallSegmentation"
-        )
-        objects_bytes = await detected.read_artifact(
-            storage, project_id=project_id, floor_id=floor_id, run=run, step="openingAndFurnitureDetection"
+        # Hai lượt đọc song song; cả hai hỏng thì lỗi của `walls` thắng như khi đọc tuần tự.
+        walls_bytes, objects_bytes = await gather_in_order(
+            detected.read_artifact(storage, project_id=project_id, floor_id=floor_id, run=run, step="wallSegmentation"),
+            detected.read_artifact(
+                storage, project_id=project_id, floor_id=floor_id, run=run, step="openingAndFurnitureDetection"
+            ),
         )
     walls = detected.parse_walls(walls_bytes)
     stored = await load_document(db, floor.pk)

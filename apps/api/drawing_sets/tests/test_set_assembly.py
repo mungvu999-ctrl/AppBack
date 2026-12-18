@@ -35,7 +35,7 @@ from packages.db.models.projects import Project
 from packages.db.settings import DatabaseSettings, reset_database_settings_cache
 from packages.domain.drawing_set.assembly import roof_id
 from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, Measured, RoofSpec
-from packages.domain.spatial.model import Roof, Room, SpatialLayer
+from packages.domain.spatial.model import Point, Roof, Room, Segment, SpatialLayer
 from packages.messaging.schedules import schedule_entries
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.drawing_sets import make_drawing_set, make_set_file, make_set_view
@@ -925,10 +925,12 @@ async def test_assemble_floor_skips_work_that_vanished_after_selection(
 
 
 # ---------------------------------------------------------------- build_roof (không DB)
-def _built(layer: SpatialLayer, plan: _Plan) -> tuple[Roof | str, tuple[Any, ...]]:
+def _built(layer: SpatialLayer, plan: _Plan, *, leaky: bool = False) -> tuple[Roof | str, tuple[Any, ...]]:
     """`build_roof` cho tầng `L-0000000001` cao 3000 với `RoofSpec` của `plan`."""
     level = LevelSpec(level_ref="V1", elevation_mm=_measured(0), height_mm=_measured(3000))
-    return build_roof(layer, _spec("V1", plan), level, own_id=roof_id(1), level_id="L-0000000001", height_mm=3000)
+    return build_roof(
+        layer, _spec("V1", plan), level, own_id=roof_id(1), level_id="L-0000000001", height_mm=3000, leaky=leaky
+    )
 
 
 def test_build_roof_covers_an_l_shape_with_two_gable_faces() -> None:
@@ -992,6 +994,18 @@ def test_build_roof_leaves_terraces_and_balconies_unroofed(name: str, width_m: f
 def test_build_roof_refuses_floors_it_cannot_roof(layer: SpatialLayer, plan: _Plan, expected: str) -> None:
     """M-01/M-15: không tường, không phòng có mái che → `NO_WALLS`; hình hay thông số không dựng nổi → vẽ tay."""
     assert _built(layer, plan) == (expected, ())
+
+
+def test_build_roof_on_a_leaky_floor_needs_walls_under_the_outline() -> None:
+    """M-15: lượt báo tường hở vẫn có mái khi đường bao nằm trên tường; phòng không có tường quanh thì vẽ tay."""
+    points = [Point(x=x, y=y) for x, y in RECT]
+    walls = tuple(
+        make_wall(LEVEL, entity_id=f"W-TESTWALL0{i}").model_copy(update={"centreline": Segment(start=start, end=end)})
+        for i, (start, end) in enumerate(zip(points, [*points[1:], points[0]], strict=True))
+    )
+    walled = SpatialLayer(walls=walls, openings=(), rooms=(_room(LEVEL, RECT),), furniture=())
+    assert isinstance(_built(walled, _Plan(), leaky=True)[0], Roof)
+    assert _built(_layer(LEVEL, _room(LEVEL, RECT)), _Plan(), leaky=True) == ("ROOF_SHAPE_COMPLEX", ())
 
 
 def test_build_roof_puts_a_flat_roof_on_an_l_shaped_floor() -> None:

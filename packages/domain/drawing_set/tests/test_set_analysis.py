@@ -139,6 +139,34 @@ def test_plan_titles_give_storeys() -> None:
     assert [g.page for g in guesses] == [0, 1, 2]
 
 
+def _bordered_page(drawn: str, named: str, main_width: int = 1500) -> PageReading:
+    """Tờ 2000x1200: hình chính bên trái có nhãn `drawn`, khung tên bên phải có ô "TÊN BẢN VẼ" ghi `named` canh giữa."""
+    texts = [line(drawn, (700, 900, 900, 925)), line("+3.600", (1300, 500, 1370, 520))]
+    texts += [line("TEN BAN VE", (1510, 1000, 1590, 1020)), line(named, (1700, 1030, 1850, 1060))]
+    return PageReading((2000, 1200), [((0, 0, main_width, 1200), 0.9), ((1500, 0, 2000, 1200), 0.9)], texts)
+
+
+@pytest.mark.parametrize(
+    ("drawn", "named", "kind", "title"),
+    [
+        ("san tang 1", "MATCATB-B", "section", "MAT CAT B-B"),
+        ("san tang 1", "MAT DU'NG CHiNH", "elevation", "MAT DUNG CHINH"),
+        ("MAT CAT A-A", "MAT DUNG DONG", "section", "MAT CAT A-A"),
+        ("san tang 1", "GHI CHU", "plan", "san tang 1"),
+    ],
+)
+def test_main_view_without_heading_takes_title_block_name(drawn: str, named: str, kind: str, title: str) -> None:
+    """Hình chính chỉ có nhãn cốt "sàn tầng 1" lấy tên ở khung tên (kể cả chữ OCR dính); có tên thật, hay khung tên
+    không nêu loại hình, thì giữ tên của hình."""
+    main = guess_views([_bordered_page(drawn, named)])[0]
+    assert (main.kind, main.title_text) == (kind, title)
+
+
+def test_small_view_keeps_its_own_title() -> None:
+    """Hình dưới nửa trang (tờ nhiều hình) không lấy tên chung của khung tên."""
+    assert guess_views([_bordered_page("san tang 1", "MAT CAT B-B", main_width=950)])[0].title_text == "san tang 1"
+
+
 def test_view_code_lands_in_machine_only_when_the_title_has_one() -> None:
     """NHA-13: mã hình của tên (`A-A`, `TRỤC 1-5`) vào `machine.viewCode`; tên không có mã thì không có khoá."""
     cut, axis, plain = guess_views(

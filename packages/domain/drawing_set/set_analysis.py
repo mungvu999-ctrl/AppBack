@@ -38,7 +38,7 @@ from packages.domain.drawing_set.proposal import (
 from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.storeys import StoreyLabel
 from packages.domain.drawing_set.title_block import TitleBlock, read_title_block
-from packages.domain.drawing_set.titles import Kind, pick_title
+from packages.domain.drawing_set.titles import Kind, PickedTitle, is_heading, pick_title, sheet_title
 from packages.domain.drawing_set.view_code import view_code
 
 NOT_PLAN_SURE: Final = 0.8
@@ -69,6 +69,9 @@ _WIRE_KIND: Final[dict[PageKind, Kind]] = {
     "other": "other",
 }
 """Loại K-14 → loại trên dây (7 giá trị N52): `cover` (bìa, mục lục) không có trên dây → "other"."""
+
+_MAIN_VIEW: Final = 0.5
+"""Hình chiếm từ nửa trang là hình mà khung tên nói tới; ở tờ nhiều hình, khung tên chỉ ghi tên chung."""
 
 type Box = tuple[float, float, float, float]
 
@@ -221,14 +224,26 @@ def _questions(kind: Kind, confidence: float) -> list[str]:
     return [NOT_A_PLAN] if kind != "plan" and confidence < NOT_PLAN_SURE else []
 
 
-def _guess(view: _View, page_size: tuple[int, int], block: dict[str, Any]) -> ViewGuess:
+def _title(view: _View, page: PageReading) -> PickedTitle:
+    """Tên hình từ chữ của nó; hình chính của tờ (>= `_MAIN_VIEW` trang) không có tên hình thật thì lấy tên ở khung tên.
+
+    Khung tên là một khung khác nên hình không thấy chữ của nó: OCR sót tên dưới hình thì nhãn cốt cao ("sàn tầng 1",
+    "mép mái hiên") thành tên, mặt đứng thành mặt bằng (16 tờ ở 8 bộ ảnh, changes/KIEM-8-CAN-ANH).
+    """
+    own = pick_title(view.texts, view.size)
+    if is_heading(own.text) or _area_ratio(view.box, page.size) < _MAIN_VIEW:
+        return own
+    return sheet_title(page.texts) or own
+
+
+def _guess(view: _View, page: PageReading, block: dict[str, Any]) -> ViewGuess:
     """Đề xuất loại + tên của một hình (chưa có tầng)."""
-    crop = _crop(view, page_size)
+    crop = _crop(view, page.size)
     machine: dict[str, Any] = {"split": {"score": view.score}, "titleBlock": block, "read": view.read}
     if not view.texts:
         machine |= {"kind": "other", "kindConfidence": 0.0, "reason": "NO_TEXT", "cues": [], "questions": [NO_TEXT]}
         return ViewGuess(view.page, crop, "other", 0.0, machine=machine)
-    picked = pick_title(view.texts, view.size)
+    picked = _title(view, page)
     result = classify_page(view.texts, view.size, picked=picked)
     kind, confidence = _WIRE_KIND[result.kind], result.confidence
     machine |= {
@@ -275,7 +290,7 @@ def solve_set(pages: Sequence[PageReading]) -> tuple[list[ViewGuess], dict[int, 
     kept = level_texts(texts, unit_system(units)[0])
     views = [replace(view, texts=tuple(own)) for view, own in zip(views, kept, strict=True)]
     blocks = [_block(read_title_block(page.texts)) if page.read else {} for page in pages]
-    guesses = [_guess(view, pages[view.page].size, blocks[view.page]) for view in views]
+    guesses = [_guess(view, pages[view.page], blocks[view.page]) for view in views]
     plans = [(i, view) for i, (view, guess) in enumerate(zip(views, guesses, strict=True)) if guess.kind == "plan"]
     if not plans:
         return guesses, {}, units

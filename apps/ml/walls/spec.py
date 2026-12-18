@@ -55,9 +55,14 @@ def to_model_input(tile: NDArray[np.uint8]) -> NDArray[np.float32]:
 
     Đúng chuẩn hoá ImageNet mà B6-04a dùng lúc huấn luyện (khối [2]); đổi `IMAGE_MEAN`/
     `IMAGE_STD` là đổi hợp đồng model, không phải tinh chỉnh nội bộ của bước này.
+
+    Đổi trục trên uint8 rồi tính tại chỗ: mỗi phần tử vẫn đúng chuỗi float32 `/255 - mean / std`
+    như trước nên trùng từng bit, chỉ bớt các bản sao trung gian.
     """
-    mean = np.asarray(IMAGE_MEAN, dtype=np.float32)
-    std = np.asarray(IMAGE_STD, dtype=np.float32)
-    normalized = (tile.astype(np.float32) / 255.0 - mean) / std
-    chw = np.transpose(normalized, (2, 0, 1))
-    return chw[np.newaxis, ...].astype(np.float32)
+    mean = np.asarray(IMAGE_MEAN, dtype=np.float32)[:, None, None]
+    std = np.asarray(IMAGE_STD, dtype=np.float32)[:, None, None]
+    chw = np.transpose(tile, (2, 0, 1)).astype(np.float32, order="C")
+    chw /= np.float32(255)
+    chw -= mean
+    chw /= std
+    return chw[np.newaxis, ...]

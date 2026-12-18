@@ -28,6 +28,15 @@ INFER_TASKS: Mapping[ModelFamily, str] = MappingProxyType(
 )
 """Tên task suy luận theo họ model (BE-00 §7 đặt tên task, K34: không chord/group/chain)."""
 
+DISPATCH_ORDER: Final[tuple[ModelFamily, ...]] = (
+    "dimensionReading",
+    "wallSegmentation",
+    "openingAndFurnitureDetection",
+)
+"""Thứ tự gửi lên `ml.infer` (hàng FIFO): bước dài nhất trước (LPT, PERF-20). Log f14 18/12, 12 lượt: bước chữ
+(~5,5 s) luôn bắt đầu sau khi tường (~2,9 s) và đồ đạc (~1,4 s) xong, vì `ml` chỉ chạy 2 task một lúc; gửi nó trước
+thì tường và đồ đạc chạy nối nhau bên cạnh nó. Chỉ đổi thứ tự, không đổi task hay payload nào."""
+
 MULTISTOREY_MIN_FLOORS: Final = 2
 """Số tầng (sống, không phải mặt cắt) từ đó dự án là nhà nhiều tầng và bước đồ đạc bật lớp `stair` (NHA-54)."""
 
@@ -67,9 +76,10 @@ def queue_infer(
     closure bắt giá trị theo tham số mặc định (không bắt biến vòng lặp `family` muộn, K18).
     """
     queued: list[ModelFamily] = []
-    for family, step in FAMILY_STEP.items():
+    for family in DISPATCH_ORDER:
         if family in pins.used:
             continue
+        step = FAMILY_STEP[family]
         payload = InferStepPayload(
             run_id=pins.run_id,
             step=family,

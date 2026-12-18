@@ -10,8 +10,9 @@ Trang bản vẽ rộng hơn nhiều so với khổ bộ dò quen chạy, nên �
 `DET_TILE_PX` chồng `DET_OVERLAP_PX`: chữ nằm vắt mép **trong** của lát bị bỏ ở lát đó
 và được lát bên cạnh bắt trọn; phần chồng sinh tứ giác trùng, gộp theo IoU hộp bao.
 
-Mọi lượt chạy đều CPU (`load_onnx` đã ép `CPUExecutionProvider`, bộ dò cấu hình
-`use_cuda: false`) — không bao giờ lấy khoá `gpu:0`.
+Bộ dò luôn chạy CPU (`use_cuda: false`): đo PERF-20, bản CUDA lệch 10/557 tứ giác so với CPU và mỗi tiến trình
+cần thêm ~1,2 GB VRAM. Bộ nhận dạng chạy theo `ML_DEVICE` qua `load_onnx`, từng ô một: đọc theo mẻ trên CUDA nhanh
+~3 lần nhưng đổi 1/9704 chuỗi so với CPU trên 97 trang (ô sát ranh giới argmax CTC, biên 1,6e-4), nên đã bỏ.
 """
 
 import math
@@ -163,6 +164,25 @@ def _tiles(width: int, height: int) -> list[tuple[int, int, int, int]]:
     ]
 
 
+_UINT8_LEVELS: Final = np.arange(256, dtype=np.uint8).reshape(1, 256, 1).repeat(3, axis=2)
+
+
+def _det_input(detector: TextDetector, tile: RgbImage) -> NDArray[np.float32] | None:
+    """Tensor `(1, 3, H, W)` của bộ dò, trùng từng bit với `DetPreProcess.__call__` của wheel.
+
+    `normalize` của wheel tính từng điểm ảnh riêng rẽ trên ảnh uint8 đã co, nên giá trị ra chỉ phụ thuộc mức
+    uint8 và kênh: tính nó **một lần** cho cả 256 mức bằng chính `normalize` rồi tra bảng (PERF-20; miền vào hữu
+    hạn nên test so hết 256 x 3 giá trị). Nhanh ~2,7 lần so với dựng mảng float64 cỡ cả lát rồi ép về float32.
+    """
+    preprocess = detector.get_preprocess(max(tile.shape[:2]))
+    resized = preprocess.resize(tile)
+    if resized is None:
+        return None
+    table = np.asarray(preprocess.normalize(_UINT8_LEVELS), dtype=np.float32)[0].T  # (3, 256)
+    channels = np.asarray(resized, dtype=np.uint8)
+    return np.stack([table[channel][channels[:, :, channel]] for channel in range(3)])[np.newaxis]
+
+
 def _detect_tile(detector: TextDetector, tile: RgbImage) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Tứ giác `(N, 4, 2)` và điểm dò của một lát, toạ độ trong lát.
 
@@ -170,7 +190,7 @@ def _detect_tile(detector: TextDetector, tile: RgbImage) -> tuple[NDArray[np.flo
     vứt mảng điểm dò đi, mà luật gộp trùng ở đây cần giữ tứ giác điểm cao hơn.
     """
     empty = (np.empty((0, 4, 2), dtype=np.float32), np.empty(0, dtype=np.float32))
-    prepared = detector.get_preprocess(max(tile.shape[:2]))(tile)
+    prepared = _det_input(detector, tile)
     if prepared is None:
         return empty
     quads, scores = detector.postprocess_op(detector.infer(prepared)[0], tile.shape[:2])

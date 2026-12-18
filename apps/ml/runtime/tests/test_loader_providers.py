@@ -39,11 +39,11 @@ def test_cuda_session_error_falls_back_to_cpu(
     """Tạo phiên CUDA ném lỗi → cảnh báo một lần, phiên trả về chạy CPU."""
     real = ort.InferenceSession
 
-    def fake(data: bytes, *, sess_options: Any, providers: list[str]) -> Any:
+    def fake(data: bytes, *, sess_options: Any, providers: list[str], provider_options: Any = None) -> Any:
         """Ném như ORT thiếu libcudnn khi có CUDA trong `providers`, không thì phiên thật."""
         if "CUDAExecutionProvider" in providers:
             raise RuntimeError("libcudnn.so.9: cannot open shared object file")
-        return real(data, sess_options=sess_options, providers=providers)
+        return real(data, sess_options=sess_options, providers=providers, provider_options=provider_options)
 
     monkeypatch.setattr(ort, "InferenceSession", fake)
     with caplog.at_level(logging.INFO, logger=loader.__name__):
@@ -87,6 +87,23 @@ def test_preload_missing_or_failing_is_harmless(
     with caplog.at_level(logging.WARNING, logger=loader.__name__):
         loader._preload_cuda_dlls()
     assert any("preload_dlls" in r.getMessage() for r in caplog.records)
+
+
+def test_cuda_session_turns_tf32_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PERF-20: phiên CUDA xin `use_tf32=0` (TF32 đổi chữ đọc ra so với CPU); provider CPU không nhận tuỳ chọn nào."""
+    seen: list[Any] = []
+    real = ort.InferenceSession
+
+    def fake(data: bytes, *, sess_options: Any, providers: list[str], provider_options: Any = None) -> Any:
+        """Ghi lại providers và tuỳ chọn; lượt CUDA ném để `_session` lùi về phiên CPU thật."""
+        seen.append((providers, provider_options))
+        if "CUDAExecutionProvider" in providers:
+            raise RuntimeError("không có GPU trong test")
+        return real(data, sess_options=sess_options, providers=providers)
+
+    monkeypatch.setattr(ort, "InferenceSession", fake)
+    loader._session(add_model().SerializeToString(), 1, CUDA_PROVIDERS)
+    assert seen[0] == (["CUDAExecutionProvider", "CPUExecutionProvider"], [{"use_tf32": "0"}, {}])
 
 
 @pytest.mark.gpu

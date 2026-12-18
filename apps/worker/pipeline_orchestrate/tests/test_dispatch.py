@@ -13,7 +13,7 @@ from typing import cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.worker.pipeline_orchestrate.dispatch import INFER_TASKS, is_multistorey, queue_infer
+from apps.worker.pipeline_orchestrate.dispatch import DISPATCH_ORDER, INFER_TASKS, is_multistorey, queue_infer
 from apps.worker.pipeline_orchestrate.keys import run_prefix
 from apps.worker.pipeline_orchestrate.pins import RunPins
 from apps.worker.pipeline_orchestrate.tests._helpers import LEVEL_ID, ML_QUEUE
@@ -89,6 +89,23 @@ async def test_queue_infer_sends_all_three_when_used_is_empty(db_session: AsyncS
         assert item["vectors_key"] == vectors_key
         assert item["detect_stairs"] is False
         assert cast("dict[str, object]", item["model"])["family"] == family
+
+
+def test_dispatch_order_covers_every_family_once() -> None:
+    """Thứ tự gửi là một hoán vị của `MODEL_FAMILIES`: không họ nào bị bỏ hay gửi hai lần."""
+    assert sorted(DISPATCH_ORDER) == sorted(MODEL_FAMILIES)
+    assert len(set(DISPATCH_ORDER)) == len(DISPATCH_ORDER)
+
+
+async def test_queue_infer_sends_longest_step_first(db_session: AsyncSession, broker: SyncRedis) -> None:
+    """PERF-20: thông điệp vào hàng theo `DISPATCH_ORDER`, bước chữ (dài nhất) được lấy ra đầu tiên."""
+    run_id = new_id("run", SystemClock())
+    prefix, page_key = _scene(run_id)
+    queue_infer(db_session, pins=_pins(run_id=run_id), run_prefix=prefix, page_key=page_key, width_px=16, height_px=12)
+    await db_session.commit()
+    await after_commit_idle(db_session)
+    newest_first = [item["step"] for item in queued_payloads(broker, ML_QUEUE)]
+    assert newest_first[::-1] == list(DISPATCH_ORDER)
 
 
 async def test_queue_infer_skips_families_already_used(db_session: AsyncSession, broker: SyncRedis) -> None:

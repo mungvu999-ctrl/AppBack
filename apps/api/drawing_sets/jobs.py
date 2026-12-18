@@ -55,7 +55,14 @@ from packages.ml_contracts.drawing_sets import DRAWING_SET_READ_TASK, READ_BUDGE
 from packages.storage.keys import drawing_set_page, drawing_set_page_text
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.storage.settings import open_worker_storage
-from packages.vision.preprocess import DEFAULT_MAX_PIXELS, VisionError, encode_png, load_raster_fit, render_pdf_page
+from packages.vision.preprocess import (
+    DEFAULT_MAX_PIXELS,
+    RgbImage,
+    VisionError,
+    encode_png,
+    load_raster_fit,
+    render_pdf_page,
+)
 from packages.vision.preprocess.pdf_text import pdf_page_texts
 
 _log: Final = logging.getLogger(__name__)
@@ -147,11 +154,16 @@ def render_page(kind: str, data: bytes, index: int, file_id: str) -> tuple[bytes
     `PAGE_DECODE_MAX_PIXELS` mới bị từ chối. Ảnh không có lớp chữ. `file_id` chỉ để ghi log. Công khai vì thước
     Mức 3 (`tools/bench/muc3/readings.py`) dựng ảnh trang bằng đúng hàm này (NO-589).
     """
+    image, text_layer = _raster_page(kind, data, index, file_id)
+    return encode_png(image), text_layer
+
+
+def _raster_page(kind: str, data: bytes, index: int, file_id: str) -> tuple[RgbImage, bytes | None]:
+    """Nửa đầu của `render_page`: ảnh trang và lớp chữ (mọi lời gọi PDFium), chưa nén PNG."""
     if kind != "pdf":
-        image = load_raster_fit(data, max_pixels=PAGE_MAX_PIXELS, decode_max_pixels=PAGE_DECODE_MAX_PIXELS)
-        return encode_png(image), None
+        return load_raster_fit(data, max_pixels=PAGE_MAX_PIXELS, decode_max_pixels=PAGE_DECODE_MAX_PIXELS), None
     image = render_pdf_page(data, index, max_pixels=PAGE_MAX_PIXELS)
-    return encode_png(image), _text_layer(data, index, image.width_px, image.height_px, file_id)
+    return image, _text_layer(data, index, image.width_px, image.height_px, file_id)
 
 
 def _text_layer(data: bytes, index: int, width_px: int, height_px: int, file_id: str) -> bytes | None:
@@ -184,21 +196,58 @@ async def _write_pages(storage: ObjectStorage, project_id: str, set_id: str, fil
     except _MissingOriginalError:
         _log.warning("drawing_set_original_missing", extra={"set_id": set_id, "file_id": file.id})
         return []
+    order = iter(range(file.page_count if file.sniffed_kind == "pdf" else 1))
+
+    def start(index: int | None) -> tuple[int, asyncio.Future[tuple[RgbImage, bytes | None]]] | None:
+        """Bắt đầu dựng trang `index` ở luồng phụ (`None` → hết trang, không dựng gì)."""
+        if index is None:
+            return None
+        return index, asyncio.ensure_future(asyncio.to_thread(_raster_page, file.sniffed_kind, data, index, file.id))
+
+    # PERF: dựng trang k+1 (PDFium, vốn tuần tự dưới `PDF_LOCK`) chồng lên nén PNG + ghi kho của trang k — tối đa hai
+    # trang trong tay. Trang k+1 chỉ bắt đầu khi trang k đã dựng xong (lỗi khác `VisionError` của trang k thì không
+    # bắt đầu), và lỗi của trang k luôn nổi lên trước kết quả của k+1: đúng thứ tự lỗi và byte PNG của vòng tuần tự.
     written: list[int] = []
-    for index in range(file.page_count if file.sniffed_kind == "pdf" else 1):
-        try:
-            png, text_layer = await asyncio.to_thread(render_page, file.sniffed_kind, data, index, file.id)
-        except VisionError as exc:
-            _log.warning("drawing_set_page_unrenderable", extra={"file_id": file.id, "page": index, "code": exc.code})
-            continue
-        key = drawing_set_page(project_id, set_id, file.id, index)
-        await storage.put(key, png, content_type="image/png", max_bytes=len(png))
-        # Luôn ghi (ghi đè cả lớp chữ cũ của lượt phân tích lại): rỗng khi trang không có chữ PDF (BUG-30).
-        layer = EMPTY_TEXT_LAYER if text_layer is None else text_layer
-        text_key = drawing_set_page_text(project_id, set_id, file.id, index)
-        await storage.put(text_key, layer, content_type="application/json", max_bytes=len(layer))
-        written.append(index)
+    pending = start(next(order, None))
+    try:
+        while pending is not None:
+            index, rendering = pending
+            try:
+                image, text_layer = await rendering
+            except VisionError as exc:
+                _unrenderable(file.id, index, exc)
+                pending = start(next(order, None))
+                continue
+            pending = start(next(order, None))
+            try:
+                png = await asyncio.to_thread(encode_png, image)
+            except VisionError as exc:
+                _unrenderable(file.id, index, exc)
+                continue
+            await _put_page(storage, project_id, set_id, file.id, index, png, text_layer)
+            written.append(index)
+    finally:
+        if pending is not None:
+            # Lỗi đang nổi lên (của trang trước) thắng: đợi trang đang dựng xong rồi bỏ kết quả hay lỗi của nó.
+            await asyncio.gather(pending[1], return_exceptions=True)
     return written
+
+
+def _unrenderable(file_id: str, index: int, exc: VisionError) -> None:
+    """Log trang không dựng được (trang bị bỏ, các trang khác vẫn ghi)."""
+    _log.warning("drawing_set_page_unrenderable", extra={"file_id": file_id, "page": index, "code": exc.code})
+
+
+async def _put_page(
+    storage: ObjectStorage, project_id: str, set_id: str, file_id: str, index: int, png: bytes, text_layer: bytes | None
+) -> None:
+    """Ghi PNG trang rồi lớp chữ của nó."""
+    key = drawing_set_page(project_id, set_id, file_id, index)
+    await storage.put(key, png, content_type="image/png", max_bytes=len(png))
+    # Luôn ghi (ghi đè cả lớp chữ cũ của lượt phân tích lại): rỗng khi trang không có chữ PDF (BUG-30).
+    layer = EMPTY_TEXT_LAYER if text_layer is None else text_layer
+    text_key = drawing_set_page_text(project_id, set_id, file_id, index)
+    await storage.put(text_key, layer, content_type="application/json", max_bytes=len(layer))
 
 
 async def _queue_read(

@@ -197,13 +197,17 @@ def _checked_output_shape(outputs: Sequence[Any], *, expected_channels: int) -> 
 
 
 def _preprocess_tile(image: RgbImage, window: Window, input_px: int) -> NDArray[np.float32]:
-    """Cắt phần thật của lát, đệm 114 tới `input_px²`, `float32/255` HWC→NCHW (khối [6], không co giãn)."""
-    tile = np.full((input_px, input_px, 3), _PAD_VALUE, dtype=np.uint8)
-    tile[: window.height, : window.width] = image[
+    """Cắt phần thật của lát, đệm 114 tới `input_px²`, `float32/255` HWC→NCHW (khối [6], không co giãn).
+
+    Cấp sẵn tensor NCHW rồi chia tại chỗ: mỗi phần tử vẫn đúng một phép `float32 / float32(255)`
+    như cách cũ (uint8 → float32 là chính xác), nên kết quả trùng từng bit mà bớt hai bản sao.
+    """
+    tensor = np.full((1, 3, input_px, input_px), _PAD_VALUE, dtype=np.float32)
+    tensor[0, :, : window.height, : window.width] = image[
         window.y : window.y + window.height, window.x : window.x + window.width
-    ]
-    chw = np.ascontiguousarray(tile.transpose(2, 0, 1).astype(np.float32) / 255.0)
-    return chw[np.newaxis, ...]
+    ].transpose(2, 0, 1)
+    tensor /= np.float32(255)
+    return tensor
 
 
 def label_thresholds(labels: Labels, min_confidence: float | Mapping[str, float] | None = None) -> NDArray[np.float64]:
@@ -244,20 +248,21 @@ def decode_tile(
     không dùng ở đây: vùng đệm bị trừ bằng `window` (phần thật của lát, luôn ≤ `input_px`),
     không phải bằng `input_px` trực tiếp — hàm này không cần biết kích cỡ đệm.
     """
-    arr = output[0].T.astype(np.float64)
-    class_scores = arr[:, 4:]
+    # argmax/so ngưỡng trên float32 `(nc, A)`, chỉ anchor qua ngưỡng mới lên float64: float32 → float64 chính xác
+    # và giữ thứ tự (cả NaN, hoà), nên kết quả trùng từng bit với cách đổi cả mảng lên float64 trước.
+    class_scores = output[0, 4:]
     none_mask = np.array([label is None for label in labels], dtype=bool)
     if tuple(labels) != COCO_LABELS:
         # Lớp `None` của model miền chỉ là `DISABLED_LABELS` (stair, dự án một tầng): che trước argmax để anchor
         # sofa mà stair nhỉnh điểm vẫn ra lớp kế tiếp, không mất hộp. Lớp `None` của COCO giữ cách cũ (bỏ sau argmax).
-        class_scores = np.where(none_mask[None, :], -np.inf, class_scores)
-    classes = class_scores.argmax(axis=1)
-    scores = class_scores[np.arange(classes.shape[0]), classes]
+        class_scores = np.where(none_mask[:, None], np.float32(-np.inf), class_scores)
+    classes = class_scores.argmax(axis=0)
+    scores = class_scores[classes, np.arange(classes.shape[0])].astype(np.float64)
     per_class = label_thresholds(labels) if thresholds is None else thresholds
     keep = (scores >= per_class[classes]) & ~none_mask[classes]
     if not np.any(keep):
         return _EMPTY_CANDIDATES
-    cx, cy, w, h = arr[keep, 0], arr[keep, 1], arr[keep, 2], arr[keep, 3]
+    cx, cy, w, h = output[0][:4, keep].astype(np.float64)
     x1, y1 = cx - w / 2 + window.x, cy - h / 2 + window.y
     x2, y2 = cx + w / 2 + window.x, cy + h / 2 + window.y
     finite = np.isfinite(x1) & np.isfinite(y1) & np.isfinite(x2) & np.isfinite(y2)

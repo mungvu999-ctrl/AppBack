@@ -8,7 +8,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 from apps.ml.objects.detector import YoloOnnxDetector, _preprocess_tile
 from apps.ml.objects.tests.onnx_models import make_const_yolo, make_runtime_broken_yolo, yolo_output
-from apps.ml.objects.tiles import Window
+from apps.ml.objects.tiles import Window, tile_windows
 from packages.messaging.tasks import PermanentError
 from packages.ml_contracts.labels import OBJECT_LABELS
 from packages.ml_contracts.ports import ObjectDetector
@@ -159,6 +159,45 @@ def test_preprocess_tile__pads_edge_without_scaling() -> None:
     assert np.allclose(tensor[0, 0, 50:, :], 114 / 255.0)
     assert np.allclose(tensor[0, 0, :, 40:], 114 / 255.0)
     assert np.allclose(tensor[0, 1, :50, :40], 0.0)
+
+
+def _old_preprocess_tile(image: NDArray[np.uint8], window: Window, input_px: int) -> NDArray[np.float32]:
+    """Bản tham chiếu: `_preprocess_tile` trước khi cấp sẵn tensor (ec6d40d6), để so trùng từng bit."""
+    tile = np.full((input_px, input_px, 3), 114, dtype=np.uint8)
+    tile[: window.height, : window.width] = image[
+        window.y : window.y + window.height, window.x : window.x + window.width
+    ]
+    chw = np.ascontiguousarray(tile.transpose(2, 0, 1).astype(np.float32) / 255.0)
+    return chw[np.newaxis, ...]
+
+
+def _bit_exact_pages() -> list[NDArray[np.uint8]]:
+    """Trang ngẫu nhiên (cố định hạt giống) và trang biên: 1x1, 1xN, Nx1, toàn 0, toàn 255, không vuông."""
+    rng = np.random.default_rng(20261218)
+    pages = [rng.integers(0, 256, (h, w, 3), dtype=np.uint8) for h, w in ((1, 1), (1, 70), (70, 1), (100, 37))]
+    pages += [rng.integers(0, 256, (int(rng.integers(1, 200)), int(rng.integers(1, 200)), 3), dtype=np.uint8)]
+    pages += [np.zeros((90, 130, 3), dtype=np.uint8), np.full((130, 90, 3), 255, dtype=np.uint8)]
+    return pages
+
+
+@pytest.mark.parametrize("index", range(7))
+def test_preprocess_tile__bit_identical_to_reference(index: int) -> None:
+    """Mọi lát (kể cả lát mép có đệm) của trang biên và ngẫu nhiên: trùng từng bit với bản cũ."""
+    image = _bit_exact_pages()[index]
+    for window in tile_windows(image.shape[1], image.shape[0], tile_px=64, overlap_px=16):
+        new = _preprocess_tile(image, window, input_px=64)
+        old = _old_preprocess_tile(image, window, input_px=64)
+        assert new.dtype == old.dtype == np.float32
+        assert new.flags.c_contiguous
+        assert np.array_equal(new.view(np.uint32), old.view(np.uint32))
+
+
+def test_preprocess_tile__all_uint8_values_bit_identical() -> None:
+    """Đủ 256 giá trị uint8 ở mọi kênh: bảng `x/255` float32 trùng từng bit với bản cũ."""
+    image = np.repeat(np.arange(256, dtype=np.uint8), 3).reshape(16, 16, 3)
+    window = Window(0, 0, 16, 16)
+    new = _preprocess_tile(image, window, input_px=32)
+    assert np.array_equal(new.view(np.uint32), _old_preprocess_tile(image, window, input_px=32).view(np.uint32))
 
 
 def test_detect__page_coordinates_correct_at_every_tile() -> None:

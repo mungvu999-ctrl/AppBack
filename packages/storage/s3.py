@@ -3,12 +3,14 @@
 - Client `minio` là **đồng bộ**: mọi lời gọi mạng đi qua `asyncio.to_thread`.
 - Ký URL dùng client trỏ `S3_PUBLIC_ENDPOINT` với `request_date` là đầu giờ, hạn 2
   giờ (W23). Ký là phép tính cục bộ — `S3_REGION` bắt buộc nên không có lượt
-  `GetBucketLocation` nào ra mạng.
+  `GetBucketLocation` nào ra mạng. Cùng đầu vào trong cùng giờ thì cùng URL, nên URL đã ký
+  được nhớ theo tiến trình (`SIGN_CACHE_SIZE`, PERF: `/library` ký ~2.000 URL mỗi lượt).
 - `sha256` và `kind` đi trong `x-amz-meta-*`; `put` biết cả hai **trước** khi gửi
   (luồng vào được đệm), nên không cần `CopyObject` sửa metadata sau multipart.
 """
 
 import asyncio
+import functools
 import hashlib
 import logging
 import tempfile
@@ -58,6 +60,8 @@ READ_TIMEOUT_S: Final = 15.0
 SERVER_ERROR_STATUS: Final = 500
 CORS_UNSUPPORTED: Final = "NotImplemented"
 """Mã MinIO trả cho `PutBucketCors`: CORS của MinIO đặt bằng biến môi trường, không bằng API."""
+SIGN_CACHE_SIZE: Final = 16_384
+"""Trần số URL ký nhớ trong một kho (LRU): ~1 KB mỗi mục nên tối đa ~16 MB mỗi tiến trình."""
 DELETE_ERRORS_SHOWN: Final = 5
 """Số object hỏng in trong thông điệp lỗi của `delete_prefix`; tổng số vẫn in đủ."""
 _MISSING_CODES: Final = frozenset(("NoSuchKey", "NoSuchObject", "NotFound"))
@@ -100,6 +104,8 @@ class S3Storage:
         self._public_client = public_client
         self._bucket = bucket
         self._clock = clock
+        # Mỗi kho một bộ nhớ: `bucket` cố định theo kho, client nằm trong khoá; `lru_cache` an toàn đa luồng.
+        self._presign_cached = functools.lru_cache(maxsize=SIGN_CACHE_SIZE)(self._presign_one)
 
     async def ensure_bucket(self, cors_origin: str) -> None:
         """Tạo bucket nếu chưa có, rồi cho `GET`/`HEAD` từ `cors_origin`."""
@@ -261,20 +267,31 @@ class S3Storage:
     def _presign_all(
         self, client: Minio, requests: Sequence[SignRequest], kinds: Sequence[Kind | None], signed_at: datetime
     ) -> list[str]:
-        """Thân đồng bộ của `signed_urls`: ký từng khoá bằng `client` công khai, cố định mốc `signed_at`."""
+        """Thân đồng bộ của `signed_urls`: ký từng khoá bằng `client` công khai, cố định mốc `signed_at`.
+
+        Mốc đi vào khoá nhớ dạng `isoformat()` (đủ mọi trường ngày giờ và độ lệch múi giờ mà chữ ký đọc), vì hai
+        `datetime` cùng thời điểm khác múi giờ so bằng nhau mà ký ra `X-Amz-Date` khác.
+        """
+        at = signed_at.isoformat()
         return [
-            client.presigned_get_object(
-                self._bucket,
-                r.key,
-                expires=SIGNED_URL_TTL,
-                response_headers={
-                    "response-content-disposition": content_disposition(r.disposition, r.filename),
-                    "response-content-type": content_type_of(kind),
-                },
-                request_date=signed_at,
+            self._presign_cached(
+                client, r.key, content_disposition(r.disposition, r.filename), content_type_of(kind), at
             )
             for r, kind in zip(requests, kinds, strict=True)
         ]
+
+    def _presign_one(self, client: Minio, key: str, disposition: str, content_type: str, signed_at: str) -> str:
+        """Ký một URL; hàm thuần theo đối số (khoá tĩnh, vùng ghim, `bucket` và hạn cố định) nên nhớ được.
+
+        Mục nhớ của giờ cũ không bao giờ trúng ở giờ mới vì `signed_at` nằm trong khoá; LRU đẩy chúng ra dần.
+        """
+        return client.presigned_get_object(
+            self._bucket,
+            key,
+            expires=SIGNED_URL_TTL,
+            response_headers={"response-content-disposition": disposition, "response-content-type": content_type},
+            request_date=datetime.fromisoformat(signed_at),
+        )
 
     def _put_cors(self, cors_origin: str) -> None:
         """Gửi `PutBucketCors` chỉ cho `GET`/`HEAD` từ origin của app."""

@@ -56,7 +56,10 @@ COPY packages/observability/ packages/observability/
 COPY packages/ml_contracts/ packages/ml_contracts/
 COPY packages/genai/ packages/genai/
 
-RUN mkdir -p /var/lib/appback/storage \
+# `.pyc` dựng sẵn lúc build (PERF): runtime giữ PYTHONDONTWRITEBYTECODE (không ghi vào /app chỉ đọc) nên không có
+# bước này thì mọi tiến trình biên dịch lại toàn bộ mã nguồn mỗi lần khởi động. `tests/` đã bị `.dockerignore` loại.
+RUN python -m compileall -q -j 0 apps packages \
+ && mkdir -p /var/lib/appback/storage \
  && chown -R 10001:10001 /var/lib/appback/storage \
  && chmod -R a+rX /app
 

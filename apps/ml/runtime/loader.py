@@ -210,6 +210,10 @@ async def read_model_object(storage: ObjectStorage, key: str) -> bytes:
 
 CPU_PROVIDERS: Final = ("CPUExecutionProvider",)
 CUDA_PROVIDERS: Final = ("CUDAExecutionProvider", "CPUExecutionProvider")
+CUDA_OPTIONS: Final = {"use_tf32": "0"}
+"""Tuỳ chọn của `CUDAExecutionProvider`. ORT mặc định bật TF32 (nhân ma trận 10 bit định trị) trên GPU Ampere trở lên;
+đo PERF-20 trên RTX 4050, model chữ ghim: 5/557 ô đọc ra chuỗi khác phiên CPU (`9` 0,98 → `09` 0,69), tắt TF32 thì
+0/557 khác, tin cậy lệch ≤ 1,8e-5. Chất lượng model được đo trên CPU fp32, nên GPU cũng chạy fp32."""
 
 
 def select_providers(device: Literal["auto", "cpu", "cuda"]) -> tuple[str, ...]:
@@ -243,7 +247,12 @@ def _session(data: bytes, threads: int, providers: tuple[str, ...] = CPU_PROVIDE
     if providers != CPU_PROVIDERS:
         _preload_cuda_dlls()
         try:
-            session = ort.InferenceSession(data, sess_options=options, providers=list(providers))
+            session = ort.InferenceSession(
+                data,
+                sess_options=options,
+                providers=list(providers),
+                provider_options=[dict(CUDA_OPTIONS) if name == "CUDAExecutionProvider" else {} for name in providers],
+            )
         except Exception as exc:  # noqa: BLE001 — mọi lỗi CUDA (thiếu thư viện, hết VRAM) → CPU
             _log.warning("tạo phiên ONNX với %s lỗi, rơi về CPU: %s", providers, exc)
         else:

@@ -105,3 +105,57 @@ def test_merge_pairs__restarts_after_each_merge() -> None:
 def test_tread_kind__five_treads_is_stair(n: int, kind: str) -> None:
     """Biên 4/5 bậc của "steps"/"stair"."""
     assert tread_kind(n) == kind
+
+
+def _old_join_pieces(d: np.ndarray, t0: np.ndarray, t1: np.ndarray, tol: float, gap: float) -> np.ndarray:
+    """Bản tham chiếu: `join_pieces` vòng Python **trước** khi vector hoá (ec6d40d6), chép nguyên văn."""
+    keep: list[list[float]] = []
+    for i in np.argsort(t0):
+        for k in keep:
+            if abs(d[i] - k[0]) < tol and t0[i] - k[2] <= gap:
+                w0, w1 = k[2] - k[1], t1[i] - t0[i]
+                k[0] = (k[0] * w0 + d[i] * w1) / (w0 + w1)
+                k[2] = max(k[2], float(t1[i]))
+                break
+        else:
+            keep.append([float(d[i]), float(t0[i]), float(t1[i])])
+    return np.array(keep, dtype=np.float64).reshape(-1, 3)
+
+
+def _same_bits(new: np.ndarray, old: np.ndarray) -> bool:
+    """Bằng nhau từng bit (cả NaN, cả dấu của 0), cùng dạng, cùng kiểu."""
+    return new.shape == old.shape and new.dtype == old.dtype and new.tobytes() == old.tobytes()
+
+
+def test_join_pieces__bit_identical_to_python_loop_randomized() -> None:
+    """1.500 họ ngẫu nhiên (offset lượng tử hoá để nhiều nét cùng khớp, t0 trùng để thử thứ tự `argsort`, mảnh dài 0,
+    khe đúng bằng `gap`, lệch đúng bằng `tol`): kết quả trùng từng bit với vòng Python cũ."""
+    rng = np.random.default_rng(20261218)
+    for trial in range(1500):
+        n = int(rng.choice([0, 1, 2, 3, 5, 17, 60, 200]))
+        step = float(rng.choice([0.5, 1.0, 3.0]))
+        d = np.round(rng.uniform(0, 40, n) / step) * step
+        t0 = np.round(rng.uniform(0, 500, n), int(rng.integers(0, 3)))
+        t1 = t0 + np.round(rng.choice([0.0, 0.25, 5.0, 40.0, 120.0], n) * rng.uniform(0, 1, n), 1)
+        tol, gap = float(rng.choice([3.0, step, 2.5])), float(rng.choice([0.0, 5.0, 14.17, 120.0]))
+        with np.errstate(invalid="ignore", divide="ignore"):  # mảnh dài 0 nối mảnh dài 0: 0/0 ở cả hai bản
+            new, old = join_pieces(d, t0, t1, tol, gap), _old_join_pieces(d, t0, t1, tol, gap)
+        assert _same_bits(new, old), trial
+
+
+def test_join_pieces__bit_identical_on_edge_inputs() -> None:
+    """Rỗng, một mảnh, NaN/vô cực trong offset và đầu mút, số rất lớn: trùng từng bit với vòng cũ."""
+    cases = [
+        ([], [], []),
+        ([1.0], [2.0], [3.0]),
+        ([np.nan, 1.0, 1.0], [0.0, 1.0, 2.0], [1.0, 2.0, np.nan]),
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        ([1.0, 1.0, 1.0], [0.0, 5.0, np.inf], [5.0, np.inf, np.inf]),
+        ([1e12, 1e12 + 1, -1e12], [0.0, 1e9, 1e9], [1e9, 2e9, 3e9]),
+        ([-0.0, 0.0, 2.9999999], [0.0, 10.0, 15.0], [10.0, 15.0, 20.0]),
+    ]
+    for d, t0, t1 in cases:
+        da, t0a, t1a = (np.array(v, dtype=np.float64) for v in (d, t0, t1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            new, old = join_pieces(da, t0a, t1a, 3.0, 5.0), _old_join_pieces(da, t0a, t1a, 3.0, 5.0)
+        assert _same_bits(new, old), (d, t0, t1)

@@ -430,3 +430,16 @@ def test_dockerfile_worker_bake_stage_pins_blender_and_default_target_is_worker(
     assert _USER_RE.match(users[-1]), "worker/bake: USER cuối phải là 10001"
     last = last_stage_instructions(instructions, stages)
     assert not any("blender" in i.args.lower() for i in last), "worker: tầng cuối không được có Blender"
+
+
+@pytest.mark.parametrize("image", ["api", "worker"])
+def test_dockerfile_precompiles_bytecode_after_copying_code(image: str) -> None:
+    """PERF: tầng `runtime` dựng `.pyc` cho `apps`, `packages` **sau** mọi `COPY` mã (không thì `.pyc` cũ hơn nguồn,
+    Python bỏ qua) mà vẫn giữ `PYTHONDONTWRITEBYTECODE=1` lúc chạy (`/app` chỉ đọc với user 10001)."""
+    stages, instructions = _load(image)
+    runtime = next(s for s in stages if s.name == "runtime")
+    stage = [i for i in instructions if i.stage == runtime.index]
+    compile_at = next(n for n, i in enumerate(stage) if i.name == "RUN" and "compileall" in i.args)
+    assert "apps packages" in stage[compile_at].args
+    assert all(i.name != "COPY" for i in stage[compile_at:]), f"{image}: COPY mã sau compileall"
+    assert any(i.name == "ENV" and "PYTHONDONTWRITEBYTECODE=1" in i.args for i in stage)

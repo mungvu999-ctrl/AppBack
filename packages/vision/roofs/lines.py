@@ -18,6 +18,10 @@ biến); tầng gọi thêm `error`, `missing`, `notPdf` — "không đọc đư
 
 shortcut: nhà xoay lệch trục trang (không có cạnh thẳng trục) và mái hai mái (nóc trùng nét lợp ngói, lưới trục) không
 cho tín hiệu nào; đổi khi có bộ PDF vector có nhãn dạng mái (NO-671).
+
+Trang ảnh (PNG/JPG, PDF quét) dùng cùng bộ luật qua `raster_roof_lines`: đoạn LSD của ảnh trang được gộp thành đường
+tim (nét dày cho hai mép, nét bị chữ hay ký hiệu ống thoát nước cắt thành mảnh), rồi đọc với dung sai đầu nét rộng hơn
+(`RASTER_SNAP`) vì đầu nét trên ảnh hụt góc vài chục điểm ảnh, không trùng tuyệt đối như CAD.
 """
 
 import itertools
@@ -27,12 +31,14 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
 from packages.vision.preprocess.pdf_vector import PLAN_MIN_IMAGE_RATIO, PdfPageVectors
+from packages.vision.stairs.primitives import bin_index, frame, join_pieces, lsd, project, with_length_angle
 
-__all__ = ["MAX_EVIDENCE", "RoofLines", "roof_lines", "view_roof_lines"]
+__all__ = ["MAX_EVIDENCE", "RoofLines", "raster_roof_lines", "roof_lines", "view_roof_lines"]
 
 type Line = tuple[float, float, float, float]
 """Đoạn `(x0, y0, x1, y1)` theo point hiển thị; hip/valley ghi đầu ở góc trước."""
@@ -50,6 +56,19 @@ MAX_EVIDENCE: Final = 64
 """Trần số đường bằng chứng ghi vào `machine` (JSONB của hình): mái thật vài chục đường. Cắt theo vòng hip, valley,
 ridge xen nhau nên loại nào cũng còn đại diện."""
 _DIGITS: Final = 4
+RASTER_SNAP: Final = 0.015
+"""Dung sai đầu nét trên ảnh trang (1,5 % cạnh ngắn): LSD dừng trước ký hiệu ống thoát nước ở góc mái ~1,2 %. Đo
+18/12/2026 trên 7 tờ mái ảnh hoá 200 dpi của du-an-2 (KIEM-2D-3D): 0,5-1 % không ra hip nào ở hai mái bốn mái, 1,5 %
+ra 4 hip mỗi mái và 0 hip ở năm mái bằng / hai mái."""
+RASTER_STEP_DEG: Final = 3.0
+"""Ô hướng khi gộp mảnh LSD; phải chia hết 45 để nét hip 45° nằm giữa ô (ô 2° chẻ nét 45° làm hai nhóm không gộp)."""
+RASTER_JOIN: Final = 0.003
+"""Lệch pháp tuyến lớn nhất (theo cạnh ngắn khung) để hai mảnh là một nét, sàn `RASTER_JOIN_MIN_PX`."""
+RASTER_JOIN_MIN_PX: Final = 6.0
+"""Sàn của `RASTER_JOIN` theo px: LSD đặt hai mép của nét dày 3 px cách nhau ~5 px dù khung lớn hay nhỏ (bề dày nét
+không theo cỡ khung); vạch gạch lợp ngói cách nhau ≥ 10 px ở ảnh trang 200 dpi nên không bị gộp."""
+RASTER_GAP: Final = 0.005
+"""Khe dài nhất (theo cạnh ngắn khung) được nối giữa hai mảnh thẳng hàng: chữ, vạch gạch lợp cắt ngang nét."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,9 +139,8 @@ def _unique(rows: NDArray[np.float64], tol: float) -> list[Line]:
     return list(seen.values())
 
 
-def _select(segments: NDArray[np.float64], box: Box, size: float) -> tuple[list[Line], list[Line]]:
-    """`(đoạn thẳng trục, đường chéo)` nằm trong `box` và đủ dài, đã gộp nét trùng."""
-    tol = SNAP * size
+def _select(segments: NDArray[np.float64], box: Box, size: float, tol: float) -> tuple[list[Line], list[Line]]:
+    """`(đoạn thẳng trục, đường chéo)` nằm trong `box` (nới `tol`) và đủ dài, đã gộp nét trùng."""
     p = segments[:, :4]
     xs, ys = p[:, [0, 2]], p[:, [1, 3]]
     inside = ((xs >= box[0] - tol) & (xs <= box[2] + tol) & (ys >= box[1] - tol) & (ys <= box[3] + tol)).all(axis=1)
@@ -207,18 +225,58 @@ def _ridges(axis: Iterable[Line], inner: _Ends) -> list[Line]:
     return [line for line in axis if any(inner.at(line[:2])) and any(inner.at(line[2:]))]
 
 
-def roof_lines(segments: NDArray[np.float64], box: Box) -> RoofLines | None:
-    """Hip, valley, ridge trong khung `box` (point hiển thị) từ mảng `(n, 5)` của `PdfPageVectors.segments`.
+def roof_lines(segments: NDArray[np.float64], box: Box, snap: float = SNAP) -> RoofLines | None:
+    """Hip, valley, ridge trong khung `box` từ mảng `(n, ≥ 4)` đoạn `[x0, y0, x1, y1, …]` (`PdfPageVectors.segments`
+    theo point, hay đường tim ảnh theo px); `snap`: dung sai đầu nét theo cạnh ngắn khung.
 
     Khung suy biến (cạnh ≤ 0) → `None`, không bao giờ là "0 đường"; không có đoạn nào → `RoofLines` rỗng.
     """
     size = min(box[2] - box[0], box[3] - box[1])
     if size <= 0:
         return None
-    tol = SNAP * size
-    axis, diagonals = _select(segments, box, size)
+    tol = snap * size
+    axis, diagonals = _select(segments, box, size, tol)
     hips, valleys = _classify(diagonals, axis, tol)
     return RoofLines(tuple(hips), tuple(valleys), tuple(_ridges(axis, _inner_ends(hips + valleys, tol))))
+
+
+def _centre_lines(segments: NDArray[np.float64], size: float) -> NDArray[np.float64]:
+    """Đường tim `(n, 4)` của đoạn LSD: gộp theo ô hướng `RASTER_STEP_DEG` mảnh lệch pháp tuyến < `RASTER_JOIN` và cách
+    nhau ≤ `RASTER_GAP` (theo cạnh ngắn `size` của khung), như một nét CAD liền. Không đoạn nào → mảng rỗng."""
+    rows = with_length_angle(segments)
+    bins = bin_index(rows[:, 5], RASTER_STEP_DEG)
+    out: list[list[float]] = []
+    for bin_ in np.unique(bins):
+        family = rows[bins == bin_]
+        centre = float(bin_) * RASTER_STEP_DEG
+        # hướng trung bình theo độ dài, lệch tính quanh tâm ô (ô 0° gom cả 179°): chiếu lên tâm ô làm đầu nét hip dài
+        # ~670 px trôi tới 17 px
+        deviation = (family[:, 5] - centre + 90.0) % 180.0 - 90.0
+        theta = centre + float(np.average(deviation, weights=family[:, 4]))
+        offset, start, end = project(family[:, :4], theta)
+        along, normal = frame(theta)
+        tol = max(RASTER_JOIN_MIN_PX, RASTER_JOIN * size)
+        for d, t0, t1 in join_pieces(offset, start, end, tol=tol, gap=RASTER_GAP * size):
+            out.append([*(t0 * along + d * normal), *(t1 * along + d * normal)])
+    return np.array(out, dtype=np.float64).reshape(-1, 4)
+
+
+def raster_roof_lines(png: bytes, crop: tuple[float, float, float, float]) -> dict[str, Any]:
+    """`machine.roofLines` của hình `crop` (x, y, rộng, cao theo tỉ lệ trang) trên ảnh trang `png` (PNG/JPG đã dựng):
+    cùng luật và dạng lưu với `view_roof_lines`, đọc trên đường tim của đoạn LSD với dung sai `RASTER_SNAP`.
+
+    Khung suy biến → `{"status": "degenerate"}`. Ảnh không giải mã được → `ValueError` (người gọi ghi `error`).
+    """
+    decoded = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    if decoded is None:
+        raise ValueError("ảnh trang không giải mã được")
+    gray = np.asarray(decoded, dtype=np.uint8)
+    height, width = gray.shape
+    x, y, w, h = crop
+    box = (x * width, y * height, (x + w) * width, (y + h) * height)
+    size = min(box[2] - box[0], box[3] - box[1])
+    found = None if size <= 0 else roof_lines(_centre_lines(lsd(gray), size), box, snap=RASTER_SNAP)
+    return {"status": "degenerate"} if found is None else found.to_json(box)
 
 
 def view_roof_lines(vectors: PdfPageVectors, crop: tuple[float, float, float, float]) -> dict[str, Any]:

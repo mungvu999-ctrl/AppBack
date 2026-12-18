@@ -8,6 +8,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 from numpy.typing import NDArray
@@ -15,7 +16,7 @@ from numpy.typing import NDArray
 from packages.vision.preprocess.pdf_vector import pdf_page_vectors
 from packages.vision.preprocess.tests.synthetic import make_pdf, scan_ops
 from packages.vision.roofs import lines as module
-from packages.vision.roofs.lines import RoofLines, roof_lines, view_roof_lines
+from packages.vision.roofs.lines import RoofLines, raster_roof_lines, roof_lines, view_roof_lines
 
 type Seg = tuple[float, float, float, float]
 
@@ -243,3 +244,65 @@ def test_page_vectors_without_text_keeps_the_lines() -> None:
     assert "MAI" in full.text
     assert lean.text == ""
     assert np.array_equal(full.segments, lean.segments)
+
+
+# ---------------------------------------------------------------- từ ảnh trang (PNG/JPG, PDF quét)
+PAGE_PX = (1400, 900)
+"""Khổ ảnh trang tổng hợp; mái vẽ gấp 5 (1.000 x 500 px), dời (300, 150) — khung nửa phải chứa trọn mái."""
+
+
+def page_png(lines: list[Seg], *, pipes: bool = True) -> bytes:
+    """Ảnh trang PNG vẽ `lines` gấp 5 nét dày 3 px (LSD bắt hai mép); `pipes`: thêm vòng ống thoát nước ở mỗi góc như tờ
+    mái thật (LSD dừng nét trước vòng, đầu nét hụt góc)."""
+    image = np.full((PAGE_PX[1], PAGE_PX[0]), 255, dtype=np.uint8)
+
+    def point(x: float, y: float) -> tuple[int, int]:
+        """Điểm hình mái → px trên trang."""
+        return round(x * 5 + 300), round(y * 5 + 150)
+
+    for x0, y0, x1, y1 in lines:
+        cv2.line(image, point(x0, y0), point(x1, y1), 0, 3)
+    if pipes:
+        for corner in {(x0, y0) for x0, y0, *_ in lines if (x0, y0) in {(0, 0), (200, 0), (0, 100), (200, 100)}}:
+            cv2.circle(image, point(*corner), 12, 255, -1)  # vòng tròn xoá nét quanh góc rồi vẽ ký hiệu
+            cv2.circle(image, point(*corner), 12, 0, 2)
+    ok, png = cv2.imencode(".png", image)
+    assert ok
+    return png.tobytes()
+
+
+def test_raster_hip_roof_with_pipe_symbols_at_corners() -> None:
+    """Mái bốn mái vẽ nét dày, góc bị ký hiệu ống thoát nước cắt → vẫn 4 hip, gợi ý `hip` (gộp hai mép, đầu nét hụt
+    góc nằm trong `RASTER_SNAP`); không có vòng nào cũng thế."""
+    for pipes in (True, False):
+        doc = raster_roof_lines(page_png(HIP_ROOF, pipes=pipes), (0.0, 0.0, 1.0, 1.0))
+        assert (doc["status"], doc["hint"], doc["hips"]) == ("ok", "hip", 4)
+
+
+def test_raster_crop_reads_only_its_view() -> None:
+    """Khung nửa phải (chứa mái) ra `hip`; khung trái chỉ có mép mái thò vào, không hip nào."""
+    png = page_png(HIP_ROOF)
+    assert raster_roof_lines(png, (0.2, 0.0, 0.8, 1.0))["hint"] == "hip"
+    assert raster_roof_lines(png, (0.0, 0.0, 0.2, 1.0))["hips"] == 0
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [*RECT_EDGES, (0, 50, 200, 50)],  # mái hai mái: nóc chạy suốt, không đường chéo
+        RECT_EDGES + [(float(x), 0.0, x - 100.0, 100.0) for x in range(100, 201, 20)],  # mái bằng gạch chéo
+        [],  # trang trắng
+    ],
+    ids=["gable", "flat-hatch", "blank"],
+)
+def test_raster_roofs_without_hips(lines: list[Seg]) -> None:
+    """Mái hai mái, mái bằng gạch chéo 45° và trang trắng: đã đọc (`ok`) mà không hip nào, không gợi ý."""
+    doc = raster_roof_lines(page_png(lines), (0.0, 0.0, 1.0, 1.0))
+    assert (doc["status"], doc["hint"], doc["hips"]) == ("ok", None, 0)
+
+
+def test_raster_degenerate_crop_and_undecodable_page() -> None:
+    """Khung rộng 0 → `degenerate`; byte không phải ảnh → `ValueError` (tầng gọi ghi `error`)."""
+    assert raster_roof_lines(page_png(HIP_ROOF), (0.5, 0.0, 0.0, 1.0)) == {"status": "degenerate"}
+    with pytest.raises(ValueError, match="giải mã"):
+        raster_roof_lines(b"not a png", (0.0, 0.0, 1.0, 1.0))

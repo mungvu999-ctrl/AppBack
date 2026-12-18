@@ -27,6 +27,7 @@ from tools.bench.console import say
 
 
 def _load(path: Path) -> Any:
+    """Ảnh RGB uint8 của một trang PNG (đường dẫn Unicode được); ảnh hỏng thì thoát."""
     bgr = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
     if bgr is None:
         sys.exit(f"không giải được ảnh {path}")
@@ -34,6 +35,7 @@ def _load(path: Path) -> Any:
 
 
 def _reader(device: str) -> Any:
+    """`RapidOcrReader` với phiên nhận dạng dựng y như `ml` trên `device`; xin CUDA mà không có thì thoát."""
     import onnxruntime as ort  # type: ignore[import-untyped]
     import rapidocr_onnxruntime  # type: ignore[import-untyped]
 
@@ -44,17 +46,20 @@ def _reader(device: str) -> Any:
 
     data = (Path(rapidocr_onnxruntime.__file__).parent / "models/ch_PP-OCRv4_rec_infer.onnx").read_bytes()
     providers = loader.CUDA_PROVIDERS if device == "cuda" else loader.CPU_PROVIDERS
-    session = loader._session(data, get_ml_settings().ml_ort_threads, providers)  # dựng phiên y như ml
+    # Hàm riêng của `loader` có chủ ý: `load_onnx` cần kho + bản ghim, còn đây chỉ cần đúng cấu hình phiên của `ml`.
+    session = loader._session(data, get_ml_settings().ml_ort_threads, providers)
     if device == "cuda" and "CUDAExecutionProvider" not in session.get_providers():
         sys.exit("phiên nhận dạng không có CUDAExecutionProvider")
     return RapidOcrReader.from_session(session)
 
 
 def _items(found: Any) -> list[list[Any]]:
+    """Mỗi mục chữ thành `[chuỗi, x_min, y_min, x_max, y_max, tin cậy]` để ghi JSON và so."""
     return [[t.text, t.box.x_min, t.box.y_min, t.box.x_max, t.box.y_max, t.confidence] for t in found]
 
 
 def run(pages: Path, out: Path, repeat: int, device: str) -> None:
+    """Đọc mọi `*.png` trong `pages` `repeat` lần (sau một lượt làm ấm), ghi đầu ra lượt đầu và thời gian ra `out`."""
     reader = _reader(device)
     files = sorted(pages.glob("*.png"))
     reader.read(_load(files[0]))  # làm ấm: phiên ORT, bộ dò, cấp phát CUDA
@@ -98,6 +103,7 @@ def compare(a_path: Path, b_path: Path, conf_eps: float) -> int:
 
 
 def main() -> None:
+    """CLI: `--compare A B` thì so hai tệp đầu ra, không thì đo (xem docstring module)."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--pages", type=Path)
     parser.add_argument("--out", type=Path)

@@ -402,6 +402,25 @@ def test_dockerfile_api_runs_api_workers_uvicorn_processes() -> None:
     )
 
 
+def test_dockerfile_api_worker_healthcheck_outlasts_container_healthcheck() -> None:
+    """NO-1003: supervisor uvicorn không được giết tiến trình con nhanh hơn Docker coi container là hỏng.
+
+    Ping của supervisor do một luồng riêng trả lời, nên nó chỉ trượt khi cả tiến trình đứng; máy nghẽn bộ
+    nhớ làm tiến trình đứng 8,4 s, và mặc định 5 s khi đó giết tiến trình khoẻ (503, giao dịch dở). Trần
+    phải ≥ `interval * retries` của `HEALTHCHECK` cùng ảnh.
+    """
+    _stages, instructions = _load("api")
+    cmd = next(i.args for i in instructions if i.name == "CMD")
+    timeout = re.search(r"--timeout-worker-healthcheck (\d+)\b", cmd)
+    assert timeout, "api: CMD thiếu --timeout-worker-healthcheck"
+    check = next(i.args for i in instructions if i.name == "HEALTHCHECK")
+    interval, retries = re.search(r"--interval=(\d+)s", check), re.search(r"--retries=(\d+)", check)
+    assert interval, "api: HEALTHCHECK thiếu --interval"
+    assert retries, "api: HEALTHCHECK thiếu --retries"
+    window = int(interval.group(1)) * int(retries.group(1))
+    assert int(timeout.group(1)) >= window, f"api: trần ping {timeout.group(1)} s < cửa sổ HEALTHCHECK {window} s"
+
+
 def test_dockerfile_worker_bake_stage_pins_blender_and_default_target_is_worker() -> None:
     """LB-01: `worker.Dockerfile` có tầng `bake` FROM `runtime`, tải Blender 4.5 ghim bản và
     kiểm `sha256sum -c`, đặt `BLENDER_BIN` + NVIDIA caps có `graphics`; tầng cuối (mục tiêu

@@ -526,13 +526,24 @@ def test_compose_ml_backend_and_feature_flags_wired() -> None:
         assert ml_env.get("ML_BACKEND") == "${ML_BACKEND:-onnx}", f"{env}: ml thiếu ML_BACKEND"
 
 
+@cache
+def _api_image_cmd() -> str:
+    """Dòng `CMD` của `api.Dockerfile`: compose đè lệnh này, nên cờ chung phải khớp từng chữ."""
+    text = require_path("deploy/docker/api.Dockerfile").read_text(encoding="utf-8")
+    return next(line for line in text.splitlines() if line.startswith("CMD "))
+
+
 def test_compose_api_runs_several_workers_with_small_db_pools() -> None:
     """`api` chạy `--workers ${API_WORKERS:-4}` và báo cùng số cho app (chia trần SSE); pool DB
-    mỗi worker 5 + 3 (+ 5 claim) để 4 worker = 52 kết nối < 60 trên 100 `max_connections` (PERF-03 P4)."""
+    mỗi worker 5 + 3 (+ 5 claim) để 4 worker = 52 kết nối < 60 trên 100 `max_connections` (PERF-03 P4).
+    `--timeout-worker-healthcheck` khớp `CMD` của ảnh (NO-1003)."""
     for env in ENVS:
         api = _resolved_services(env)["api"]
         command = [str(part) for part in api["command"]]
         assert command[command.index("--workers") + 1] == "${API_WORKERS:-4}", f"{env}: api thiếu --workers"
+        # NO-1003: cùng trần ping với CMD của ảnh (test_dockerfiles buộc số đó ≥ cửa sổ HEALTHCHECK).
+        healthcheck = command[command.index("--timeout-worker-healthcheck") + 1]
+        assert f"--timeout-worker-healthcheck {healthcheck} " in _api_image_cmd(), f"{env}: api lệch trần ping"
         api_env = api["environment"]
         assert api_env.get("API_WORKERS") == "${API_WORKERS:-4}", f"{env}: api thiếu API_WORKERS"
         assert api_env.get("DB_POOL_SIZE") == "${API_DB_POOL_SIZE:-5}", f"{env}: api thiếu DB_POOL_SIZE"

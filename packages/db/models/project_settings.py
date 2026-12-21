@@ -3,7 +3,7 @@
 Không dòng nào tồn tại cho tới lần ghi đầu (`revision = 1`); `apps/api/project_settings/read.py`
 trả mặc định `revision 0` khi chưa có dòng. `last_writer_id` (`sub` người ghi, K05, không FK vì
 người có thể bị xoá) và `last_body_sha256` cho phép nhận ra một lượt ghi lặp (C09b).
-`scene_style` (FE3D-B2): phong cách cảnh 3D của dự án, NULL = FE dùng mặc định của nó.
+`scene_style` (FE3D-B2, K19 thêm `dong-duong`): phong cách cảnh 3D của dự án, NULL = FE dùng mặc định của nó.
 `detect_furniture` (QT-FURN-TOGGLE): lượt pipeline có dựng đồ đạc AI không; mặc định bật (NHA-42).
 `separate_units` (UX-R2 K34): các tầng là những căn hộ riêng, không chồng thành một toà nhà.
 
@@ -54,7 +54,8 @@ class ProjectSettingsRow(Base, TimestampMixin):
         CheckConstraint("default_scale_mm_per_px BETWEEN 0.01 AND 1000", name="default_scale_mm_per_px_range"),
         CheckConstraint("char_length(last_body_sha256) = 64", name="last_body_sha256_length"),
         CheckConstraint(
-            "scene_style IS NULL OR scene_style IN ('am-ap', 'hien-dai-sang', 'go-am', 'toi-gian', 'sang-trong-toi')",
+            "scene_style IS NULL OR scene_style IN "
+            "('am-ap', 'hien-dai-sang', 'go-am', 'toi-gian', 'sang-trong-toi', 'dong-duong')",
             name="scene_style_values",
         ),
     )

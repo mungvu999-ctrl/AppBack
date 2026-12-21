@@ -63,6 +63,7 @@ def test_styles_12_ids_and_anchor() -> None:
     )
     assert STYLES["industrial"].base_style == "sang-trong-toi"
     assert STYLES["rustic"].base_style == "go-am"
+    assert STYLES["indochine"].base_style == "dong-duong"  # K19: nền Đông Dương riêng của FE
     assert anchor_text("japandi").startswith("Japandi: gỗ sồi")
     with pytest.raises(KeyError):
         anchor_text("free:abc")

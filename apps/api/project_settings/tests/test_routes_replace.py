@@ -67,6 +67,19 @@ async def test_settings_replace_settings__office_building_type(
     assert stored.building_type == "office"
 
 
+async def test_settings_replace_settings__dong_duong_scene_style(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """K19: `sceneStyle: "dong-duong"` đi hết đường API tới CHECK của DB (`r20261221_k19`) → 200, đọc lại."""
+    owner, project = await seed_engineer_project(db_session)
+
+    response = await put_settings(api_client, project.id, owner, replace_body(0, sceneStyle="dong-duong"))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sceneStyle"] == "dong-duong"
+    assert (await read_settings(db_session, project.id)).scene_style == "dong-duong"
+
+
 async def test_settings_replace_settings__rounding_and_writer(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:

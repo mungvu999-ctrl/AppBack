@@ -16,7 +16,7 @@ from packages.core.text import clean_text
 
 BuildingType = Literal["residential", "commercial", "industrial", "office", "mixed", "other"]  # office: BUG-58
 LengthUnit = Literal["mm", "m"]
-SceneStyle = Literal["am-ap", "hien-dai-sang", "go-am", "toi-gian", "sang-trong-toi"]
+SceneStyle = Literal["am-ap", "hien-dai-sang", "go-am", "toi-gian", "sang-trong-toi", "dong-duong"]
 
 NOTES_MAX: Final = 500
 _ALLOWED_CONTROLS: Final = "\n\t"

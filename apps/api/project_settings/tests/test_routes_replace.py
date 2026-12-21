@@ -67,6 +67,19 @@ async def test_settings_replace_settings__office_building_type(
     assert stored.building_type == "office"
 
 
+async def test_settings_replace_settings__dong_duong_scene_style(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """K19: `sceneStyle: "dong-duong"` đi hết đường API tới CHECK của DB (`r20261221_k19`) → 200, đọc lại."""
+    owner, project = await seed_engineer_project(db_session)
+
+    response = await put_settings(api_client, project.id, owner, replace_body(0, sceneStyle="dong-duong"))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sceneStyle"] == "dong-duong"
+    assert (await read_settings(db_session, project.id)).scene_style == "dong-duong"
+
+
 async def test_settings_replace_settings__rounding_and_writer(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
@@ -114,6 +127,8 @@ async def test_settings_replace_settings__rounding_and_writer(
         {"detectFurniture": 1},
         {"separateUnits": "true"},
         {"separateUnits": 1},
+        {"houseType": "lau-dai"},
+        {"houseType": 1},
     ],
 )
 async def test_settings_replace_settings__C02(
@@ -148,6 +163,30 @@ async def test_settings_replace_settings__C01_scene_style(
     assert cleared.status_code == 200
     assert "sceneStyle" not in cleared.json()
     assert (await read_settings(db_session, project.id)).scene_style is None
+
+
+async def test_settings_replace_settings__C01_house_type(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """K19: `houseType` đi tới CHECK của DB thật (`r20261221_k19_house`), vắng khoá giữ, `null` xoá về vắng."""
+    owner, project = await seed_engineer_project(db_session)
+    first = await put_settings(api_client, project.id, owner, replace_body(0, houseType="biet-thu"))
+    assert first.status_code == 200, first.text
+    assert first.json()["houseType"] == "biet-thu"
+    assert (await read_settings(db_session, project.id)).house_type == "biet-thu"
+
+    kept = await put_settings(api_client, project.id, owner, replace_body(1, snapToleranceMm=41))
+    assert kept.status_code == 200
+    assert kept.json()["houseType"] == "biet-thu"
+    read = await api_client.get(settings_path(project.id), headers=headers_of(owner))
+    assert read.json() == kept.json()
+
+    payload = replace_body(2)
+    payload["body"]["houseType"] = None
+    cleared = await put_settings(api_client, project.id, owner, payload)
+    assert cleared.status_code == 200
+    assert "houseType" not in cleared.json()
+    assert (await read_settings(db_session, project.id)).house_type is None
 
 
 async def test_settings_replace_settings__C01_detect_furniture(

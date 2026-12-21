@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 Tone = Literal["sáng-ấm", "sáng-lạnh", "trầm-ấm", "tối-lạnh"]
-BaseStyle = Literal["am-ap", "hien-dai-sang", "go-am", "toi-gian", "sang-trong-toi"]
+BaseStyle = Literal["am-ap", "hien-dai-sang", "go-am", "toi-gian", "sang-trong-toi", "dong-duong"]
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ _ROWS: Final[tuple[Style, ...]] = (
         "Indochine",
         "gỗ tối, tông kem-vàng, gạch bông ở khu ướt, mây tre, cổ điển Á Đông",
         "trầm-ấm",
-        "go-am",
+        "dong-duong",
     ),
     Style(
         "wabi-sabi",

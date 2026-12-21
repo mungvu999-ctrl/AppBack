@@ -6957,7 +6957,7 @@
       },
       "ProjectSettingsBodyIn": {
         "additionalProperties": false,
-        "description": "Thân của N6: mọi trường bắt buộc trừ `notes` (vắng = xoá ghi chú, PUT thay thế), `sceneStyle`, `separateUnits`.\n\n`sceneStyle` (FE3D-B2) khác `notes`: vắng = **giữ** giá trị đang lưu (client cũ không biết trường này\nkhông xoá mất phong cách người khác đã chọn); `null` = xoá về mặc định của FE.\n`detectFurniture` (QT-FURN-TOGGLE) cũng vắng = giữ; có hiệu lực từ lượt pipeline sau.\n`separateUnits` (UX-R2 K34) cũng vậy: vắng = giữ giá trị đang lưu; chỉ nhận `true`/`false`.",
+        "description": "Thân của N6: mọi trường bắt buộc trừ `notes` (vắng = xoá ghi chú, PUT thay thế), `sceneStyle`, `separateUnits`.\n\n`sceneStyle` (FE3D-B2) khác `notes`: vắng = **giữ** giá trị đang lưu (client cũ không biết trường này\nkhông xoá mất phong cách người khác đã chọn); `null` = xoá về mặc định của FE.\n`detectFurniture` (QT-FURN-TOGGLE) cũng vắng = giữ; có hiệu lực từ lượt pipeline sau.\n`separateUnits` (UX-R2 K34) cũng vậy: vắng = giữ giá trị đang lưu; chỉ nhận `true`/`false`.\n`houseType` (K19) theo đúng luật của `sceneStyle`: vắng = giữ, `null` = xoá về \"chưa chọn\".",
         "properties": {
           "buildingType": {
             "enum": [
@@ -6987,6 +6987,24 @@
               }
             ],
             "title": "Detectfurniture"
+          },
+          "houseType": {
+            "anyOf": [
+              {
+                "enum": [
+                  "nha-pho",
+                  "biet-thu",
+                  "nha-cap-4",
+                  "can-ho",
+                  "khac"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Housetype"
           },
           "lengthUnit": {
             "enum": [
@@ -7049,7 +7067,7 @@
       },
       "ProjectSettingsOut": {
         "additionalProperties": false,
-        "description": "Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle` NULL → vắng (W2).",
+        "description": "Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle`, `houseType` NULL → vắng (W2).",
         "properties": {
           "buildingType": {
             "title": "Buildingtype",
@@ -7066,6 +7084,17 @@
           "detectFurniture": {
             "title": "Detectfurniture",
             "type": "boolean"
+          },
+          "houseType": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Housetype"
           },
           "lengthUnit": {
             "title": "Lengthunit",

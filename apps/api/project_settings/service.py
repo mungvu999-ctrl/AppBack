@@ -35,9 +35,9 @@ async def get_settings(db: AsyncSession, project_id: str) -> ProjectSettingsOut:
 def _columns(body: ProjectSettingsBodyIn) -> dict[str, Any]:
     """Các cột dữ liệu của body đã chuẩn hoá (NFC, trim, làm tròn đã làm ở schema).
 
-    `scene_style` chỉ có mặt khi thân gửi khoá `sceneStyle` (kể cả `null`): vắng thì `UPDATE` không đụng cột
-    và băm của thân cũ không đổi. `detect_furniture` cũng vậy; `null` gửi lên = giữ như vắng (cột NOT NULL).
-    và băm của thân cũ không đổi. `separate_units` theo cùng luật với khoá `separateUnits`.
+    `scene_style`, `separate_units`, `house_type` chỉ có mặt khi thân gửi khoá tương ứng (kể cả `null`): vắng
+    thì `UPDATE` không đụng cột và băm của thân cũ không đổi. `detect_furniture` cũng vậy, nhưng `null` gửi lên
+    = giữ như vắng (cột NOT NULL).
     """
     columns: dict[str, Any] = {
         "building_type": body.building_type,
@@ -47,12 +47,11 @@ def _columns(body: ProjectSettingsBodyIn) -> dict[str, Any]:
         "confidence_threshold": body.confidence_threshold,
         "default_scale_mm_per_px": body.default_scale_mm_per_px,
     }
-    if "scene_style" in body.model_fields_set:
-        columns["scene_style"] = body.scene_style
+    for kept_when_absent in ("scene_style", "separate_units", "house_type"):
+        if kept_when_absent in body.model_fields_set:
+            columns[kept_when_absent] = getattr(body, kept_when_absent)
     if body.detect_furniture is not None:
         columns["detect_furniture"] = body.detect_furniture
-    if "separate_units" in body.model_fields_set:
-        columns["separate_units"] = body.separate_units
     return columns
 
 

@@ -17,6 +17,7 @@ from packages.core.text import clean_text
 BuildingType = Literal["residential", "commercial", "industrial", "office", "mixed", "other"]  # office: BUG-58
 LengthUnit = Literal["mm", "m"]
 SceneStyle = Literal["am-ap", "hien-dai-sang", "go-am", "toi-gian", "sang-trong-toi", "dong-duong"]
+HouseType = Literal["nha-pho", "biet-thu", "nha-cap-4", "can-ho", "khac"]  # K19: loại nhà, khác BuildingType
 
 NOTES_MAX: Final = 500
 _ALLOWED_CONTROLS: Final = "\n\t"
@@ -69,6 +70,7 @@ class ProjectSettingsBodyIn(WireRequest):
     không xoá mất phong cách người khác đã chọn); `null` = xoá về mặc định của FE.
     `detectFurniture` (QT-FURN-TOGGLE) cũng vắng = giữ; có hiệu lực từ lượt pipeline sau.
     `separateUnits` (UX-R2 K34) cũng vậy: vắng = giữ giá trị đang lưu; chỉ nhận `true`/`false`.
+    `houseType` (K19) theo đúng luật của `sceneStyle`: vắng = giữ, `null` = xoá về "chưa chọn".
     """
 
     building_type: BuildingType
@@ -80,6 +82,7 @@ class ProjectSettingsBodyIn(WireRequest):
     scene_style: SceneStyle | None = None
     detect_furniture: StrictBool | None = None
     separate_units: Annotated[bool, Field(strict=True)] = False
+    house_type: HouseType | None = None
 
 
 class ProjectSettingsWriteIn(WireRequest):
@@ -93,7 +96,7 @@ class ProjectSettingsWriteIn(WireRequest):
 
 
 class ProjectSettingsOut(WireModel):
-    """Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle` NULL → vắng (W2)."""
+    """Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle`, `houseType` NULL → vắng (W2)."""
 
     revision: int
     building_type: str
@@ -105,6 +108,7 @@ class ProjectSettingsOut(WireModel):
     scene_style: str | None = None
     detect_furniture: bool
     separate_units: bool = False
+    house_type: str | None = None
 
     @classmethod
     def of(cls, value: ProjectSettingsValue) -> "ProjectSettingsOut":
@@ -120,4 +124,5 @@ class ProjectSettingsOut(WireModel):
             scene_style=value.scene_style,
             detect_furniture=value.detect_furniture,
             separate_units=value.separate_units,
+            house_type=value.house_type,
         )

@@ -29,6 +29,8 @@ class ProjectSettingsValue:
     """QT-FURN-TOGGLE: dựng đồ đạc AI vào lớp; `False` = chỉ tường, ô mở, phòng."""
     separate_units: bool = False
     """UX-R2 K34: các tầng là những căn hộ riêng, không phải tầng chồng của một toà nhà."""
+    house_type: str | None = None
+    """K19: loại nhà chọn trước khi tải bản vẽ; `None` = chưa chọn."""
 
 
 DEFAULT_SETTINGS: Final = ProjectSettingsValue(
@@ -56,6 +58,7 @@ def value_of(row: ProjectSettingsRow) -> ProjectSettingsValue:
         scene_style=row.scene_style,
         detect_furniture=row.detect_furniture,
         separate_units=row.separate_units,
+        house_type=row.house_type,
     )
 
 

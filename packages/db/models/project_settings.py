@@ -6,6 +6,7 @@ người có thể bị xoá) và `last_body_sha256` cho phép nhận ra một l
 `scene_style` (FE3D-B2, K19 thêm `dong-duong`): phong cách cảnh 3D của dự án, NULL = FE dùng mặc định của nó.
 `detect_furniture` (QT-FURN-TOGGLE): lượt pipeline có dựng đồ đạc AI không; mặc định bật (NHA-42).
 `separate_units` (UX-R2 K34): các tầng là những căn hộ riêng, không chồng thành một toà nhà.
+`house_type` (K19): loại nhà chọn trước khi tải bản vẽ, khác `building_type` (bộ luật); NULL = chưa chọn.
 
 CHECK ở đây là tầng phòng thủ cuối; nơi báo lỗi cho người dùng là `apps/api/project_settings` (422).
 """
@@ -38,6 +39,7 @@ class ProjectSettingsRow(Base, TimestampMixin):
     scene_style: Mapped[str | None] = mapped_column(Text, default=None)
     detect_furniture: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     separate_units: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    house_type: Mapped[str | None] = mapped_column(Text, default=None)
     last_writer_id: Mapped[str] = mapped_column(Text)
     last_body_sha256: Mapped[str] = mapped_column(Text)
 
@@ -57,5 +59,9 @@ class ProjectSettingsRow(Base, TimestampMixin):
             "scene_style IS NULL OR scene_style IN "
             "('am-ap', 'hien-dai-sang', 'go-am', 'toi-gian', 'sang-trong-toi', 'dong-duong')",
             name="scene_style_values",
+        ),
+        CheckConstraint(
+            "house_type IS NULL OR house_type IN ('nha-pho', 'biet-thu', 'nha-cap-4', 'can-ho', 'khac')",
+            name="house_type_values",
         ),
     )

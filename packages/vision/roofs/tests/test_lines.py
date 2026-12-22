@@ -21,6 +21,7 @@ from packages.vision.roofs.lines import RoofLines, raster_roof_lines, roof_lines
 type Seg = tuple[float, float, float, float]
 
 BOX: tuple[float, float, float, float] = (-20.0, -20.0, 220.0, 220.0)
+WIDE_BOX: tuple[float, float, float, float] = (-60.0, -60.0, 260.0, 260.0)
 RECT_EDGES: list[Seg] = [(0, 0, 200, 0), (200, 0, 200, 100), (200, 100, 0, 100), (0, 100, 0, 0)]
 HIP_ROOF: list[Seg] = [
     *RECT_EDGES,
@@ -295,6 +296,16 @@ def test_raster_hip_roof_with_pipe_symbols_at_corners() -> None:
     for pipes in (True, False):
         doc = raster_roof_lines(page_png(HIP_ROOF, pipes=pipes), (0.0, 0.0, 1.0, 1.0))
         assert (doc["status"], doc["hint"], doc["hips"]) == ("ok", "hip", 4)
+
+
+def test_corner_edge_running_past_the_corner_counts_only_when_through() -> None:
+    """Ảnh: mép mái dính liền đường gióng kích thước nên chạy quá hai góc (KIEM-DON-GIAN D04, mái Thái đọc thành mái
+    bằng) → `through` vẫn nhận đủ 4 hip; cả hai cạnh cùng chạy quá góc là ngã tư, không đoán."""
+    past: list[Seg] = [(-40, y0, 240, y0) if y0 == y1 else (x0, y0, x1, y1) for x0, y0, x1, y1 in RECT_EDGES]
+    assert counts(roof_lines(segs(past + HIP_ROOF[4:]), WIDE_BOX, through=True)) == (4, 0, 1)
+    assert counts(roof_lines(segs(past + HIP_ROOF[4:]), WIDE_BOX)) == (0, 0, 0)
+    both: list[Seg] = [(x0, -40, x1, 140) if x0 == x1 else (x0, y0, x1, y1) for x0, y0, x1, y1 in past]
+    assert counts(roof_lines(segs(both + HIP_ROOF[4:]), WIDE_BOX, through=True)) == (0, 0, 0)
 
 
 def test_raster_crop_reads_only_its_view() -> None:

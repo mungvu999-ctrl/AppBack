@@ -49,7 +49,8 @@ _CODED_KINDS: Final = frozenset({"section", "elevation"})
 """Loại hình mà mã `1-1`/`A-A` trong tên là mã hình (NO-670)."""
 _LINE_ENDS: Final = ("x1", "y1", "x2", "y2")
 _ROOF_UNREAD: Final = frozenset({"scan", "degenerate", "notPdf", "missing", "error"})
-"""`machine.roofLines.status` khi hình mái không đọc được nét (`lines.view_roof_lines`, `analysis._RoofReader.doc`)."""
+"""`machine.roofLines.status` khi hình mái không đọc được nét (`lines.raster_roof_lines`, `analysis._RoofReader.doc`);
+`scan`, `notPdf` chỉ còn ở bản ghi cũ."""
 _log: Final = logging.getLogger(__name__)
 
 

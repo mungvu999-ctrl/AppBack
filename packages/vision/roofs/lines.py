@@ -158,16 +158,42 @@ def _sign(value: float) -> int:
     return (value > 0) - (value < 0)
 
 
-def _corner(end: Point, toward: Point, axis: list[Line], ends: _Ends) -> Literal["hip", "valley"] | None:
-    """Loại góc ở `end` cho đường chéo đi về `toward`: hip (vào góc phần tư hai cạnh), valley (ngược hai cạnh)."""
+def _passing(point: Point, axis: list[Line], tol: float) -> Iterator[Point]:
+    """Hai đầu của mọi đoạn `axis` đi **qua** `point` (lệch ≤ `tol`, cả hai đầu cách hơn `tol`)."""
+    for x0, y0, x1, y1 in axis:
+        start, stop = (x0, y0), (x1, y1)
+        length = math.dist(start, stop)
+        t = ((point[0] - x0) * (x1 - x0) + (point[1] - y0) * (y1 - y0)) / length
+        off = abs((point[0] - x0) * (y1 - y0) - (point[1] - y0) * (x1 - x0)) / length
+        if off <= tol and 0 < t < length and min(math.dist(start, point), math.dist(stop, point)) > tol:
+            yield start
+            yield stop
+
+
+def _corner(
+    end: Point, toward: Point, axis: list[Line], ends: _Ends, through_tol: float | None = None
+) -> Literal["hip", "valley"] | None:
+    """Loại góc ở `end` cho đường chéo đi về `toward`: hip (vào góc phần tư hai cạnh), valley (ngược hai cạnh).
+
+    `through_tol` (ảnh): mép mái dính liền đường gióng kích thước thành một nét chạy quá góc, nên nét đi qua `end`
+    tính là cạnh về cả hai phía; cạnh kia vẫn phải dừng ở góc, không thì là ngã tư và không đoán.
+    """
     horizontal: set[int] = set()
     vertical: set[int] = set()
-    for key, other in ends.at(end):
-        x0, y0, x1, y1 = axis[key]
+
+    def add(line: Line, other: Point) -> None:
+        """Ghi phía mà cạnh `line` đi ra khỏi góc, theo đầu xa `other`."""
+        x0, y0, x1, y1 = line
         if abs(x1 - x0) >= abs(y1 - y0):
             horizontal.add(_sign(other[0] - end[0]))
         else:
             vertical.add(_sign(other[1] - end[1]))
+
+    for key, other in ends.at(end):
+        add(axis[key], other)
+    if through_tol is not None:
+        for other in _passing(end, axis, through_tol):
+            add((*end, *other), other)
     sx, sy = _sign(toward[0] - end[0]), _sign(toward[1] - end[1])
     hip = sx in horizontal and sy in vertical
     valley = -sx in horizontal and -sy in vertical
@@ -176,8 +202,10 @@ def _corner(end: Point, toward: Point, axis: list[Line], ends: _Ends) -> Literal
     return "hip" if hip else "valley"
 
 
-def _classify(diagonals: list[Line], axis: list[Line], tol: float) -> tuple[list[Line], list[Line]]:
-    """`(hip, valley)` theo luật 2-3 của module, mỗi đường ghi đầu ở góc trước.
+def _classify(
+    diagonals: list[Line], axis: list[Line], tol: float, *, through: bool = False
+) -> tuple[list[Line], list[Line]]:
+    """`(hip, valley)` theo luật 2-3 của module, mỗi đường ghi đầu ở góc trước; `through`: xem `_corner`.
 
     Đầu có đường chéo khác cùng dừng không phải góc của mép mái: chỗ hip gặp valley dưới hai nóc vuông góc (mái
     chữ L) cũng có một nét ngang và một nét dọc cùng dừng.
@@ -194,7 +222,7 @@ def _classify(diagonals: list[Line], axis: list[Line], tol: float) -> tuple[list
         """Loại góc ở `end`, hay `None` khi một đường chéo khác cũng dừng ở đó."""
         if any(other != key for other, _ in diagonal_ends.at(end)):
             return None
-        return _corner(end, toward, axis, axis_ends)
+        return _corner(end, toward, axis, axis_ends, tol if through else None)
 
     found: dict[str, list[Line]] = {"hip": [], "valley": []}
     for key, (x0, y0, x1, y1) in enumerate(diagonals, start=len(axis)):
@@ -246,8 +274,8 @@ def roof_lines(
     segments: NDArray[np.float64], box: Box, snap: float = SNAP, *, through: bool = False
 ) -> RoofLines | None:
     """Hip, valley, ridge trong khung `box` từ mảng `(n, ≥ 4)` đoạn `[x0, y0, x1, y1, …]` (`PdfPageVectors.segments`
-    theo point, hay đường tim ảnh theo px); `snap`: dung sai đầu nét theo cạnh ngắn khung; `through`: nóc là nét đi
-    qua đầu trong hip (`_ridges_through`, cho ảnh) thay vì nét dừng ở đó.
+    theo point, hay đường tim ảnh theo px); `snap`: dung sai đầu nét theo cạnh ngắn khung; `through` (ảnh): nóc là nét
+    đi qua đầu trong hip (`_ridges_through`) và một cạnh góc mái được chạy quá góc (`_corner`).
 
     Khung suy biến (cạnh ≤ 0) → `None`, không bao giờ là "0 đường"; không có đoạn nào → `RoofLines` rỗng.
     """
@@ -256,7 +284,7 @@ def roof_lines(
         return None
     tol = snap * size
     axis, diagonals = _select(segments, box, size, tol)
-    hips, valleys = _classify(diagonals, axis, tol)
+    hips, valleys = _classify(diagonals, axis, tol, through=through)
     if through:
         ridges = _ridges_through(axis, ((x1, y1) for *_, x1, y1 in hips + valleys), tol)
     else:

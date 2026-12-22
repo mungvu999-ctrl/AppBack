@@ -5,11 +5,15 @@ from typing import Final
 
 import cv2
 import numpy as np
+import pytest
 
 from apps.worker.pipeline_build.build import BuiltLayer, _stairs
+from apps.worker.pipeline_build.geometry import Scaling
 from apps.worker.pipeline_build.residual import PageRaster
+from apps.worker.pipeline_build.rooms import _stair_labels
 from apps.worker.pipeline_build.tests.helpers import build_wrapped
-from packages.ml_contracts.artifacts import BoxPx, PointPx, TextPx, WallPx
+from packages.domain.spatial.model import Point
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
 from packages.testing.fixtures.clock import FakeClock
 
 _MM_PER_PX: Final = 10.0
@@ -90,3 +94,29 @@ def test_stairs_needs_page_and_scale() -> None:
     (stair,) = _stairs(_page(), (), _MM_PER_PX)
     assert stair.label == "stair"
     assert 0.0 <= stair.confidence <= 1.0
+
+
+@pytest.mark.parametrize(
+    ("room_mm", "stair_mm", "named"),
+    [
+        ((4780, 2210), (1200, 1200, 2500, 2090), True),  # KIEM-DON-GIAN D03 tầng 1: một vế thấy được, nằm gọn
+        ((4780, 2210), (1300, -1900, 4700, 2210), True),  # D03 tầng 2: hộp tràn sang WC nhưng phủ 68 % ô thang
+        ((2750, 4500), (200, 3500, 2500, 5490), False),  # sân phơi ba bậc: nửa hộp ở ngoài, phủ ít
+        ((1100, 6700), (200, 2000, 960, 3070), False),  # lô gia lát gỗ hẹp: vân sàn đọc thành bậc
+        ((4500, 3800), (200, 200, 2800, 2200), False),  # rộng hơn buồng thang: không gian mở có thang
+        ((4780, 2210), (1300, 2300, 4700, 4300), False),  # thang ở phòng bên
+    ],
+    ids=["inside", "covering", "yard-steps", "decked-loggia", "open-space", "elsewhere"],
+)
+def test_room_holding_a_detected_stair_is_a_stairwell(
+    room_mm: tuple[int, int], stair_mm: tuple[int, int, int, int], *, named: bool
+) -> None:
+    """Hộp `stair` nằm gọn trong phòng hay phủ phần lớn phòng cỡ buồng thang → `stairwell`; trước đây ô thang không
+    có chữ thành lô gia, mái bằng chừa nó ra nên thủng và không dựng (KIEM-DON-GIAN D03)."""
+    width, depth = room_mm
+    outline = [Point(x=x, y=y) for x, y in ((0, 0), (width, 0), (width, depth), (0, depth))]
+    x0, y0, x1, y1 = (v / 10 + 200 for v in stair_mm)
+    stair = DetectionPx(label="stair", confidence=0.4, box=BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y1))
+    shifted = [Point(x=p.x + 2000, y=p.y + 2000) for p in outline]
+    (label,) = _stair_labels([shifted], [width * depth / 1e6], [stair], Scaling(_MM_PER_PX, _MM_PER_PX))
+    assert (label is not None and label.usage == "stairwell") is named

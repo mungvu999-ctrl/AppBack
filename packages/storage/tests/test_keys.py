@@ -268,11 +268,10 @@ def test_model_export_pack_object__rejects_bad_version_or_rel(version: str, rel:
 
 
 def test_drawing_set_page_objects__share_one_layout_and_index_rule() -> None:
-    """Ảnh trang, lớp chữ PDF (NHA-14), kết quả đọc của một trang nằm cạnh nhau; số trang âm → `ValueError`."""
+    """Ảnh trang và kết quả đọc của một trang nằm cạnh nhau; số trang âm → `ValueError`."""
     file_prefix = keys.drawing_set_file_prefix(PROJECT, SET, FILE)
     builders = {
         keys.drawing_set_page: "pages/2.png",
-        keys.drawing_set_page_text: "texts/2.json",
         keys.drawing_set_reading: "readings/2.json",
     }
     for build, leaf in builders.items():

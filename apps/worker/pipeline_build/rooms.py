@@ -1194,6 +1194,35 @@ def _fixture_labels(
     return labels
 
 
+_STAIRWELL_MAX_M2 = 15.0
+_STAIR_INSIDE = 0.9
+_STAIR_COVER = 0.4
+"""Buồng thang (`_stair_labels`): phòng ≤ 15 m², sâu hơn `_LOGGIA_DEPTH_MM`, có hộp `stair` tâm trong phòng và nằm trong
+phòng ≥ 90 % hay phủ ≥ 40 % phòng. Đo 22/12/2026 trên 12 bộ: 8/8 ô thang của nhà đơn giản D03, D04 (trước đọc thành lô
+gia hay không tên) đạt; sân phơi ba bậc (hộp trong phòng 51 %, phủ 19 %) và lô gia lát gỗ hẹp 1,1 m thì không."""
+
+
+def _stair_labels(
+    outlines: Sequence[Sequence[Point]], areas_m2: Sequence[float], detections: Sequence[DetectionPx], scaling: Scaling
+) -> list[RoomLabel | None]:
+    """Buồng thang suy từ hộp `stair` của bộ dò hình học, cho phòng không có nhãn chữ; không phải → `None`."""
+    found: list[RoomLabel | None] = [None] * len(outlines)
+    polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines]
+    for d in detections:
+        if d.label != "stair":
+            continue
+        low, high = scaling.point(d.box.x_min, d.box.y_min), scaling.point(d.box.x_max, d.box.y_max)
+        box = shapely.box(low.x, low.y, high.x, high.y)
+        for i, (polygon, area_m2) in enumerate(zip(polygons, areas_m2, strict=True)):
+            if area_m2 > _STAIRWELL_MAX_M2 or not polygon.contains(box.centroid):
+                continue
+            shared = polygon.intersection(box).area
+            fits = shared >= _STAIR_INSIDE * box.area or shared >= _STAIR_COVER * polygon.area
+            if fits and _depth_mm(outlines[i]) > _LOGGIA_DEPTH_MM:
+                found[i] = RoomLabel("stairwell", ROOM_USAGE_NAMES["stairwell"])
+    return found
+
+
 _NAME_TRUST = {"text": 1.0, "inferred": 0.6, "none": 0.4}
 """B12: tên từ nhãn chữ 1,0; suy từ đồ đạc / lô gia rìa 0,6; không tên 0,4."""
 _MIN_WALLED_FACTOR = 0.5
@@ -1343,7 +1372,8 @@ def build_rooms(
     """Phòng từ khép kín của tường + `bridges` + đoạn nối khe `_gap_closers` (B5-05 [6] bước 5, lệch BUG-IT-008).
 
     Thêm phòng mọc từ nhãn, ô của đường bao căn (`_envelope_outlines`: vòng hở ở mặt ngoài), lô gia rìa.
-    Tên: nhãn chữ trong phòng, không có thì lô gia rìa, suy từ đồ đạc (`_fixture_labels`), lô gia nông của đường bao,
+    Tên: nhãn chữ trong phòng, không có thì lô gia rìa, suy từ đồ đạc (`_fixture_labels`), buồng thang
+    (`_stair_labels`), lô gia nông của đường bao,
     lô gia mặt ngoài (`_FACADE_MM`), hộp kỹ thuật (`_SHAFT_M2`); cuối cùng phòng khách cho không gian mở
     (`_open_space_labels`).
     Mảnh dưới `MIN_ROOM_AREA_M2` → `roomTooSmall`. Cạnh phòng khép bằng
@@ -1406,6 +1436,7 @@ def build_rooms(
     found_in = _fixtures_in(outlines, detections, scaling)
     facades = _facade_lengths(lines, outlines)
     from_fixtures = _fixture_labels(found_in, areas, facades)
+    from_stairs = _stair_labels(outlines, areas, detections, scaling)
     loggia = RoomLabel("loggia", ROOM_USAGE_NAMES["loggia"])
     from_rim = [loggia if tuple(outline) in rim_keys else None for outline in outlines]
     from_porch = [loggia if tuple(outline) in porch_keys else None for outline in outlines]
@@ -1437,9 +1468,9 @@ def build_rooms(
         shaft if area_m2 < _SHAFT_M2 and not door else None for area_m2, door in zip(areas, doored, strict=True)
     ]
     guesses = [
-        rim or fix or porch or facade or box
-        for rim, fix, porch, facade, box in zip(
-            from_rim, from_fixtures, from_porch, from_facade, from_shaft, strict=True
+        rim or fix or stair or porch or facade or box
+        for rim, fix, stair, porch, facade, box in zip(
+            from_rim, from_fixtures, from_stairs, from_porch, from_facade, from_shaft, strict=True
         )
     ]
     merged = _open_space_labels(

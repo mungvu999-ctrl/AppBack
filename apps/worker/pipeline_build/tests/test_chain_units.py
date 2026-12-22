@@ -32,7 +32,7 @@ _R8_CASES: Final = json.loads((Path(__file__).parent / "data" / "r8_scale_cases.
         ("1,20", None, 1200),  # dấu phẩy thập phân
         ("0.90", None, 900),
         ("345", 345, 3450),
-        ("3450", 3450, 34500),
+        ("3450", 3450, 3450),  # 4 chữ số: không phải cm, đọc như mm
         ("120", 120, 1200),
         ("3.450", 3450, 3450),  # dấu chấm nhóm nghìn ở mm; mét 3,450 ở mét-cm: cùng 3450
         ("3,450", None, 3450),  # một dấu phẩy là thập phân ở mm (3,45 mm bỏ); mét-cm 3,45 m
@@ -79,6 +79,12 @@ def _page(*rows: tuple[str, float]) -> list[TextPx]:
         ),
         # chỉ một số mét lẻ: không đủ căn cứ → giữ mm (chữ đó bị bỏ như prod)
         ("mot-so-met", _page(("2.25", 125)), []),
+        # mm thuần có một chữ OCR nhầm "2035" → "20.35" (D02 thật, 12,7 mm/px): chữ nhầm không đổi đơn vị cả trang
+        (
+            "mm-mot-chu-ocr-nham",
+            _page(("4000", 315), ("1200", 94.5), ("600", 47.5), ("790", 62.5), ("20.35", 160.5)),
+            [4000, 1200, 600, 790],
+        ),
         # hoà: 2 số mét (18 mm/px) và 2 số nguyên ở 10 mm/px → mm 2 = mét-cm 2 → giữ mm
         ("hoa", _page(("3.30", 183.3), ("2.25", 125), ("800", 80), ("900", 90)), [800, 900]),
         # nhiều quy ước trong cùng trang, có đơn vị: hai cách đọc như nhau → mm

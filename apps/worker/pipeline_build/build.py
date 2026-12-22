@@ -479,8 +479,10 @@ def _trusted_note(
 
 
 _METRIC_DECIMAL: Final = re.compile(r"\d{1,2}[.,]\d{1,3}")
-_METRIC_INTEGER: Final = re.compile(r"\d{1,4}")
-"""R8 (cvcfp-2): bản vẽ không ghi đơn vị kiểu "mét-cm" — số thập phân là mét (`2.25`), số nguyên là cm (`80`)."""
+_METRIC_INTEGER: Final = re.compile(r"\d{1,3}")
+"""R8 (cvcfp-2): bản vẽ không ghi đơn vị kiểu "mét-cm" — số thập phân là mét (`2.25`), số nguyên là cm (`80`). Số nguyên
+4 chữ số không phải cm (kiểu này viết 10 m là `10.00`): đọc như mm, nên một chữ OCR nhầm `2035` → `20.35` không kéo
+được cả trang mm sang cm (KIEM-DON-GIAN D02, sai 10 lần)."""
 _METRIC_MIN_CLUSTER: Final = 2
 """Cụm "mét-cm" nhỏ hơn (một chữ lẻ) không đủ căn cứ đổi cách đọc cả trang: giữ mm như prod."""
 

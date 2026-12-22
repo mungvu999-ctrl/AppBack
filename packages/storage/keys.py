@@ -145,12 +145,6 @@ def drawing_set_page(project_id: str, set_id: str, file_id: str, index: int) -> 
     return _drawing_set_page_object(project_id, set_id, file_id, index, "pages/{i}.png")
 
 
-def drawing_set_page_text(project_id: str, set_id: str, file_id: str, index: int) -> str:
-    """Khoá lớp chữ PDF của một trang (`text.json`, tác vụ phân tích ghi khi trang có chữ thật — NHA-14):
-    `<tệp>texts/{i}.json`. Vắng là trang quét/ảnh: worker `ml` đọc bằng OCR."""
-    return _drawing_set_page_object(project_id, set_id, file_id, index, "texts/{i}.json")
-
-
 def drawing_set_reading(project_id: str, set_id: str, file_id: str, index: int) -> str:
     """Khoá kết quả đọc một trang (khung gợi ý + chữ OCR, worker `ml` ghi — K-32a PR(3)): `<tệp>readings/{i}.json`."""
     return _drawing_set_page_object(project_id, set_id, file_id, index, "readings/{i}.json")

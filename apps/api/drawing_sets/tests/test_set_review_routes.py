@@ -33,7 +33,7 @@ from apps.api.drawing_sets.tests._set_helpers import (
 from apps.api.drawing_sets.tests._set_helpers import (
     drawing_set_on as drawing_set_on,
 )
-from apps.api.drawing_sets.tests.test_set_jobs import ROOF_OPS, ROOF_PAGE_PT
+from apps.api.drawing_sets.tests.test_set_jobs import count_pages, put_pages, roof_page_png
 from apps.api.drawings.tests._upload_helpers import Stage, headers_of, make_stage
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.errors import AppError
@@ -45,8 +45,6 @@ from packages.testing.factories.auth import make_user
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.api import make_api_client
 from packages.testing.fixtures.messaging import queued_payloads
-from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
-from packages.vision.preprocess.tests.synthetic import make_pdf
 
 NFD_FLOOR: Final = unicodedata.normalize("NFD", "Tầng trệt")
 HALF: Final = {"xRatio": 0.0, "yRatio": 0.0, "widthRatio": 0.5, "heightRatio": 1.0}
@@ -419,32 +417,18 @@ _WIRE_EDIT: Final = ("id", "fileId", "pageIndex", "crop", "excluded", "kind")
 
 
 async def _pdf_review_set(db: AsyncSession, storage: LocalDiskStorage) -> tuple[Stage, ReviewSet]:
-    """Bộ `review` hai hình máy (`other`) trên tệp PDF hai trang vẽ mái bốn mái (thay tệp PNG của `seed_review_set`)."""
+    """Bộ `review` hai hình máy (`other`) trên tệp PDF có hai ảnh trang vẽ mái bốn mái (thay tệp PNG của
+    `seed_review_set`)."""
     stage, seeded = await _seed(db, storage)
-    data = make_pdf(2, size=ROOF_PAGE_PT, ops=ROOF_OPS)
     key = drawing_set_original(stage.project_id, seeded.drawing_set.id, seeded.file.id, "pdf")
     seeded.file.sniffed_kind, seeded.file.original_key = "pdf", key
     await db.commit()
-    await storage.put(key, data, content_type="application/pdf", max_bytes=len(data))
+    await put_pages(storage, stage.project_id, seeded.drawing_set.id, seeded.file.id, *[roof_page_png()] * 2)
     return stage, seeded
 
 
-def _count_pages(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Danh sách trang PDFium mở (theo thứ tự) khi `analysis` đọc nét mái; vẫn đọc thật."""
-    pages: list[int] = []
-    real = pdf_page_vectors
-
-    def counted(data: bytes, page_index: int, *, with_text: bool = True) -> PdfPageVectors:
-        """Ghi lại trang được mở rồi đọc thật."""
-        pages.append(page_index)
-        return real(data, page_index, with_text=with_text)
-
-    monkeypatch.setattr(analysis, "pdf_page_vectors", counted)
-    return pages
-
-
 async def _storage_down(*_args: object, **_kwargs: object) -> bytes:
-    """Kho không trả lời (thay ở chỗ `analysis` đọc tệp gốc)."""
+    """Kho không trả lời (thay ở chỗ `analysis` tải ảnh trang)."""
     raise DEPENDENCY_UNAVAILABLE.error(retry_after=1)
 
 
@@ -457,9 +441,9 @@ async def test_replace_views_queues_roof_lines_of_views_turned_into_roofs(
     broker: SyncRedis,
 ) -> None:
     """NO-751: hình máy đổi sang `roof` và hình mái người vẽ thêm → N59 không mở PDF, trả 200 chưa có `roofLines` và
-    xếp đúng một `drawing_set.roof_lines` sau commit; việc nền đọc (mỗi trang PDFium một lần), `machine` cũ giữ, N57
+    xếp đúng một `drawing_set.roof_lines` sau commit; việc nền đọc (mỗi ảnh trang tải một lần), `machine` cũ giữ, N57
     sau đó có nét. Lượt lưu sau không đổi vùng → không xếp, không đọc lại."""
-    pages = _count_pages(monkeypatch)
+    pages = count_pages(monkeypatch)
     stage, seeded = await _pdf_review_set(db_session, local_storage)
     set_id = seeded.drawing_set.id
     first, second = seeded.views
@@ -515,7 +499,7 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     """NO-750: khung lệch trong dung sai hay chỉ đổi `excluded` → không đọc lại; khung hình mái đổi, trang hình người
     vẽ đổi → việc nền đọc lại theo vùng mới; vùng đổi mà đọc hỏng, hay hình không còn là mái → bỏ nét cũ, `machine`
     khác giữ."""
-    pages = _count_pages(monkeypatch)
+    pages = count_pages(monkeypatch)
     stage, seeded = await _pdf_review_set(db_session, local_storage)
     set_id = seeded.drawing_set.id
 
@@ -550,7 +534,7 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     assert response.status_code == 200, response.text
     with pytest.raises(AppError):
         await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, set_id)
-    assert pages[2:] == [0]
+    assert pages[2:] == [0, 1]  # có thử tải trang 1, kho hỏng
     assert [view.get("roofLines") for view in response.json()["views"]] == [None, None, None]
     rows = await _views(db_sessionmaker, set_id)
     assert ["roofLines" in (row.machine or {}) for row in rows] == [False, False, False]

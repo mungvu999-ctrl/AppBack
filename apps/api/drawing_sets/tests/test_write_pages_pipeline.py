@@ -17,12 +17,12 @@ import pytest
 
 from apps.api.drawing_sets import jobs
 from apps.api.drawing_sets.analysis import ORIGINAL_MAX_BYTES
-from apps.api.drawing_sets.jobs import EMPTY_TEXT_LAYER, render_page
+from apps.api.drawing_sets.jobs import render_page
 from packages.core.clock import SystemClock
 from packages.core.error_codes import DEPENDENCY_UNAVAILABLE
 from packages.core.errors import AppError
 from packages.core.ids import new_id
-from packages.storage.keys import drawing_set_original, drawing_set_page, drawing_set_page_text
+from packages.storage.keys import drawing_set_original, drawing_set_page
 from packages.storage.local import LocalDiskStorage
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import RgbImage, VisionError, encode_png
@@ -33,7 +33,7 @@ CLOCK: Final = SystemClock()
 
 
 async def _old_write_pages(storage: ObjectStorage, project_id: str, set_id: str, file: jobs._File) -> list[int]:
-    """Bản tham chiếu: `_write_pages` tuần tự trước PERF (ec6d40d6), chép nguyên văn."""
+    """Bản tham chiếu: `_write_pages` tuần tự trước PERF (ec6d40d6), chép nguyên văn trừ phần lớp chữ PDF đã bỏ."""
     try:
         data = await read_all_capped(
             storage, file.original_key, max_bytes=ORIGINAL_MAX_BYTES, too_large=jobs._missing, on_missing=jobs._missing
@@ -44,7 +44,7 @@ async def _old_write_pages(storage: ObjectStorage, project_id: str, set_id: str,
     written: list[int] = []
     for index in range(file.page_count if file.sniffed_kind == "pdf" else 1):
         try:
-            png, text_layer = await asyncio.to_thread(render_page, file.sniffed_kind, data, index, file.id)
+            png = await asyncio.to_thread(render_page, file.sniffed_kind, data, index)
         except VisionError as exc:
             jobs._log.warning(
                 "drawing_set_page_unrenderable", extra={"file_id": file.id, "page": index, "code": exc.code}
@@ -52,9 +52,6 @@ async def _old_write_pages(storage: ObjectStorage, project_id: str, set_id: str,
             continue
         key = drawing_set_page(project_id, set_id, file.id, index)
         await storage.put(key, png, content_type="image/png", max_bytes=len(png))
-        layer = EMPTY_TEXT_LAYER if text_layer is None else text_layer
-        text_key = drawing_set_page_text(project_id, set_id, file.id, index)
-        await storage.put(text_key, layer, content_type="application/json", max_bytes=len(layer))
         written.append(index)
     return written
 
@@ -114,7 +111,7 @@ async def _both(
 
 @pytest.fixture
 def text_pdf() -> bytes:
-    """PDF 5 trang có chữ thật (lớp chữ khác rỗng) và nét vector."""
+    """PDF 5 trang có chữ thật và nét vector."""
     return make_pdf(PAGES, ops=COVER_OPS + PLAN_OPS)
 
 
@@ -125,12 +122,12 @@ def renders(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, float]]:
     lock = threading.Lock()
     real_raster, real_encode = jobs._raster_page, encode_png
 
-    def raster(kind: str, data: bytes, index: int, file_id: str) -> tuple[RgbImage, bytes | None]:
+    def raster(kind: str, data: bytes, index: int) -> RgbImage:
         """`_raster_page` thật, có ghi mốc."""
         with lock:
             events.append(("start", index, time.perf_counter()))
         try:
-            return real_raster(kind, data, index, file_id)
+            return real_raster(kind, data, index)
         finally:
             with lock:
                 events.append(("end", index, time.perf_counter()))
@@ -152,13 +149,13 @@ def renders(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, float]]:
 
 
 async def test_write_pages__pdf_bytes_and_order_identical(tmp_path: Path, text_pdf: bytes) -> None:
-    """PDF 5 trang có chữ: cùng trang ghi, cùng thứ tự `put`, cùng byte PNG và lớp chữ với vòng cũ."""
+    """PDF 5 trang có chữ: cùng trang ghi, cùng thứ tự `put`, cùng byte PNG với vòng cũ; không ghi lớp chữ PDF nào
+    (mọi trang đọc chữ bằng OCR)."""
     old, new = await _both(tmp_path, "pdf", text_pdf, PAGES)
     assert new == old
     assert old[0] == list(range(PAGES))
-    texts = [old[2][key] for key in old[1] if "/texts/" in key]
-    assert len(texts) == PAGES
-    assert all(t != EMPTY_TEXT_LAYER for t in texts)  # lớp chữ thật, không phải nhánh rỗng
+    assert all("/pages/" in key for key in old[1])
+    assert len(old[1]) == PAGES
 
 
 async def test_write_pages__raster_and_missing_original_identical(tmp_path: Path) -> None:
@@ -181,12 +178,12 @@ async def test_write_pages__unrenderable_pages_skipped_identically(
     """`VisionError` ở trang 0, 2 (dựng) và trang 3 (nén PNG): bỏ đúng các trang đó, cùng log, cùng byte."""
     real_raster, real_encode = jobs._raster_page, encode_png
 
-    def raster(kind: str, data: bytes, index: int, file_id: str) -> tuple[RgbImage, bytes | None]:
+    def raster(kind: str, data: bytes, index: int) -> RgbImage:
         """Trang 0 và 2 không dựng được; trang 3 dựng ra ảnh đánh dấu để nén hỏng."""
         if index in (0, 2):
             raise VisionError("PDF_UNREADABLE")
-        image, text = real_raster(kind, data, index, file_id)
-        return (RgbImage(image.pixels[:1, :1]) if index == 3 else image), text
+        image = real_raster(kind, data, index)
+        return RgbImage(image.pixels[:1, :1]) if index == 3 else image
 
     def encode(image: RgbImage) -> bytes:
         """Ảnh 1x1 (trang 3) → `VisionError` như nén hỏng."""
@@ -215,9 +212,9 @@ async def test_write_pages__render_crash_propagates_and_stops_identically(
     """Lỗi khác `VisionError` khi dựng trang 2: cùng lỗi, cùng các `put` trước đó; bản mới không bắt đầu trang 3."""
     recorded_raster = jobs._raster_page
 
-    def raster(kind: str, data: bytes, index: int, file_id: str) -> tuple[RgbImage, bytes | None]:
+    def raster(kind: str, data: bytes, index: int) -> RgbImage:
         """Trang 2 hỏng không mã (lỗi lập trình, PDFium sập)."""
-        result = recorded_raster(kind, data, index, file_id)
+        result = recorded_raster(kind, data, index)
         if index == 2:
             raise RuntimeError("pdfium sập")
         return result
@@ -226,7 +223,7 @@ async def test_write_pages__render_crash_propagates_and_stops_identically(
     old, new = await _both(tmp_path, "pdf", text_pdf, PAGES)
     assert new == old
     assert old[0] == ("RuntimeError", "pdfium sập")
-    assert len(old[1]) == 4  # trang 0, 1: PNG + lớp chữ
+    assert len(old[1]) == 2  # PNG trang 0, 1
     started = [i for event, i, _ in renders if event == "start"]
     assert started == [0, 1, 2, 0, 1, 2]  # bản cũ rồi bản mới: không ai bắt đầu trang 3
 
@@ -244,7 +241,7 @@ async def test_write_pages__put_failure_propagates_after_inflight_render_settles
     old, new = await _both(tmp_path / "so", "pdf", text_pdf, PAGES, fail_on)
     assert new == old
     assert old[0] == ("AppError", DEPENDENCY_UNAVAILABLE.code)
-    assert len(old[1]) == 2  # chỉ trang 0: PNG + lớp chữ
+    assert len(old[1]) == 1  # chỉ PNG trang 0
 
     renders.clear()
     project_id, set_id, file_id = _ids()

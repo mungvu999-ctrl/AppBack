@@ -389,6 +389,19 @@ def test_best_level_line_is_never_flipped_once_readable() -> None:
     assert faint._best(_marked_crop(), level=True) == ("OHY", 0.8)
 
 
+@pytest.mark.parametrize(
+    ("upright", "flipped", "lines", "turned"),
+    [(0.55, 0.95, 5, True), (0.95, 0.55, 5, False), (0.69, 0.71, 5, False), (0.55, 0.95, 2, False)],
+    ids=["lon-nguoc", "dung", "sat-nut", "qua-it-dong"],
+)
+def test_page_direction_needs_several_clearly_better_lines(
+    upright: float, flipped: float, lines: int, turned: bool
+) -> None:
+    """Trang lộn ngược 180° chỉ nhận khi nhiều dòng dài cùng đọc ngược rõ hơn hẳn."""
+    reader = _Scripted(("NEYTH", upright), ("KHACH", flipped))
+    assert reader._upside_down([_marked_crop()] * lines) is turned
+
+
 def test_best_upright_line_with_letters_is_read_both_ways() -> None:
     """Dòng viết dọc: `KHO` lộn ngược thành `OHY` 0.95 rất chắc → vẫn đọc lượt 180° và lấy lượt tin cậy hơn."""
     reader = _Scripted(("OHY", 0.95), ("KHO", 0.99))

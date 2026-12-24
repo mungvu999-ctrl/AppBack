@@ -12,7 +12,7 @@ from apps.worker.pipeline_build.geometry import Scaling
 from apps.worker.pipeline_build.low_walls import FENCE_MM, RAILING_MM, settle_low_walls
 from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_persist.merge import with_floor_height
-from packages.domain.spatial import Opening, Point, Room, Segment, SpatialLayer, Wall
+from packages.domain.spatial import BoundingBox, Furniture, Opening, Point, Room, Segment, SpatialLayer, Wall
 from packages.ml_contracts.artifacts import BoxPx, TextPx
 from packages.testing.fixtures.clock import FakeClock
 
@@ -77,6 +77,19 @@ def _room(name: str, a: XY, b: XY, usage: str = "bedroom", walls: Sequence[str] 
         outline=tuple(_at(corner) for corner in corners),
         area_m2=abs(b[0] - a[0]) * abs(b[1] - a[1]) / 1e6,
         wall_ids=tuple(f"W-{wall:0>14}" for wall in walls),
+        **_AI,
+    )
+
+
+def _stair(at: XY) -> Furniture:
+    """Thang 1x3 m tâm `at`."""
+    return Furniture(
+        id="F-00000000000001",
+        level_id=_LEVEL,
+        kind="stair",
+        centre=_at(at),
+        bounding_box=BoundingBox(min=_at((at[0] - 500, at[1] - 1500)), max=_at((at[0] + 500, at[1] + 1500))),
+        rotation_deg=0,
         **_AI,
     )
 
@@ -533,6 +546,50 @@ def test_light_well_needs_the_fine_pen_to_have_a_railing(pen: int, height: int) 
     )
     layer = SpatialLayer(walls=(*_HOUSE, split), openings=(), rooms=rooms, furniture=())
     assert _heights(_settle(layer, page=_pen_page(dict.fromkeys(_HOUSE, 6) | {split: pen})))["NGAN"] == height
+
+
+def _split_flat(
+    *,
+    pen: int | None,
+    name: str = "phòng khách",
+    usage: str = "livingRoom",
+    said: str = "THÔNG TẦNG",
+    stair: bool = False,
+) -> SpatialLayer:
+    """Vách 110 giữa phòng `name` (có chữ `said`) và lối đi; `pen`: cỡ nét bao của vách (`None`: cả nhà tô đặc)."""
+    split = _wall("NGAN", (3000, 4000), (3000, 7000), thick=110)
+    rooms = (
+        _INSIDE,
+        _room(name, (110, 4110), (2890, 6890), usage),
+        _room("hành lang", (3110, 4110), (5890, 6890), "corridor"),
+    )
+    things = (_stair((1500, 5500)),) if stair else ()
+    layer = SpatialLayer(walls=(*_HOUSE, split), openings=(), rooms=rooms, furniture=things)
+    page = _page((), (*_HOUSE, split)) if pen is None else _pen_page(dict.fromkeys(_HOUSE, 6) | {split: pen})
+    return _settle(layer, [_text(said, (1500, 6200))], page)
+
+
+def test_solid_partition_beside_a_corridor_stays_tall() -> None:
+    """Căn hộ tường tô đặc (syn-can-ho-150): vách 110 giữa phòng khách và lối đi không phải lan can."""
+    assert _heights(_split_flat(pen=None))["NGAN"] == DEFAULT_WALL_HEIGHT_MM
+
+
+@pytest.mark.parametrize(("pen", "height"), [(4, RAILING_MM), (6, DEFAULT_WALL_HEIGHT_MM)])
+def test_room_that_only_mentions_a_void_needs_the_fine_pen(pen: int, height: int) -> None:
+    """Phòng khách có ghi chú THÔNG TẦNG không phải ô thông tầng: vách nét đậm giữ cao, nét lan can mới hạ."""
+    assert _heights(_split_flat(pen=pen))["NGAN"] == height
+
+
+def test_heavy_pen_beside_a_real_void_stays_tall() -> None:
+    """Ngay cạnh ô thông tầng thật, vách vẽ nét đậm như tường nhà vẫn là tường."""
+    assert _heights(_split_flat(pen=6, name="thông tầng", usage="other"))["NGAN"] == DEFAULT_WALL_HEIGHT_MM
+    assert _heights(_split_flat(pen=4, name="thông tầng", usage="other"))["NGAN"] == RAILING_MM
+
+
+@pytest.mark.parametrize(("stair", "height"), [(True, RAILING_MM), (False, DEFAULT_WALL_HEIGHT_MM)])
+def test_fine_pen_is_a_railing_only_where_there_are_stairs(stair: bool, height: int) -> None:
+    """Vách nét mảnh giữa phòng khách và lối đi là lan can khi chỗ đó có thang; căn hộ không thang thì là vách."""
+    assert _heights(_split_flat(pen=4, said="P. KHÁCH", stair=stair))["NGAN"] == height
 
 
 def test_upper_floor_that_mentions_the_ground_level_is_not_the_ground_floor() -> None:

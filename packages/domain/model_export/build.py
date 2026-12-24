@@ -10,7 +10,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 import shapely
@@ -276,7 +276,10 @@ def _level(
     walls, rooms, openings = layer.get("walls", []), layer.get("rooms", []), layer.get("openings", [])
     wall_prisms = _wall_prisms(wp, walls, room_polygons(rooms), lid, ctx)
     floored = [room for room in rooms if (lid, room["id"]) not in ctx.voids]
+    voids = [room for room in rooms if (lid, room["id"]) in ctx.voids]
     sl = slab_plan(floored, wp.union, lid, height, ctx.book, floor_holes)
+    if voids:  # ô thông không có sàn nhưng vẫn có trần của tầng nó
+        sl = replace(sl, ceilings=[*sl.ceilings, *slab_plan(voids, wp.union, lid, height, ctx.book, []).ceilings])
     slab = _same(ctx.mats.resolve(None, "slab", lid, lid, ctx.book))
     slab_part = _Part(f"Slab_{lid}", lid, "Slabs", "slab", lid)
     plan["prisms"] += wall_prisms + _prisms(

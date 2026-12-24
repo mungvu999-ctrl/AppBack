@@ -69,10 +69,12 @@ MAX_TRACK_BUSY: Final = 0.5
 """Khung khe có > 50 % điểm là mực (nới 1 px) — nền tô màu, hoa văn lát sàn — thì không thử ray: hàng nào cũng "phủ"
 (bench ch-11: lô gia lát gạch 0,86 bị đọc thành cửa lùa ở lần đo đầu)."""
 
-MAX_AXIS_PX: Final = 4
-MAX_AXIS_HIT: Final = 0.95
 MIN_ROW_HIT: Final = 0.05
-"""Lối thông: trong bề dày tường chỉ có tối đa một nét (≤ 4 hàng điểm ảnh) là đường trục nét chấm gạch (hở ≥ 5 %)."""
+"""Lối thông: hàng điểm ảnh nào trong bề dày tường cũng trống (≤ 5 % là nhiễu nén ảnh)."""
+
+PANEL_REACH: Final = 0.15
+MIN_PANEL_HIT: Final = 0.35
+"""Cửa lùa treo ngoài mặt tường: nét song song tường, cách mặt tường ≤ 0,15 bề rộng khe, phủ ≥ 35 % khe (tấm mở hé)."""
 
 LeafKind = Literal["single", "double", "sliding"]
 
@@ -218,6 +220,22 @@ def _passes(score: _Score) -> bool:
 
 
 def read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf | None:
+    """`_read_leaf` trên mực đen, không ra thì trên trang gốc: nhiều bản vẽ cánh cửa nét xám hay nét màu, hoặc cánh đen
+    mà cung mở xám.
+
+    Mực đen đã có nét ở khe thì chỉ nhận cửa một cánh: thêm nét xám (gạch lát, đồ đạc) từng biến cửa lùa thành cửa đôi.
+    """
+    leaf = _read_leaf(page, a, b, half_thickness)
+    if leaf is not None or page.raw is None:
+        return leaf
+    leaf = _read_leaf(PageRaster(gray=page.raw, walls=page.walls), a, b, half_thickness)
+    if leaf is None or leaf.kind == "single":
+        return leaf
+    ink = PageRaster(gray=np.maximum(page.gray, page.raw), walls=page.walls)  # mực đen trừ đường trục
+    return leaf if _is_blank(ink, a, b, half_thickness) else None
+
+
+def _read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf | None:
     """Đọc kiểu + bản lề + phía cánh của cửa đi có khe `a → b` (px, trên tim tường), tường dày `2·half_thickness` px.
 
     Giả thuyết một cánh: bản lề `h` (đầu `a` hay `b`) dời ra mặt tường `h + s·n·t`, cánh là đoạn vuông tường dài `w`
@@ -244,10 +262,19 @@ def read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf |
 
 
 def is_passage(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
-    """Khe `a → b` là lối đi thông: bản vẽ không vẽ cánh, ray hay khung nào, chỉ có thể có đường trục chạy qua.
+    """Khe `a → b` là lối đi thông: bản vẽ không vẽ cánh, ray hay khung nào, kể cả bằng nét xám (`page.raw`).
 
-    Gọi khi `read_leaf` không đọc ra kiểu. Vẫn là cửa khi có nét cánh (≥ `MIN_LEAF_HIT`), hay khi ở một phía tường có
-    nét gần cả hai má khe (cánh ở má này, cung ở má kia): hộp cửa hẹp hơn khe làm lệch cung mẫu.
+    Gọi khi `read_leaf` không đọc ra kiểu.
+    """
+    whole = page if page.raw is None else PageRaster(gray=page.raw, walls=page.walls)
+    return _is_blank(whole, a, b, half_thickness)
+
+
+def _is_blank(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
+    """Khe không có nét cửa nào trên `page.gray`.
+
+    Có nét cửa: nét cánh (≥ `MIN_LEAF_HIT`); nét gần cả hai má khe ở một phía tường (cánh ở má này, cung ở má kia: hộp
+    cửa hẹp hơn khe làm lệch cung mẫu); tấm lùa treo sát mặt tường (≥ `MIN_PANEL_HIT` bề rộng); nét trong bề dày tường.
     """
     framed = _frame(page, a, b, half_thickness)
     if framed is None or page.gray.shape != page.walls.shape:
@@ -260,16 +287,16 @@ def is_passage(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
         jambs = (near, gap.width - near)
         if all(_hit(ink, gap.origin, np.array([gap.at(t, depth) for t in jamb])) > 0 for jamb in jambs):
             return False
+    along = np.linspace(0.08, 0.92, max(16, round(gap.width))) * gap.width
+    for depth in np.arange(gap.half, gap.half + PANEL_REACH * gap.width):
+        faces = (np.array([gap.at(t, side * depth) for t in along]) for side in (1, -1))
+        if any(_hit(ink, gap.origin, face) >= MIN_PANEL_HIT for face in faces):
+            return False
     x0, y0, x1, y1 = box
     dark = np.asarray(page.gray[y0:y1, x0:x1] < INK_GRAY)
-    along = np.linspace(0.08, 0.92, max(16, round(gap.width))) * gap.width
     reach = math.floor(gap.half * 0.8)
-    rows = [
-        _hit(dark, gap.origin, np.array([gap.at(t, across) for t in along]))
-        for across in np.arange(-reach, reach + 1, dtype=float)
-    ]
-    inked = [index for index, share in enumerate(rows) if share > MIN_ROW_HIT]
-    return not inked or (inked[-1] - inked[0] < MAX_AXIS_PX and max(rows) <= MAX_AXIS_HIT)
+    across = range(-reach, reach + 1)
+    return all(_hit(dark, gap.origin, np.array([gap.at(t, k) for t in along])) <= MIN_ROW_HIT for k in across)
 
 
 def _inside(p: Vec, outline: Sequence[Point]) -> bool:

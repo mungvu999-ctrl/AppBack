@@ -42,6 +42,8 @@ _SLIM: Final = 1.8
 _EDGE_MM: Final = 60.0
 """Nét bao nằm trong tầm này quanh mép dải."""
 _EDGE_MIN: Final = 0.8
+_SOLID_MAX: Final = 0.6
+"""Gạch chéo là nét thưa; đặc mực hơn là mảng tô: cột, dải màu của tờ quảng cáo, chữ cỡ lớn."""
 _KNOWN_PAD_PX: Final = 3
 """Tim tường đo lệch vài px: nới thân để viền tường không còn sót thành dải."""
 _CONFIDENCE: Final = 0.5
@@ -62,8 +64,8 @@ def _edged(rows: Mask) -> bool:
     return bool(rows.any(axis=0).mean() >= _EDGE_MIN)
 
 
-def _bands(hatch: NDArray[np.uint8], outline: Mask, mm_per_px: float) -> list[tuple[int, int, int, int]]:
-    """Dải gạch chéo nằm ngang `(trên, dưới, trái, phải)` có nét bao hay mặt tường ở cả hai mép dài."""
+def _bands(hatch: NDArray[np.uint8], faint: Mask, outline: Mask, mm_per_px: float) -> list[tuple[int, int, int, int]]:
+    """Dải gạch chéo nằm ngang `(trên, dưới, trái, phải)` thưa mực, có nét bao hay mặt tường ở cả hai mép dài."""
     run, width = round(_LENGTH_MM / mm_per_px), max(3, round(_WIDTH_MM[0] / mm_per_px))
     opened = cv2.morphologyEx(hatch, cv2.MORPH_OPEN, np.ones((width, run), np.uint8))
     _, _, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=4)
@@ -71,6 +73,8 @@ def _bands(hatch: NDArray[np.uint8], outline: Mask, mm_per_px: float) -> list[tu
     found = []
     for x, y, w, h, area in stats[1:].tolist():
         if h * mm_per_px > _WIDTH_MM[1] or w < _SLIM * h or area < _EDGE_MIN * w * h:
+            continue
+        if faint[y : y + h, x : x + w].mean() > _SOLID_MAX:
             continue
         sides = [outline[max(0, edge - reach) : edge + reach, x : x + w] for edge in (y, y + h)]
         if all(_edged(side) for side in sides):
@@ -109,10 +113,11 @@ def add_planters(
     if page is None or not layer.walls:
         return layer
     known = _known(layer, page.gray.shape, scaling.build)
-    hatch, outline = _hatched(page.gray < _FAINT_GRAY, scaling.build) * ~known, pen_ink(page) | known
+    faint = page.gray < _FAINT_GRAY
+    hatch, outline = _hatched(faint, scaling.build) * ~known, pen_ink(page) | known
     found: list[Wall] = []
-    for axis, area, edges in ((0, hatch, outline), (1, hatch.T, outline.T)):
-        for top, bottom, left, right in _bands(np.ascontiguousarray(area), edges, scaling.build):
+    for axis, area, ink, edges in ((0, hatch, faint, outline), (1, hatch.T, faint.T, outline.T)):
+        for top, bottom, left, right in _bands(np.ascontiguousarray(area), ink, edges, scaling.build):
             across, width = (top + bottom) / 2, scaling.mm(bottom - top)
             start, end = (scaling.point(*((across, at) if axis else (at, across))) for at in (left, right))
             thickness = max(size for size in STANDARD_THICKNESSES_MM if size <= width)

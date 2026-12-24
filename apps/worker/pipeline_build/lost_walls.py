@@ -135,6 +135,8 @@ def _bands(ink: Mask, solid: Mask, hosts: Mask, run_px: int, mm_per_px: float) -
     out: list[_Stroke] = []
     for i, upper in enumerate(strokes):
         for j in range(i + 1, len(strokes)):
+            if strokes[j].top - upper.top > thick_px[1]:  # đã sắp theo `top`: các nét sau còn xa hơn
+                break
             band = _pair(upper, strokes[j], solid, thick_px)
             if band is not None and not any(_meet(band, taken) for taken in (*faces[i], *faces[j])):
                 faces[i].append(band)

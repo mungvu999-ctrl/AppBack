@@ -103,7 +103,10 @@ _PEN_REACH_MM: Final = 80.0
 """Nét bao nằm quanh mép tường trong tầm này (tim đo lệch, bề dày làm tròn)."""
 _PEN_OUTLINE: Final = 0.65
 """Nét bao dày quá chừng này bề dày tường là tường tô đặc, hay tờ thu nhỏ hai nét dính nhau: không so được cỡ bút."""
-_VOID: Final = re.compile(r"\bth[o0]ng t[a4]ng")
+_PEN_FILLED: Final = 0.7
+"""Tường tô đặc không có nét bao: đo từ tim ra mép chỉ thấy nửa bề dày thân tường."""
+_VOID: Final = re.compile(r"^(?:[o0] |khoang )?th[o0]ng t[a4]ng")
+"""Tên của chính ô thông tầng; "sảnh thông tầng" là phòng có khoảng thông bên trên."""
 _LIGHT_WELL: Final = re.compile(r"\bgi[e3]ng tr[o0]i")
 _GALLERY: Final = frozenset({"corridor", "livingRoom", "stairwell"})
 """Công năng nhìn xuống ô thông tầng qua lan can; phòng ngủ, WC cạnh ô đó có vách ngăn cao hết tầng."""
@@ -308,7 +311,7 @@ class _Voids:
     galleries: Collection[int]
     """Phòng nhìn xuống ô thông tầng (`_GALLERY`)."""
     shafts: Collection[int]
-    """Giếng trời, buồng thang, và chính các phòng quanh thang (máy hay khép thang chung với lối đi)."""
+    """Giếng trời, buồng thang, phòng có thang hay có chữ thông tầng (máy hay khép thang, ô thông chung với lối đi)."""
     around: Collection[int]
     """Lối đi, phòng sinh hoạt quanh `shafts`."""
 
@@ -335,9 +338,11 @@ class _Site:
         for rooms, others, proof in ((voids.open, voids.galleries, False), (voids.shafts, voids.around, True)):
             found = (np.isin(sides, list(rooms)) & np.isin(sides, list(others))[:, ::-1]).any(axis=1)
             for start, end in np.flatnonzero(np.diff(found, prepend=False, append=False)).reshape(-1, 2).tolist():
+                picked = slice(start, end)
                 door = any(near < along[end - 1] and far > along[start] for near, far, _ in self.spans)
-                if not door and (not proof or self.thin_pen(slice(start, end), style)):
-                    low[start:end] = True
+                drawn = self.thin_pen(picked, style) if proof else (self.pen(picked, style) or 0) < _PEN_HEAVY
+                if not door and drawn:
+                    low[picked] = True
         return low
 
     def pen(self, picked: slice, style: _Style) -> float | None:
@@ -349,9 +354,11 @@ class _Site:
         return width / style.pen_px if width * style.mm_per_px <= _PEN_OUTLINE * _measured(self.wall) else None
 
     def thin_pen(self, picked: slice, style: _Style) -> bool:
-        """Khúc `picked` vẽ bằng nét bút lan can (`_PEN_THIN`)."""
+        """Khúc `picked` vẽ bằng nét bút lan can (`_PEN_THIN`), ruột không tô đặc."""
         share = self.pen(picked, style)
-        return share is not None and _PEN_THIN[0] <= share <= _PEN_THIN[1]
+        if share is None or self.probe.ink[picked][self.free()[picked]].mean() >= _PEN_FILLED:
+            return False
+        return _PEN_THIN[0] <= share <= _PEN_THIN[1]
 
     def free(self) -> np.ndarray:
         """Điểm dò không nằm trong ô mở nào."""
@@ -661,13 +668,21 @@ def _words(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], points: np
     return words
 
 
-def _voids(layer: SpatialLayer, words: Sequence[Sequence[str]]) -> _Voids:
-    """Ô thông tầng, giếng trời (chữ trong ô hay tên phòng), buồng thang và các phòng nhìn vào chúng."""
-    said = [(*inside, room_label_key(room.name)) for room, inside in zip(layer.rooms, words, strict=True)]
-    void, well = ({k for k, text in enumerate(said) if any(map(sign.search, text))} for sign in (_VOID, _LIGHT_WELL))
-    galleries = {index for index, room in enumerate(layer.rooms) if room.usage in _GALLERY}
-    around = galleries - void - well
-    return _Voids(void, galleries - void, well | around, around)
+def _voids(layer: SpatialLayer, plan: _Plan, words: Sequence[Sequence[str]]) -> _Voids:
+    """Ô thông tầng, giếng trời (tên phòng, hay chữ trong phòng chưa rõ tên), nơi có thang, và các phòng nhìn vào chúng.
+
+    Phòng đã có tên khác mà chứa chữ "thông tầng" chỉ là ô khép chung: lan can của nó phải có nét bút làm chứng.
+    """
+    names = [room_label_key(room.name) for room in layer.rooms]
+    marked = {k for k, text in enumerate(words) if any(map(_VOID.search, text))}
+    void = {k for k, name in enumerate(names) if _VOID.search(name)}
+    void |= {k for k in marked if layer.rooms[k].name.startswith(ROOM_USAGE_NAMES["other"])}
+    well = {k for k, text in enumerate(words) if any(map(_LIGHT_WELL.search, (*text, names[k])))}
+    seats = [(item.centre.x, item.centre.y) for item in layer.furniture if item.kind == "stair"]
+    stairs = set(plan.rooms_at(np.array(seats, dtype=float)).tolist()) - {-1} if seats else set()
+    stairs |= {k for k, room in enumerate(layer.rooms) if room.usage == "stairwell"}
+    galleries = {k for k, room in enumerate(layer.rooms) if room.usage in _GALLERY}
+    return _Voids(void, galleries - void, well | stairs | marked - void, galleries - void - well)
 
 
 def _zones(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], words: Sequence[Sequence[str]]) -> list[_Zone]:
@@ -694,7 +709,7 @@ def settle_low_walls(
     centres = [scaling.point((t.box.x_min + t.box.x_max) / 2, (t.box.y_min + t.box.y_max) / 2) for t in texts]
     points = np.array([(p.x, p.y) for p in centres], dtype=float).reshape(-1, 2)
     words = _words(layer, plan, texts, points)
-    zones, voids = _zones(layer, plan, texts, words), _voids(layer, words)
+    zones, voids = _zones(layer, plan, texts, words), _voids(layer, plan, words)
     sites = _sites(layer, plan)
     notes = _notes(texts, [shapely.Point(p.x, p.y) for p in centres])
     note_rooms = [int(plan.rooms_at(np.array([[note.at.x, note.at.y]]))[0]) for note in notes]

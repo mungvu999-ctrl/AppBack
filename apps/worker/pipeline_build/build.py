@@ -37,7 +37,7 @@ from apps.worker.pipeline_build.jambs import settle_openings
 from apps.worker.pipeline_build.low_walls import settle_low_walls
 from apps.worker.pipeline_build.planters import add_planters
 from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
-from apps.worker.pipeline_build.room_areas import grid_axes
+from apps.worker.pipeline_build.room_areas import grid_axes, without_axes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
 from apps.worker.pipeline_build.swing import settle_reversed
 from apps.worker.pipeline_build.wall_runs import merge_wall_runs
@@ -1121,6 +1121,7 @@ def build_layer(
         furniture,
     )
     grid = grid_axes(page, _plan_frame(whole, build), build)
+    strokes = strokes and replace(strokes, raw=without_axes(page, grid))
     context = replace(context, page=strokes, scan=page, stairs=stairs, axes=grid)
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)

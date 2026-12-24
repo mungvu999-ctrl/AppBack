@@ -59,6 +59,13 @@ def _planter(top: int, bottom: int, left: int, right: int, *, edges: bool = True
     return gray
 
 
+def _solid_band() -> NDArray[np.uint8]:
+    """Dải tô đặc cùng khổ với bồn: cột, dải màu của tờ quảng cáo (cn-17)."""
+    gray = _planter(400, 435, 200, 500)
+    gray[400:435, 200:500] = 70
+    return gray
+
+
 def _added(gray: NDArray[np.uint8], clock: FakeClock, layer: SpatialLayer | None = None) -> list[Wall]:
     """Các tường `add_planters` thêm vào lớp."""
     layer = layer or _house()
@@ -91,6 +98,7 @@ def test_hatched_strip_with_two_edges_is_a_low_wall(
         pytest.param(_planter(300, 400, 300, 440), id="gan-vuong"),
         pytest.param(_planter(400, 435, 200, 290), id="ngan"),
         pytest.param(np.full((800, 800), 255, np.uint8), id="trang-trong"),
+        pytest.param(_solid_band(), id="mang-to-dac"),
     ],
 )
 def test_other_hatching_is_not_a_planter(gray: NDArray[np.uint8], fake_clock: FakeClock) -> None:

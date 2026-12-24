@@ -308,7 +308,7 @@ def test_build_plan__open_terrace_has_no_ceiling() -> None:
 
 
 def test_build_plan__void_has_no_floor_and_opens_ceiling_below() -> None:
-    """Ô thông tầng tầng trên: không sàn, trần tầng dưới thủng; "sảnh thông tầng" và giếng trời tầng trệt vẫn có sàn."""
+    """Ô thông tầng: không sàn, trần dưới nó thủng, trần của nó còn; "sảnh thông tầng", giếng trời tầng trệt có sàn."""
 
     def floors_of(lower: str, upper: str) -> tuple[set[str], set[str]]:
         """Tầng còn sàn phòng, tầng còn trần."""
@@ -323,7 +323,7 @@ def test_build_plan__void_has_no_floor_and_opens_ceiling_below() -> None:
         floors, ceilings = ({p["level"] for p in plan["prisms"] if p["kind"] == kind} for kind in ("floor", "ceiling"))
         return floors, ceilings
 
-    assert floors_of("phòng khách", "thông tầng") == ({"L-1"}, set())
+    assert floors_of("phòng khách", "thông tầng") == ({"L-1"}, {"L-2"})
     assert floors_of("giếng trời", "sảnh thông tầng") == ({"L-1", "L-2"}, {"L-1", "L-2"})
 
 

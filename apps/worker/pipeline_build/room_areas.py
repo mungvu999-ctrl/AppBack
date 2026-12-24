@@ -12,8 +12,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
+import cv2
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import split
 
@@ -65,6 +67,12 @@ _RING_MM: Final = 1.0
 _TIP_MM: Final = 300.0
 """Trục là ranh giữa hai nhãn khi có đầu tường cách đầu đoạn trục ≤ 300 mm: vách dừng ở đúng trục."""
 
+_AXIS_PEN_PX: Final = 5
+"""Bề rộng xoá một đường trục: nét 1-2 px cộng viền khử răng cưa hai bên."""
+_FAINT_INK: Final = 225
+"""Nhạt hơn mức này là nhiễu nén ảnh; nét cánh cửa nhạt nhất đã gặp 160-215 (bench f-01, nền vàng 246)."""
+_BLACK_INK: Final = 90
+"""Đen hơn mức này là nét cửa, tường; trục đỏ của bản vẽ cho mức xám khoảng 110."""
 _AXIS_SHORT: Final = 0.08
 """Phía có số ghi được hụt tối đa 8 % sau khi cắt theo trục; hụt hơn là trục đi ngang qua chính phòng đó."""
 
@@ -423,6 +431,21 @@ def grid_axes(
     cols = _axis_rows(ink[:, x0 : x1 + 1].T, page.walls[:, x0 : x1 + 1].T, (y0, y1), mm_per_px)
     across = [shapely.LineString([(x0, y0 + row), (x1, y0 + row)]) for row in rows]
     return (*across, *(shapely.LineString([(x0 + col, y0), (x0 + col, y1)]) for col in cols))
+
+
+def without_axes(page: PageRaster | None, axes: Sequence[shapely.LineString]) -> NDArray[np.uint8] | None:
+    """Trang gốc chỉ còn mực (đen, xám, màu) và giấy, đã xoá `axes`: chỗ khe cửa còn nét nào là nét cửa thật.
+
+    Nét đen trùng đường trục giữ lại: cánh cửa mở áp đúng trục (biet-thu-16x20 T2), còn trục vẽ xám hay màu.
+    """
+    if page is None:
+        return None
+    lines = np.zeros(page.gray.shape, np.uint8)
+    for axis in axes:
+        (x0, y0), (x1, y1) = axis.coords
+        cv2.line(lines, (round(x0), round(y0)), (round(x1), round(y1)), 1, _AXIS_PEN_PX)
+    drawn = (page.gray < _FAINT_INK) & ((lines == 0) | (page.gray < _BLACK_INK))
+    return np.where(drawn, 0, 255).astype(np.uint8)
 
 
 def _axis_rows(ink: np.ndarray, walls: np.ndarray, span: tuple[int, int], mm_per_px: float) -> list[float]:

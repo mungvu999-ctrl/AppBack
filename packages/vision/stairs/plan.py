@@ -116,13 +116,26 @@ def _is_whole(check: StairCheck) -> bool:
     return whole or "step numbers" in check.evidence
 
 
+def _alike(a: Stairwell, b: Stairwell) -> bool:
+    """Hai ô cùng bước và cùng bề rộng bậc: hai vế, hai thang của một nhà vẽ giống nhau, mảng gạch thì không."""
+    going, tread = ((min(p, q), max(p, q)) for p, q in ((a.pitch_mm, b.pitch_mm), (_tread(a), _tread(b))))
+    return going[1] - going[0] <= SAME_GOING * going[0] and tread[1] - tread[0] <= SAME_GOING * tread[0]
+
+
+def _tread(well: Stairwell) -> float:
+    """Chiều dài một nét bậc (px): cạnh hộp nằm dọc nét."""
+    x0, y0, x1, y1 = well.box
+    return y1 - y0 if well.angle_deg == 90.0 else x1 - x0
+
+
 def plan_stairs(gray: NDArray[np.uint8], mm_per_px: float, texts: Sequence[TextBox] = ()) -> list[StairCheck]:
     """Ô thang giữ lại trên một mặt bằng (hộp px, điểm `stair_score`), theo luật R1 ở đầu tệp.
 
     Dò trên ảnh đã xoá chữ, lọc trên ảnh gốc kèm chữ (phép `table` cần chữ). Hộp trả về chỉ ôm bậc nét liền: tầng dưới
     vẽ vế đi tới nét cắt, và web đọc chân thang từ chỗ ấy. Bậc nét đứt nối tiếp (`_goes_on_dashed`) chứng minh ô là
     thang thật nên ô ít bậc cũng được nhận. Đã có ô chắc chắn (nét đứt nối tiếp, hay `_is_whole`) thì ô không bằng chứng
-    là dò nhầm. `mm_per_px` sai → `ValueError` từ `find_stairs`; không có thang → `[]`.
+    là dò nhầm, trừ khi vẽ giống ô chắc chắn (`_alike`: thang thứ hai không ghi số bậc). `mm_per_px` sai → `ValueError`
+    từ `find_stairs`; không có thang → `[]`.
     """
     wells = merge_flights(find_stairs(erase_texts(gray, texts, mm_per_px), mm_per_px), mm_per_px)
     wells = merge_pairs(wells, lambda a, b: _around_one_well(a, b, mm_per_px), _one_stair)
@@ -131,4 +144,5 @@ def plan_stairs(gray: NDArray[np.uint8], mm_per_px: float, texts: Sequence[TextB
         dashed = check.keep and _goes_on_dashed(gray, mm_per_px, check.well)
         if check.keep and (dashed or check.well.n_treads >= MIN_TREADS):
             kept.append((check, dashed or _is_whole(check)))
-    return [check for check, sure in kept if sure or not any(other for _, other in kept)]
+    sures = [check.well for check, sure in kept if sure]
+    return [check for check, _ in kept if not sures or any(_alike(check.well, well) for well in sures)]

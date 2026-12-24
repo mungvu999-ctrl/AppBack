@@ -150,3 +150,12 @@ def test_plan_stairs__numbered_stair_is_proven() -> None:
     marks = [TextBox(str(k + 1), (X0 + 5.0, y - 14.0, X0 + 25.0, y - 4.0)) for k, y in enumerate(at)]
     (check,) = plan_stairs(g, MM, marks)
     assert check.well.box[1] >= Y0 - 3
+
+
+def test_plan_stairs__second_flight_like_the_numbered_one_is_kept() -> None:
+    """Hai thang 9 bậc giống nhau, chỉ một thang ghi số bậc: giữ cả hai."""
+    left = _stair(9)
+    g = np.hstack([left, left])
+    at = [Y0 + k * PITCH_PX for k in (1, 2, 3, 4)]
+    marks = [TextBox(str(k + 1), (X0 + 5.0, y - 14.0, X0 + 25.0, y - 4.0)) for k, y in enumerate(at)]
+    assert [check.well.n_treads for check in plan_stairs(g, MM, marks)] == [9, 9]

@@ -81,6 +81,11 @@ _TOUCH: Final = 0.2
 _FILL_MARGIN: Final = 0.05
 """Lượt mực đen phải tin cậy hơn chừng này mới thay chữ đã đọc: hơn sát nút thì hai lượt sai khác nhau, không rõ hơn."""
 
+_PAGE_LINES: Final = 8
+_PAGE_LINES_MIN: Final = 3
+_PAGE_GAIN: Final = 0.1
+"""Xét trang lộn ngược: đọc hai chiều chừng ấy dòng ngang dài nhất, chiều ngược phải hơn trung bình `_PAGE_GAIN`."""
+
 MAX_CHARACTERS: Final = 20_000
 """Trần dòng của metadata `character` ([7]): bảng ký tự là dữ liệu của model không tin."""
 
@@ -480,17 +485,29 @@ class RapidOcrReader:
             return flipped
         return upright if upright[1] >= flipped[1] else flipped
 
+    def _upside_down(self, lines: Sequence[NDArray[np.uint8]]) -> bool:
+        """Trang nộp lộn ngược 180°: `_PAGE_LINES` dòng ngang dài nhất cộng lại đọc ngược rõ hơn hẳn đọc thẳng.
+
+        Từng dòng một thì không đủ tin (`KHO Do Tho` 0,69 thua `QHI OG OHy` 0,71); quá ít dòng → `False`.
+        """
+        longest = sorted(lines, key=lambda crop: crop.shape[1], reverse=True)[:_PAGE_LINES]
+        if len(longest) < _PAGE_LINES_MIN:
+            return False
+        flipped = [np.asarray(cv2.rotate(crop, cv2.ROTATE_180), dtype=np.uint8) for crop in longest]
+        gain = sum(self._run(back)[1] - self._run(crop)[1] for back, crop in zip(flipped, longest, strict=True))
+        return gain >= _PAGE_GAIN * len(longest)
+
     def _read_page(self, image: RgbImage) -> list[TextPx]:
         """Một lượt dò và nhận dạng cả trang."""
         height, width = image.shape[:2]
         items: list[TextPx] = []
-        for quad in _detect(_detector(), image):
+        found = [(quad, crop) for quad in _detect(_detector(), image) if (crop := _crop(image, quad)).size]
+        level = [bool(np.diff(np.ptp(quad, axis=0))[0] < 0) for quad, _ in found]
+        turned = self._upside_down([crop for (_, crop), flat in zip(found, level, strict=True) if flat])
+        for (quad, crop), flat in zip(found, level, strict=True):
             checkpoint()  # K-24: thưa theo `CHECK_INTERVAL_S`, rẻ dù trang có hàng trăm dòng chữ
-            crop = _crop(image, quad)
-            if crop.size == 0:
-                continue
-            across, down = np.ptp(quad, axis=0)
-            text, confidence = self._best(crop, level=bool(across > down))
+            upright = np.asarray(cv2.rotate(crop, cv2.ROTATE_180), dtype=np.uint8) if flat and turned else crop
+            text, confidence = self._best(upright, level=flat)
             item = _item(text, confidence, quad, (width, height))
             if item is not None:
                 items.append(item)

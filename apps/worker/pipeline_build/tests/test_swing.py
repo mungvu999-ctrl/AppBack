@@ -2,6 +2,7 @@
 (K-13a)."""
 
 import math
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -184,17 +185,51 @@ def test_off_page_gap_is_none() -> None:
 
 
 @pytest.mark.parametrize("direction", DIRECTIONS)
-def test_passage_is_a_gap_with_nothing_drawn_but_an_axis(direction: Vec) -> None:
-    """Khe trống, hay chỉ có đường trục chấm gạch chạy qua, là lối thông; nét liền suốt khe là kính hay ngưỡng cửa."""
+def test_passage_is_a_gap_with_nothing_drawn(direction: Vec) -> None:
+    """Khe trống là lối thông; nét đứt suốt khe (cửa cuốn), nét liền (kính, ngưỡng cửa) thì không."""
     gray, walls, _, (a, b) = _gap_page(direction, 1400.0 / MM_PER_PX)
     page = PageRaster(gray=gray, walls=walls.astype(bool))
     assert is_passage(page, a, b, HALF)
     pa, pb = np.array(a), np.array(b)
     for t in np.arange(0.0, 1.0, 0.25):
         cv2.line(gray, _px(pa + (pb - pa) * t), _px(pa + (pb - pa) * (t + 0.18)), 0, 1)
-    assert is_passage(page, a, b, HALF)
+    assert not is_passage(page, a, b, HALF)
     cv2.line(gray, _px(pa), _px(pb), 0, 1)
     assert not is_passage(page, a, b, HALF)
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_panel_hung_beside_the_wall_is_a_sliding_door(direction: Vec) -> None:
+    """Tấm lùa treo ngoài mặt tường, mở hé nửa khe (nt-01): không phải lối thông."""
+    gray, walls, n, (a, b) = _gap_page(direction, WIDTH)
+    pa, pb = np.array(a), np.array(b)
+    middle, far = pa + (pb - pa) * 0.5 + n * (HALF + 2), pb + (pb - pa) * 0.4 + n * (HALF + 2)
+    cv2.line(gray, _px(middle), _px(far), 0, 1)
+    assert not is_passage(PageRaster(gray=gray, walls=walls.astype(bool)), a, b, HALF)
+
+
+@pytest.mark.parametrize("pen", [29, 128, 150, 200])
+def test_leaf_in_grey_is_read_from_the_original_page(pen: int) -> None:
+    """Trang mực đen mất cánh cửa vẽ xám hay màu (f-01): đọc lại trên trang gốc, và khe không phải lối thông."""
+    door, (a, b) = _door((1.0, 0.0), True, -1)
+    raw = np.where((door.gray < 255) & ~door.walls, pen, door.gray).astype(np.uint8)
+    ink = np.where(raw < 128, 0, 255).astype(np.uint8)
+    page = PageRaster(gray=ink, walls=door.walls, raw=np.where(raw < 225, 0, 255).astype(np.uint8))
+    assert read_leaf(page, a, b, HALF) == Leaf(hinge_at_b=True, side=-1)
+    assert not is_passage(page, a, b, HALF)
+
+
+def test_black_leaf_with_a_grey_arc_is_read_but_grey_never_makes_a_double() -> None:
+    """Cánh đen, cung xám: đọc được bản lề. Mực đen vẽ nét trong tường (cửa lùa): nét xám không thành hai cánh."""
+    whole, (a, b) = _door((1.0, 0.0), True, -1)
+    page = PageRaster(gray=_door((1.0, 0.0), True, -1, arc=False)[0].gray, walls=whole.walls)
+    assert read_leaf(page, a, b, HALF) is None
+    assert read_leaf(replace(page, raw=whole.gray), a, b, HALF) == Leaf(hinge_at_b=True, side=-1)
+    double, (a, b) = _double_door((1.0, 0.0), 1, 1600)
+    track = np.where(double.walls, double.gray, 255).astype(np.uint8)
+    cv2.line(track, _px(np.array(a)), _px(np.array(b)), 0, 1)
+    assert read_leaf(double, a, b, HALF) == Leaf(hinge_at_b=False, side=1, kind="double")
+    assert read_leaf(PageRaster(track, double.walls, raw=np.minimum(track, double.gray)), a, b, HALF) is None
 
 
 def test_passage_keeps_doors_whose_box_is_too_narrow() -> None:

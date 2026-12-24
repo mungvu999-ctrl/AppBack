@@ -6,7 +6,7 @@ import pytest
 from numpy.typing import NDArray
 
 from packages.vision.appearance import find_photo, house_colours, page_colours
-from packages.vision.appearance.tests.synthetic import SKY, cover_page_png, house_photo
+from packages.vision.appearance.tests.synthetic import CREAM, SKY, cover_page_png, house_photo
 from packages.vision.preprocess import VisionError
 
 
@@ -71,6 +71,28 @@ def test_concrete_is_dull_in_the_shade() -> None:
     assert dull is not None
     assert bright is not None
     assert (dull.wall_kind, bright.wall_kind) == ("concrete", "plaster")
+
+
+@pytest.mark.parametrize("wall", [CREAM, (72, 75, 84)])
+@pytest.mark.parametrize("ridge", [0.63, 0.67])
+def test_low_house_shows_only_its_roof(wall: tuple[int, int, int], ridge: float) -> None:
+    """Nhà nằm thấp, phần trên vùng đọc chỉ còn mái → `None`: từng ra màu mái (nóc 63 %) hay trắng tinh (67 %)."""
+    photo = house_photo(wall=wall)[4:-4, 4:-4]
+    drop = round(ridge * len(photo)) - 126
+    low = np.full_like(photo, SKY)
+    low[drop:] = photo[:-drop]
+    assert house_colours(low) is None
+
+
+def test_concrete_without_a_flat_warm_face() -> None:
+    """Mặt nắng toàn vân, mặt khuất xám ngả lam → bê tông mang màu mặt nắng, không phải trắng."""
+    photo = house_photo(shade=(118, 112, 110), roof=(20, 40, 160), wood=None)
+    for x in range(760, 950, 16):
+        photo[230:560, x : x + 8] = (120, 150, 178)
+    colours = house_colours(photo)
+    assert colours is not None
+    assert colours.wall_kind == "concrete"
+    assert _near(colours.wall, (145, 175, 202), 32)
 
 
 def test_nothing_to_read() -> None:

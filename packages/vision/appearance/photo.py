@@ -41,6 +41,9 @@ WIDTH: Final = 480
 """Bề rộng làm việc: đủ thấy cánh cửa, đủ mịn để vân ngói và vân gỗ tan vào màu trung bình."""
 WALL_LIT: Final = 62.0
 """Độ sáng Lab của mặt tường sáng màu được chiếu; dưới mức này cả mảng lớn mới là đá, gạch tối."""
+MIN_BODY: Final = 0.05
+"""Thân nhà (dưới dải mái) nhỏ hơn 5 % ảnh thì không đọc màu tường: nhà nằm thấp chỉ còn lộ mái, "tường" đọc ra là màu
+mái, hết hẳn thì ra trắng. 32 ảnh bìa thật nhỏ nhất 9,6 %; ảnh vẽ tay bắt đầu sai dưới 4 %."""
 
 CONCRETE_SHADE: Final = 0.6
 """Tường khuất nắng tối hơn chừng này độ sáng của trời là bê tông trần (chia cho trời để không theo độ phơi sáng). Đo
@@ -171,14 +174,16 @@ def _wall(lab: _Floats, chroma: _Floats, hue: _Floats, body: _Mask, weight: _Flo
     shade = grey & (lab[..., 0] < 66)
     dull = float(weight[shade].sum()) > 0.6 * float(weight[grey].sum()) and shade.sum() > 0.01 * body.sum()
     if dull and float(np.median(lab[shade][:, 0]) / np.percentile(lab[..., 0], 98)) < CONCRETE_SHADE:
-        return np.median(lab[flat & plain], axis=0).astype(np.float32), "concrete"
+        tone = flat & plain  # rỗng khi mặt nắng toàn vân và mặt khuất ngả lam
+        return np.median(lab[tone if tone.any() else lit], axis=0).astype(np.float32), "concrete"
     # Nửa sáng của mặt tường: mặt khuất nắng của tường trắng xám xanh, không phải màu sơn.
     bright = lit & (lab[..., 0] >= np.median(lab[lit][:, 0]))
     return np.median(lab[bright], axis=0).astype(np.float32), "plaster"
 
 
 def house_colours(photo: _Bgr) -> PhotoColours | None:
-    """Màu tường, mái, gỗ của ngôi nhà trong ảnh phối cảnh `photo` (BGR); `None` khi không tách được khối nhà."""
+    """Màu tường, mái, gỗ của ngôi nhà trong ảnh phối cảnh `photo` (BGR); `None` khi không tách được khối nhà hay
+    thân nhà lộ ra quá ít."""
     margin = max(2, round(0.012 * photo.shape[1]))  # khung viền đen quanh ảnh, không thì trời không dính mép
     inner = photo[margin:-margin, margin:-margin]
     if min(inner.shape[:2], default=0) < WIDTH // 8:
@@ -198,6 +203,8 @@ def house_colours(photo: _Bgr) -> PhotoColours | None:
     depth = rows - np.where(house.any(axis=0), house.argmax(axis=0), height)[None]
     top = int(np.flatnonzero(house.any(axis=1))[0])
     body = house & (rows > top + 0.12 * height)
+    if body.mean() < MIN_BODY:
+        return None
     wall = _wall(lab, chroma, hue, body, weight)
     if wall is None:
         return None

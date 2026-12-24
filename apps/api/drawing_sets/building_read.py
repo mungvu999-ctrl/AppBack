@@ -36,6 +36,7 @@ from packages.domain.drawing_set import HouseView, SectionView
 from packages.domain.drawing_set.assembly import FloorAssembly, LowerRoof
 from packages.domain.drawing_set.building import BuildingProposal, UnitCounts
 from packages.domain.drawing_set.decisions import Decisions, decide
+from packages.domain.drawing_set.roof_sheet import check_sheets
 from packages.domain.drawing_set.set_analysis import (
     NOT_PLAN_SURE,
     Box,
@@ -88,6 +89,8 @@ class BuildingSource:
     """Người duyệt đã gán hình vào một tầng (có sẵn hay mới) ở N59: hai hình như vậy là hai tầng khác nhau (T-04)."""
     hip: bool = False
     """Nét vector của hình cho gợi ý mái bốn mái (`machine.roofLines.hint == "hip"`, NHA-13)."""
+    sheet: object = None
+    """`machine.roofLines.sheet`: khối mái đọc trên hình (MAI-01), `None` khi chưa đọc."""
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,12 @@ def _hip_hint(machine: object) -> bool:
     return (isinstance(ridges, int) and ridges >= 1) or (isinstance(hips, int) and hips >= _PYRAMID_HIPS)
 
 
+def _sheet(machine: object) -> object:
+    """`machine.roofLines.sheet` thô của hình; vắng hay sai hình dạng → `None`."""
+    lines = machine.get("roofLines") if isinstance(machine, Mapping) else None
+    return lines.get("sheet") if isinstance(lines, Mapping) else None
+
+
 async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
     """Hình chưa bị loại của bộ theo `ord`, chép ra dữ liệu thường (dòng ORM hết hạn sau `rollback`).
 
@@ -138,6 +147,7 @@ async def _load_views(db: AsyncSession, set_id: str) -> list[BuildingSource]:
             row.storey_no if row.storey_confidence == USER_CONFIDENCE else None,
             row.target_mode in ("floor", "newFloor"),
             _hip_hint(row.machine),
+            _sheet(row.machine),
         )
         for row in rows
     ]
@@ -222,6 +232,7 @@ def propose_from_readings(inputs: BuildingInputs, readings: Mapping[_Page, PageR
             for source in sure
             if source.kind == "roof" and source.page in readings
         },
+        roof_check=check_sheets([s.sheet for s in sources if s.kind == "roof" and s.sheet is not None]),
     )
 
 

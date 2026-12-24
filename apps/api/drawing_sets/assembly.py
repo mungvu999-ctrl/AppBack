@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import LateralFromClause
 
+from apps.api.drawing_sets.sheet_roofs import blocks_roof, floor_blocks
 from apps.api.drawings.runs import FINAL_RUN_STATUSES
 from apps.api.spatial_read.codec import DocumentCorruptError
 from apps.api.spatial_read.documents import FloorDocument, ensure_document, load_document
@@ -63,9 +64,10 @@ from packages.domain.drawing_set.assembly import (
     roof_id,
     settle,
 )
-from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, RoofSpec
+from packages.domain.drawing_set.building import BuildingProposal, LevelSpec, RoofSpec, machine_roof
 from packages.domain.drawing_set.rules import RuleHit, m04_ridge
 from packages.domain.spatial.model import Roof, Room, SpatialLayer
+from packages.domain.spatial.roof_blocks import RoofBlock
 from packages.domain.spatial.roof_build import RoofForm, mansard_steep, ridge_height_mm, roof_nodes
 from packages.vision.roofs import (
     XY,
@@ -353,6 +355,24 @@ def _wall_lines(layer: SpatialLayer) -> list[WallLine]:
     return [((start.x, start.y), (end.x, end.y), thickness) for start, end, thickness in lines]
 
 
+def _sheet_roof(
+    blocks: Sequence[RoofBlock],
+    rooms: Sequence[Sequence[XY]],
+    spec: RoofSpec,
+    level: LevelSpec | None,
+    thickness_mm: int,
+    target: tuple[str, str, int],
+) -> Roof | None:
+    """Mái chính từ khối đọc trên tờ mái (`target` = id mái, id tầng, chiều cao tầng); cốt diềm người duyệt tự nhập dời
+    cả mái. Không dựng được → `None`."""
+    own_id, level_id, height_mm = target
+    eave = eave_above_floor_mm(spec, level, height_mm)
+    main = max(blocks, key=lambda b: (b.x1_mm - b.x0_mm) * (b.y1_mm - b.y0_mm))
+    lift = 0.0 if eave == height_mm else eave - main.eave_mm
+    lifted = [block.lifted(lift) for block in blocks]
+    return blocks_roof(lifted, rooms, thickness_mm=thickness_mm, own_id=own_id, level_id=level_id, height_mm=height_mm)
+
+
 def build_roof(
     layer: SpatialLayer,
     spec: RoofSpec,
@@ -363,6 +383,8 @@ def build_roof(
     height_mm: int,
     leaky: bool = False,
     below: SpatialLayer | None = None,
+    blocks: Sequence[RoofBlock] = (),
+    fragments: bool = False,
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái AI của một tầng từ tường/phòng hiện tại và `RoofSpec` đã duyệt, hoặc lý do không dựng (M-01, M-12, M-15).
 
@@ -371,11 +393,21 @@ def build_roof(
     `leaky`: lượt chạy báo tường bao hở, nên chỉ nhận đường bao nằm trên tường (`walled_outline`).
     `below`: lớp của tầng ngay dưới, chỉ dùng cho Mansard: chân mái đặt ở mép tầng dưới, đường bao mái nới ra đúng dải
     tầng dưới thò ra quanh tầng này (`_mansard_band`), để sườn dốc gãy đúng đỉnh tường áp mái lùi vào.
+    `blocks`: khối mái đọc trên tờ mái cho tầng này (MAI-01, `floor_blocks`). Có thì mái là các khối ấy, không cần đường
+    bao phòng; cốt diềm người duyệt tự nhập dời cả mái. Không dựng được mới quay về mái một dạng theo đường bao.
+    `fragments`: lượt chạy báo tường vụn nên phòng sai (M-15): chỉ dựng được từ `blocks`, không dùng phòng.
     Phần tính hình chạy đồng bộ: vài đa giác, cỡ mili giây (dưới ngưỡng cần `to_thread` của R-23).
     """
     thickness = wall_thickness(layer)
     if thickness is None:
         return "NO_WALLS", ()
+    if blocks:
+        rooms = () if fragments else roofed_rooms(layer)
+        sheet = _sheet_roof(blocks, rooms, spec, level, thickness, (own_id, level_id, height_mm))
+        if sheet is not None:
+            return sheet, ()
+    if fragments:
+        return "ROOF_SHAPE_COMPLEX", ()
     rooms = roofed_rooms(layer, pitched=spec.form.value != "flat")
     outline = walled_outline(rooms, thickness / 2, _wall_lines(layer)) if leaky else roof_outline(rooms, thickness / 2)
     if isinstance(outline, str):
@@ -614,7 +646,8 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
     retired = await db.scalar(select(_newer_set_on_floor(floor.pk, drawing_set.id, roofed=False)))
     checks = critical_checks(run[2])
     below = await _below(db, frozen, due.view_id) if spec.form.value == "mansard" else None
-    refusal: Refusal | None = _RETIRED if retired else "ROOF_SHAPE_COMPLEX" if "WALL_FRAGMENTS" in checks else None
+    blocks = await floor_blocks(db, frozen, due.view_id, document, floor.height_mm) if machine_roof(spec) else []
+    refusal: Refusal | None = _RETIRED if retired else None
     built, hits = (
         build_roof(
             document.layer,
@@ -625,6 +658,8 @@ async def _assemble_floor(db: AsyncSession, due: Due, clock: Clock) -> str:
             height_mm=floor.height_mm,
             leaky="OPEN_ENVELOPE" in checks,
             below=None if below is None else below[1].layer,
+            blocks=blocks,
+            fragments="WALL_FRAGMENTS" in checks,
         )
         if refusal is None
         else (refusal, ())

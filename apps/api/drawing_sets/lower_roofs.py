@@ -1,8 +1,9 @@
 """Mái tầng thấp (sảnh/hiên/gara) của lịch `drawing_set.assemble` (NHA-12, thiết kế §2.C Câu 3, §3 X-06 và M-14).
 
 Chạy sau bước chồng tầng (`stacking.stack_sets`), cùng hàm lịch. Mái tầng thấp của tầng *n* = phần đường bao tầng *n*
-không bị tầng *n+1* phủ sau khi dời theo `building.stacking[<tầng n+1>]`; luôn là mái bằng AI chưa duyệt (dạng chưa
-đo: mặc định, cần duyệt). Mỗi lượt:
+không bị tầng *n+1* phủ sau khi dời theo `building.stacking[<tầng n+1>]`. Tờ mái đọc được khối ở tầng này (MAI-01) thì
+mái là các khối ấy, đúng dạng, dốc và cao độ; không thì là mái bằng AI chưa duyệt (dạng chưa đo: mặc định, cần duyệt).
+Mỗi lượt:
 
 1. **Chọn việc** (`_plan`), trên bộ `confirmed` có bản đóng băng đọc được:
    - *cặp trong phạm vi* (`_in_scope`): tầng dưới không mang `RoofSpec` (tầng trên cùng, tầng dưới tum có mái chính),
@@ -55,6 +56,7 @@ from apps.api.drawing_sets.assembly import (
     wall_thickness,
     write_roofs,
 )
+from apps.api.drawing_sets.sheet_roofs import blocks_roof, floor_blocks
 from apps.api.drawing_sets.stacking import ROW_CAP, SET_CAP
 from apps.api.drawings.runs import FINAL_RUN_STATUSES
 from apps.api.spatial_read.documents import (
@@ -76,7 +78,8 @@ from packages.domain.drawing_set.building import BuildingProposal, Measured, Roo
 from packages.domain.drawing_set.rules import RULES, TUM_LABELS, RuleHit, m14_lower_roof
 from packages.domain.drawing_set.stacking import FloorStack
 from packages.domain.spatial.model import Roof, SpatialLayer
-from packages.vision.roofs import lower_excess_mm, lower_outline
+from packages.domain.spatial.roof_blocks import RoofBlock
+from packages.vision.roofs import XY, lower_excess_mm, lower_outline
 
 _log: Final = logging.getLogger(__name__)
 
@@ -150,6 +153,8 @@ def lower_roof(
     own_id: str,
     level_id: str,
     height_mm: int,
+    blocks: Sequence[RoofBlock] = (),
+    refusal: Refusal | None = None,
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]]:
     """Mái tầng thấp của tầng dưới (`refs`: tầng dưới, tầng trên) từ hai lớp tầng và mục chồng tầng, hay lý do không.
 
@@ -158,8 +163,17 @@ def lower_roof(
     đã có mái khác của máy → `MAIN_ROOF_PRESENT`. Không tường → `NO_WALLS`; không phần hở nào rộng quá 1,5 m →
     `NO_LOWER_ROOF`; phần hở nhiều khối, có lỗ, hay không dựng nổi bằng một mái → `ROOF_SHAPE_COMPLEX`. Gợi ý M-14 đi
     kèm mọi lần tầng dưới rộng hơn mà máy không dựng.
+
+    `blocks`: khối mái đọc trên tờ mái cho tầng dưới (MAI-01): mái hiên, mái gara đúng dạng, dốc, cao độ ghi trên tờ.
+    Khối đặt theo lưới trục nên không cần độ dời chồng tầng; độ dời tin được thì phần hở còn lại quanh khối là mái bằng.
+    `refusal`: lý do phòng của một trong hai tầng không đáng tin (M-15): chỉ dựng được từ `blocks`.
     """
     lower_rooms, upper_rooms = roofed_rooms(below), room_outlines(above.rooms)
+    sheet = _sheet_roof(below, upper_rooms, stack, blocks, (own_id, level_id, height_mm)) if blocks else None
+    if sheet is not None:
+        return sheet, ()
+    if refusal is not None:
+        return refusal, ()
     if stack.shift_mm is None or any(hit.code == "X-06" for hit in stack.hits):
         excess = lower_excess_mm(lower_rooms, upper_rooms)
         wider = excess is not None and excess > _MIN_DEPTH_MM
@@ -179,6 +193,31 @@ def lower_roof(
     spec = flat_spec(refs[0])
     roof, _ = roof_from_outline(outline, lower_t, spec, None, own_id=own_id, level_id=level_id, height_mm=height_mm)
     return roof, () if isinstance(roof, Roof) else (m14_lower_roof(refs, roof),)
+
+
+def _sheet_roof(
+    below: SpatialLayer,
+    upper_rooms: Sequence[Sequence[XY]],
+    stack: FloorStack,
+    blocks: Sequence[RoofBlock],
+    target: tuple[str, str, int],
+) -> Roof | None:
+    """Mái tầng thấp từ khối đọc trên tờ mái (`target` = id mái, id tầng, chiều cao tầng). `None` khi tầng đã có mái
+    khác của máy, chưa có tường hay khối không dựng được: đường cũ quyết định."""
+    own_id, level_id, height_mm = target
+    thickness = wall_thickness(below)
+    if thickness is None or any(roof.id != own_id and roof.source == "ai" for roof in below.roofs):
+        return None
+    dx, dy = stack.shift_mm or (0, 0)
+    return blocks_roof(
+        blocks,
+        roofed_rooms(below) if stack.trusted else (),
+        under=[[(x + dx, y + dy) for x, y in room] for room in upper_rooms],
+        thickness_mm=thickness,
+        own_id=own_id,
+        level_id=level_id,
+        height_mm=height_mm,
+    )
 
 
 def _mapping(value: object, event: str, set_id: str) -> Mapping[str, Any]:
@@ -364,6 +403,7 @@ async def _pair_roof(
     document: FloorDocument,
     floor: FloorRow,
     own_id: str,
+    frozen: BuildingProposal | None,
 ) -> tuple[Roof | Refusal, tuple[RuleHit, ...]] | None:
     """Mái tầng thấp của cặp dưới khoá; `None` khi `revision` hai tài liệu khác `revisions` của mục chồng tầng (mục đã
     cũ, chờ bước chồng tầng tính lại). M-15 cho cả hai tầng: lượt chạy mang `OPEN_ENVELOPE`/`WALL_FRAGMENTS` thì phòng
@@ -373,12 +413,19 @@ async def _pair_roof(
         return None
     upper_run = await floor_run(db, upper.floor_pk)
     refusal = envelope_refusal(summary) or envelope_refusal(None if upper_run is None else upper_run[2])
-    if refusal is not None:
-        return refusal, ()
+    blocks = [] if frozen is None else await floor_blocks(db, frozen, stack.lower_ref, document, floor.height_mm)
     refs = (stack.lower_ref, upper.view_id)
     layer = EMPTY_LAYER if above is None else above.layer
     return lower_roof(
-        document.layer, layer, stack, refs, own_id=own_id, level_id=floor.level_id, height_mm=floor.height_mm
+        document.layer,
+        layer,
+        stack,
+        refs,
+        own_id=own_id,
+        level_id=floor.level_id,
+        height_mm=floor.height_mm,
+        blocks=blocks,
+        refusal=refusal,
     )
 
 
@@ -448,7 +495,9 @@ async def _settle(db: AsyncSession, item: _Lower, clock: Clock) -> str:
     own_id = roof_id(floor.pk, lower=True)
     if upper is None or stack is None:
         return await _clean(db, drawing_set, item, document, own_id, clock)
-    outcome = await _pair_roof(db, upper, stack, run[2], document, floor, own_id)
+    outcome = await _pair_roof(
+        db, upper, stack, run[2], document, floor, own_id, frozen_proposal(building, item.set_id)
+    )
     if outcome is None:
         return "SKIPPED"
     built, hits = outcome

@@ -14,6 +14,7 @@ from packages.vision.roofs.rects import (
     lower_excess_mm,
     lower_outline,
     mansard_band_mm,
+    open_rects,
     roof_outline,
     roof_rects,
     walled_outline,
@@ -457,3 +458,21 @@ def test_mansard_band_is_the_narrower_half_difference_on_the_upper_axes() -> Non
     assert mansard_band_mm(turned(lower, 30), turned(RECT, 30)) == pytest.approx(900)
     assert mansard_band_mm(room(-200, -200, 10200, 6200), RECT) is None  # chỉ chênh bề dày tường
     assert mansard_band_mm(RECT[:2], RECT) is None
+
+
+def test_open_rects_covers_what_the_blocks_leave_open() -> None:
+    """Mái bằng quanh khối dốc (MAI-01): dải hở dựng tấm thẳng trục ở cả hai hướng dài; khối phủ hết, dải hẹp hơn mức
+    tối thiểu, và nhà không có phòng → không tấm nào."""
+    left: list[XY] = [(-100, -100), (4000, -100), (4000, 6100), (-100, 6100)]
+    assert open_rects([RECT], 100, [left], 1000) == [pytest.approx((4000, -100, 10100, 6100), abs=5)]
+    top: list[XY] = [(-100, -100), (10100, -100), (10100, 4000), (-100, 4000)]
+    assert open_rects([RECT], 100, [top], 1000) == [pytest.approx((-100, 4000, 10100, 6100), abs=5)]
+    assert open_rects([RECT], 100, [top], 3000) == []
+    assert open_rects([RECT], 100, [left, [(3900, -100), (10100, -100), (10100, 6100), (3900, 6100)]], 1000) == []
+    assert open_rects([], 100, [left], 1000) == []
+
+
+def test_open_rects_skips_a_part_that_is_not_square_to_the_axes() -> None:
+    """Phần hở nghiêng 45° so với trục bản vẽ không phủ được bằng tấm thẳng trục nên bỏ, không dựng sai."""
+    tilted: list[XY] = [(0, 0), (6000, 6000), (3000, 9000), (-3000, 3000)]
+    assert open_rects([tilted], 0, [], 1000) == []

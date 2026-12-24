@@ -1,0 +1,87 @@
+"""Đọc màu nhà trên ảnh phối cảnh (MAU-01): tìm ảnh trên tờ, tách khối nhà, màu tường/mái/gỗ, khi nào không đoán."""
+
+import cv2
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from packages.vision.appearance import find_photo, house_colours, page_colours
+from packages.vision.appearance.tests.synthetic import SKY, cover_page_png, house_photo
+from packages.vision.preprocess import VisionError
+
+
+def _near(colour: str | None, bgr: tuple[int, int, int], tolerance: int = 14) -> bool:
+    """`#rrggbb` lệch mỗi kênh không quá `tolerance` so với màu BGR đã vẽ."""
+    assert colour is not None
+    rgb = [int(colour[i : i + 2], 16) for i in (1, 3, 5)]
+    return all(abs(a - b) <= tolerance for a, b in zip(rgb, reversed(bgr), strict=True))
+
+
+def test_page_colours_reads_the_cover_picture() -> None:
+    """Tờ bìa có ảnh phối cảnh giữa chữ và khung tên → đúng màu tường kem, mái xám, gỗ nâu đã vẽ."""
+    colours = page_colours(cover_page_png())
+    assert colours is not None
+    assert colours.wall_kind == "plaster"
+    assert _near(colours.wall, (170, 201, 226))
+    assert _near(colours.roof, (80, 70, 62))
+    assert _near(colours.wood, (60, 100, 150))
+    assert colours.wood_share > 0.06
+
+
+def test_find_photo_box_and_whole_page() -> None:
+    """Khung tìm được trùng chỗ đặt ảnh (sai số bước lấy thưa); tệp phối cảnh rời thì khung là cả ảnh."""
+    page = cv2.imdecode(np.frombuffer(cover_page_png(), np.uint8), cv2.IMREAD_COLOR)
+    found = find_photo(np.asarray(page, np.uint8))
+    assert found is not None
+    assert np.allclose(found, (900, 300, 1300, 736), atol=8)
+    assert find_photo(house_photo()) == (0, 0, 1300, 736)
+
+
+@pytest.mark.parametrize(
+    ("page", "why"),
+    [
+        (np.full((2339, 3307, 3), 255, np.uint8), "tờ trắng"),
+        (np.full((2339, 3307, 3), (90, 140, 200), np.uint8), "mảng tô phẳng"),
+        (np.tile(np.linspace(0, 240, 3307).astype(np.uint8)[None, :, None], (2339, 1, 3)), "ảnh xám"),
+    ],
+)
+def test_page_without_a_colour_picture(page: NDArray[np.uint8], why: str) -> None:
+    """Trang không có ảnh màu → `None`, không đoán."""
+    assert page_colours(cv2.imencode(".png", page)[1].tobytes()) is None, why
+
+
+def test_page_colours_corrupt_png() -> None:
+    """Bytes không phải ảnh → `VisionError` như các bộ đọc khác."""
+    with pytest.raises(VisionError):
+        page_colours(b"not a png")
+
+
+def test_dark_stone_house() -> None:
+    """Không có mặt tường sáng → tường là mảng xám tối hay gặp nhất, chất `stone`."""
+    colours = house_colours(house_photo(wall=(72, 75, 84), roof=(110, 120, 130)))
+    assert colours is not None
+    assert colours.wall_kind == "stone"
+    assert _near(colours.wall, (72, 75, 84))
+
+
+def test_concrete_is_dull_in_the_shade() -> None:
+    """Cùng mặt nắng kem, nửa khuất nắng xám tối là bê tông, xám sáng là vữa trắng."""
+    dull = house_colours(house_photo(shade=(112, 118, 120)))
+    bright = house_colours(house_photo(shade=(165, 168, 170)))
+    assert dull is not None
+    assert bright is not None
+    assert (dull.wall_kind, bright.wall_kind) == ("concrete", "plaster")
+
+
+def test_nothing_to_read() -> None:
+    """Chỉ có trời, ảnh quá nhỏ, hay nhà không có mặt tường đọc được → `None`."""
+    assert house_colours(np.full((736, 1300, 3), SKY, np.uint8)) is None
+    assert house_colours(np.zeros((20, 30, 3), np.uint8)) is None
+    assert house_colours(house_photo(wall=(20, 40, 160), roof=(20, 40, 160), wood=None)) is None
+
+
+def test_house_without_wood() -> None:
+    """Không có mảng gỗ → `wood` vắng, phần gỗ bằng 0."""
+    colours = house_colours(house_photo(wood=None))
+    assert colours is not None
+    assert (colours.wood, colours.wood_share) == (None, 0.0)

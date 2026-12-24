@@ -18,7 +18,7 @@ from sqlalchemy.sql.dml import ReturningInsert, ReturningUpdate
 
 from apps.api.access.activity import record_activity
 from apps.api.access.kinds import ActivityKind
-from apps.api.project_settings.read import find_row, read_settings, value_of
+from apps.api.project_settings.read import document_look, find_row, read_settings, value_of
 from apps.api.project_settings.schemas import ProjectSettingsBodyIn, ProjectSettingsOut
 from apps.api.projects.access import ProjectAccess
 from apps.api.projects.summaries import touch_project
@@ -29,15 +29,15 @@ from packages.db.models.project_settings import ProjectSettingsRow
 
 async def get_settings(db: AsyncSession, project_id: str) -> ProjectSettingsOut:
     """N5: cài đặt của dự án, hoặc mặc định `revision 0` khi chưa ghi lần nào."""
-    return ProjectSettingsOut.of(await read_settings(db, project_id))
+    return ProjectSettingsOut.of(await read_settings(db, project_id), await document_look(db, project_id))
 
 
 def _columns(body: ProjectSettingsBodyIn) -> dict[str, Any]:
     """Các cột dữ liệu của body đã chuẩn hoá (NFC, trim, làm tròn đã làm ở schema).
 
-    `scene_style`, `separate_units`, `house_type` chỉ có mặt khi thân gửi khoá tương ứng (kể cả `null`): vắng
-    thì `UPDATE` không đụng cột và băm của thân cũ không đổi. `detect_furniture` cũng vậy, nhưng `null` gửi lên
-    = giữ như vắng (cột NOT NULL).
+    `scene_style`, `separate_units`, `house_type`, `use_document_look` chỉ có mặt khi thân gửi khoá tương ứng
+    (kể cả `null`): vắng thì `UPDATE` không đụng cột và băm của thân cũ không đổi. `detect_furniture` cũng vậy,
+    nhưng `null` gửi lên = giữ như vắng (cột NOT NULL).
     """
     columns: dict[str, Any] = {
         "building_type": body.building_type,
@@ -47,7 +47,7 @@ def _columns(body: ProjectSettingsBodyIn) -> dict[str, Any]:
         "confidence_threshold": body.confidence_threshold,
         "default_scale_mm_per_px": body.default_scale_mm_per_px,
     }
-    for kept_when_absent in ("scene_style", "separate_units", "house_type"):
+    for kept_when_absent in ("scene_style", "separate_units", "house_type", "use_document_look"):
         if kept_when_absent in body.model_fields_set:
             columns[kept_when_absent] = getattr(body, kept_when_absent)
     if body.detect_furniture is not None:
@@ -123,8 +123,8 @@ async def replace_settings(
             project_id=access.project_id,
         )
         await touch_project(db, project_id=access.project_id, clock=clock)
-        return ProjectSettingsOut.of(value_of(written))
+        return ProjectSettingsOut.of(value_of(written), await document_look(db, access.project_id))
     current = await find_row(db, access.project_id)
     if current is not None and _is_repeat(current, base_version, values):
-        return ProjectSettingsOut.of(value_of(current))
+        return ProjectSettingsOut.of(value_of(current), await document_look(db, access.project_id))
     raise VersionConflictError(current_version=0 if current is None else current.revision, remote_changes=[])

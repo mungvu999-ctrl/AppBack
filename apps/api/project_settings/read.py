@@ -5,11 +5,12 @@ Không nhập `fastapi`: worker nhập được module này ngoài tiến trình
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from packages.db.models.drawing_sets import DrawingSetRow
 from packages.db.models.project_settings import ProjectSettingsRow
 
 
@@ -31,6 +32,8 @@ class ProjectSettingsValue:
     """UX-R2 K34: các tầng là những căn hộ riêng, không phải tầng chồng của một toà nhà."""
     house_type: str | None = None
     """K19: loại nhà chọn trước khi tải bản vẽ; `None` = chưa chọn."""
+    use_document_look: bool = True
+    """MAU-01: mặt ngoài cảnh 3D theo màu đọc từ hồ sơ."""
 
 
 DEFAULT_SETTINGS: Final = ProjectSettingsValue(
@@ -59,6 +62,7 @@ def value_of(row: ProjectSettingsRow) -> ProjectSettingsValue:
         detect_furniture=row.detect_furniture,
         separate_units=row.separate_units,
         house_type=row.house_type,
+        use_document_look=row.use_document_look,
     )
 
 
@@ -77,3 +81,20 @@ async def read_settings(db: AsyncSession, project_id: str) -> ProjectSettingsVal
     """Cài đặt của dự án; chưa có dòng → `DEFAULT_SETTINGS` (revision 0). Không kiểm quyền, không khoá."""
     row = await find_row(db, project_id)
     return DEFAULT_SETTINGS if row is None else value_of(row)
+
+
+async def document_look(db: AsyncSession, project_id: str) -> dict[str, Any] | None:
+    """Màu nhà đọc từ hồ sơ của dự án (MAU-01): bộ mới nhất còn sống có kết quả; không bộ nào có → `None`."""
+    look: dict[str, Any] | None = (
+        await db.execute(
+            select(DrawingSetRow.appearance)
+            .where(
+                DrawingSetRow.project_id == project_id,
+                DrawingSetRow.deleted_at.is_(None),
+                DrawingSetRow.appearance.is_not(None),
+            )
+            .order_by(DrawingSetRow.created_at.desc(), DrawingSetRow.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return look

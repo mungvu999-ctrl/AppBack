@@ -46,7 +46,7 @@ from apps.worker.pipeline_build.constants import (
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
-from apps.worker.pipeline_build.swing import _hit, read_leaf
+from apps.worker.pipeline_build.swing import Leaf, _hit, read_leaf
 from packages.core.clock import Clock
 from packages.domain.rules_ai import outline_contains
 from packages.domain.rules_ai.geometry import wall_side_by
@@ -117,8 +117,12 @@ _GLAZING_HIT: Final = 0.8
 """Một nét kính: ≥ 80 % điểm mẫu dọc khe (giữa 70 % khe) rơi vào mực ngoài mặt nạ tường."""
 _GLAZING_SOLID: Final = 0.6
 """Quá 60 % dải bề dày là mực liền: khối đặc (tường bộ dò bỏ sót, gạch chéo), không phải nét kính."""
-_OPENING_NEAR_MM: Final = 300
-"""Ô mở cùng loại trên tường song song cách đường khe ≤ ngần này, khoảng chiếu giao khe: hộp đã thành ô mở."""
+_OPENING_NEAR_MM: Final = 450
+"""Ô mở cùng loại trên tường song song cách đường khe ≤ ngần này, khoảng chiếu giao khe: hộp đã thành ô mở.
+450: cửa sổ lùi sau bồn cây/đố cột, đoạn khép phòng chạy mặt ngoài cách tim tường 320-410 mm (CUA-01)."""
+_SURE_DOOR: Final = 0.8
+_SURE_DOOR_REACH_MM: Final = 250
+"""Hộp cửa đi tin ≥ 0,8 (`_has_sure_door`), nới 250 mm để chạm đầu tường hai bên: mặt nạ tường hay dừng trước má."""
 _BOX_TARGETS: Final[Mapping[str, LabelTarget]] = MappingProxyType(
     {"door": LABEL_TARGETS["door"], "double_door": LABEL_TARGETS["double_door"], "window": LABEL_TARGETS["window"]}
 )
@@ -403,7 +407,13 @@ def _region_vectors(segs: Sequence[_Seg], indices: Collection[int]) -> NDArray[n
     return np.asarray([(segs[i].end.x - segs[i].start.x, segs[i].end.y - segs[i].start.y) for i in indices], float)
 
 
-def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str]) -> list[_Seg]:
+def _has_sure_door(segs: Sequence[_Seg], group: Collection[int], doors: Sequence[shapely.Polygon]) -> bool:
+    """Cụm tường có cửa đi chắc chắn nằm giữa ≥ 2 khúc của nó: nhà kho, gara tách rời, không phải logo hay sơ đồ."""
+    lines = _linestrings([segs[i] for i in group])
+    return any(sum(door.intersects(line) for line in lines) >= 2 for door in doors)
+
+
+def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[shapely.Polygon] = ()) -> list[_Seg]:
     """U57: bỏ cụm tường nhỏ nằm tách xa cụm chính (sơ đồ vị trí căn, logo ở góc brochure) và mẩu lạc sát căn.
 
     Vùng chính = hộp cụm dài nhất, nới dần bằng mọi cụm có hộp cách vùng ≤ `FAR_CLUSTER_GAP_MM`
@@ -414,6 +424,7 @@ def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str]) -> list[_Seg]:
     trên đường gióng của cụm chính; trụ/má tường song song vỏ trong dải 1 m được giữ.
     Vùng phụ (`region_labels`, không bao giờ vùng chứa cụm dài nhất) có `axis_share` < `_FAR_REGION_AXIS_SHARE` bị bỏ cả
     vùng dù lớn: phối cảnh 3D, sơ đồ tháp vẽ nghiêng (BENCH3D-20 B3); căn thứ hai thẳng trục vẫn giữ.
+    Cụm nhỏ tách xa mà có cửa đi chắc chắn (`doors`, `_has_sure_door`) là nhà phụ của công trình → giữ (CUA-01).
     Đếm vào `isolatedBlock`.
     """
     if len(segs) < 2:
@@ -439,7 +450,7 @@ def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str]) -> list[_Seg]:
         stray_out = lengths[index] < stray and (bx0 < x0 or by0 < y0 or bx1 > x1 or by1 > y1)
         if stray_out and max(mx0 - bx1, bx0 - mx1, my0 - by1, by0 - my1) <= _STRAY_SHELL_BAND_MM:
             stray_out = all(_on_extension(segs[i], main_segs) for i in groups[index])
-        if far_small or stray_out:
+        if stray_out or (far_small and not _has_sure_door(segs, groups[index], doors)):
             drop.update(groups[index])
     labels = region_labels(boxes, lengths)
     for label in set(labels) - {labels[main]}:
@@ -1022,13 +1033,25 @@ def _candidate(
     return _Cand(wall, order, kind, offset, width, target.height_mm, target.sill_mm, target.swing, detection.confidence)
 
 
+def _door_leaf(
+    page: PageRaster, a: tuple[float, float], b: tuple[float, float], half_mm: float, scale: float
+) -> Leaf | None:
+    """`read_leaf` cho khe `a → b` (px); khe ≥ `_SLIDING_MIN_MM` mà chỉ thấy một cánh → `None`.
+
+    Cánh đơn 1,5 m không có thật: bán kính quét rộng nên cạnh sofa, bàn ăn trong phòng đủ mực làm "cánh" (CUA-01).
+    """
+    leaf = read_leaf(page, a, b, half_mm / scale)
+    wide = math.dist(a, b) * scale >= _SLIDING_MIN_MM
+    return None if wide and leaf is not None and leaf.kind == "single" else leaf
+
+
 def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling, dropped: Counter[str]) -> _Cand:
-    """Cửa đi trên tường thẳng: kiểu + bản lề + phía cánh từ nét vẽ (`swing.read_leaf`); không đọc được → luật bề rộng.
+    """Cửa đi trên tường thẳng: kiểu + bản lề + phía cánh từ nét vẽ (`swing.read_leaf`); không rõ → luật bề rộng.
 
     K-13a: `leaf.kind` `"double"` → `"double"`, `"sliding"` → `"sliding"` (không hướng cánh). C3 cho cửa một cánh và
     khi không đọc được: không đọc được (hay không có trang) mà rộng ≥ `_SLIDING_MIN_MM` → `"sliding"`; đọc được một
-    cánh mà rộng hơn `_MAX_SINGLE_LEAF_MM` → `"double"` (vẫn giữ phía cánh cho `settle_reversed`). Cửa rộng hơn
-    `_MAX_SINGLE_LEAF_MM` mà không đọc được kiểu đếm `DOOR_KIND_UNREAD` (thống kê trong, không lên dây).
+    cánh (`_door_leaf`) mà rộng hơn `_MAX_SINGLE_LEAF_MM` → `"double"` (vẫn giữ phía cánh cho `settle_reversed`). Cửa
+    rộng hơn `_MAX_SINGLE_LEAF_MM` mà không đọc được kiểu đếm `DOOR_KIND_UNREAD` (thống kê trong, không lên dây).
 
     Khe `a → b` = `[offset, offset + rộng]` dọc tim tính từ `seg.start`, đổi về px trang. Bản lề ở `a` (phía đầu
     tường) → `"left"`, ở `b` → `"right"` (Pascal `hingesSide`, `swing.py`); hướng cánh lưu tuyệt đối để
@@ -1044,7 +1067,7 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
 
     leaf = None
     if page is not None:
-        leaf = read_leaf(page, at(cand.offset_mm), at(cand.offset_mm + cand.width_mm), seg.measured_mm / 2 / scale)
+        leaf = _door_leaf(page, at(cand.offset_mm), at(cand.offset_mm + cand.width_mm), seg.measured_mm / 2, scale)
     if leaf is None:
         if cand.width_mm > _MAX_SINGLE_LEAF_MM:
             dropped[DOOR_KIND_UNREAD] += 1
@@ -1220,7 +1243,12 @@ def build_walls(
     chiều mở cửa từ nét vẽ (QT-SWING, `swing.py`).
     """
     segs = _drop_hairlines(_measure_walls(walls, scaling, dropped), dropped)
-    segs = _drop_inside_body(_drop_far_clusters(_drop_isolated(segs, dropped), dropped), dropped)
+    doors = [
+        shapely.box(*_rect(det.box, scaling)).buffer(_SURE_DOOR_REACH_MM)
+        for det in detections
+        if det.label in _DOOR_SYMBOL_LABELS and det.confidence >= _SURE_DOOR
+    ]
+    segs = _drop_inside_body(_drop_far_clusters(_drop_isolated(segs, dropped), dropped, doors), dropped)
     boxes = _opening_boxes(detections, scaling)
     bridges = _join_gaps(segs, boxes, dropped) if segs else ()
     live, symbol_doors = _drop_door_symbols([seg for seg in segs if seg.alive], detections, scaling, page)
@@ -1278,7 +1306,7 @@ def _gap_door(
     leaf = None
     if page is not None:
         a, b = (start.x / scale, start.y / scale), (end.x / scale, end.y / scale)
-        leaf = read_leaf(page, a, b, thickness_mm / 2 / scale)
+        leaf = _door_leaf(page, a, b, thickness_mm / 2, scale)
     if leaf is not None and leaf.kind == "sliding":
         return "sliding", _INFERRED_DOOR_CONFIDENCE, None
     if leaf is not None:

@@ -5,6 +5,7 @@
 
 import math
 from collections import Counter
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ import pytest
 from apps.worker.pipeline_build.clusters import axis_share, region_labels
 from apps.worker.pipeline_build.geometry import Scaling, build_walls
 from apps.worker.pipeline_build.ids import new_spatial_id
-from packages.ml_contracts.artifacts import PointPx, WallPx
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, WallPx
 from packages.testing.fixtures.clock import FakeClock
 
 
@@ -151,6 +152,35 @@ def test_build_walls__short_piece_near_main_box(piece: WallPx, kept: bool, fake_
     )
     assert dropped["isolatedBlock"] == (0 if kept else 1)
     assert (4 in result.input_to_wall) is kept
+
+
+@pytest.mark.parametrize(
+    ("label", "confidence", "kept"), [("door", 0.88, True), ("door", 0.5, False), ("window", 0.9, False)]
+)
+def test_build_walls__outbuilding_with_sure_door_kept(
+    label: Literal["door", "window"], confidence: float, kept: bool, fake_clock: FakeClock
+) -> None:
+    """CUA-01: kho 3 x 2,4 m cách căn 4 m có cửa đi chắc chắn giữa hai khúc tường → giữ; cửa kém tin hay chỉ có cửa sổ
+    (sơ đồ vị trí căn) → bỏ như cũ."""
+    unit = _room(0, 0, 20000, 10000)
+    shed = [
+        wall_px(24000, 0, 27000, 0),
+        wall_px(27000, 0, 27000, 2400),
+        wall_px(27000, 2400, 26000, 2400),
+        wall_px(24800, 2400, 24000, 2400),
+        wall_px(24000, 2400, 24000, 0),
+    ]
+    box = BoxPx(x_min=24900, y_min=2300, x_max=25900, y_max=2500)
+    result = build_walls(
+        unit + shed,
+        [DetectionPx(label=label, box=box, confidence=confidence)],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(1.0, 1.0),
+        clock=fake_clock,
+        dropped=Counter(),
+    )
+    assert (set(range(4, 9)) <= set(result.input_to_wall)) == kept
+    assert len(result.openings) == int(kept)
 
 
 def test_build_walls__far_large_cluster_kept(fake_clock: FakeClock) -> None:

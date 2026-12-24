@@ -1,0 +1,332 @@
+"""Test `room_areas.fit_printed_areas`: chia không gian mở theo diện tích ghi trên bản vẽ (PHONG-01).
+
+Mặt bằng dựng tay, mm; tường dày 200 nên thông thủy một ô khép kín = (rộng - 200) x (sâu - 200).
+"""
+
+from collections.abc import Sequence
+from itertools import pairwise
+
+import numpy as np
+import shapely
+
+from apps.worker.pipeline_build.ids import new_spatial_id
+from apps.worker.pipeline_build.residual import PageRaster
+from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, grid_axes, split_on_axes
+from packages.domain.spatial import Point, Segment, Wall
+from packages.testing.fixtures.clock import FakeClock
+
+Line = tuple[tuple[int, int], tuple[int, int]]
+
+
+def _walls(clock: FakeClock, lines: Sequence[Line]) -> list[Wall]:
+    """Tường dày 200 mm theo tim `lines`."""
+    return [
+        Wall(
+            id=new_spatial_id("wall", clock),
+            level_id="L-0000000000000000000000000",
+            centreline=Segment(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])),
+            thickness_mm=200,
+            height_mm=3600,
+            kind="partition",
+            opening_ids=(),
+            confidence=0.9,
+            source="ai",
+            reviewed=False,
+        )
+        for a, b in lines
+    ]
+
+
+def _frame(width: int, depth: int) -> list[Line]:
+    """Bốn tường quanh ô `width` x `depth` góc gốc."""
+    corners = [(0, 0), (width, 0), (width, depth), (0, depth), (0, 0)]
+    return list(pairwise(corners))
+
+
+def _seed(x: float, y: float, m2: float | None, pull: int = 0) -> RoomSeed:
+    """Nhãn chữ 1000 x 200 mm tâm `(x, y)`."""
+    return RoomSeed(shapely.Point(x, y), shapely.box(x - 500, y - 100, x + 500, y + 100), m2, pull)
+
+
+def _fit(
+    walls: Sequence[Wall],
+    rooms: Sequence[shapely.Polygon],
+    seeds: Sequence[RoomSeed],
+    *,
+    borders: Sequence[Line] = (),
+    things: Sequence[tuple[float, float]] = (),
+    page: PageRaster | None = None,
+    axes: Sequence[Line] = (),
+) -> list[tuple[float, float, float, float]]:
+    """Hộp bao (mm, làm tròn 50) các phòng sau khi chia, tăng dần."""
+    edges, grid = ([shapely.LineString(line) for line in lines] for lines in (borders, axes))
+    marks = PlanMarks((), edges, seeds, [shapely.Point(p) for p in things], grid)
+    fitted = fit_printed_areas(rooms, walls, marks, page=page, mm_per_px=10.0)
+    rounded = [[50 * round(v / 50) for v in room.bounds] for room in fitted]
+    return sorted((x0, y0, x1, y1) for x0, y0, x1, y1 in rounded)
+
+
+def _stub_plan(clock: FakeClock) -> tuple[list[Wall], shapely.Polygon]:
+    """Không gian mở 10 x 5 m, tường cụt dài 1 m từ mép trên ở x = 6000: hai phòng nối nhau qua khe 4 m."""
+    return _walls(clock, [*_frame(10000, 5000), ((6000, 0), (6000, 1000))]), shapely.box(0, 0, 10000, 5000)
+
+
+def test_wide_opening_splits_at_the_stub_the_printed_areas_point_to(fake_clock: FakeClock) -> None:
+    """Khe 4 m (> 2,5 m) vẫn cắt ở đường tường cụt kéo dài khi số ghi đúng thông thủy hai bên."""
+    walls, room = _stub_plan(fake_clock)
+    seeds = [_seed(3000, 2500, 27.8), _seed(8000, 2500, 18.2)]
+    assert _fit(walls, [room], seeds) == [(0, 0, 6000, 5000), (6000, 0, 10000, 5000)]
+
+
+def test_unprinted_neighbour_keeps_the_rest(fake_clock: FakeClock) -> None:
+    """Chỉ một nhãn ghi diện tích: nó được đúng vùng, HÀNH LANG không ghi số giữ phần còn lại."""
+    walls, room = _stub_plan(fake_clock)
+    assert _fit(walls, [room], [_seed(3000, 2500, 27.8), _seed(8000, 2500, None)]) == [
+        (0, 0, 6000, 5000),
+        (6000, 0, 10000, 5000),
+    ]
+
+
+def test_area_without_any_border_keeps_the_room(fake_clock: FakeClock) -> None:
+    """Số ghi không khớp đường nào, không nét vẽ, tổng không khớp → không đoán, trả đúng đối tượng phòng cũ."""
+    walls, room = _stub_plan(fake_clock)
+    marks = PlanMarks((), (), [_seed(3000, 2500, 21.0), _seed(8000, 2500, None)], ())
+    fitted = fit_printed_areas([room], walls, marks, page=None, mm_per_px=10.0)
+    assert len(fitted) == 1
+    assert fitted[0] is room
+
+
+def test_no_printed_area_or_no_wall_changes_nothing(fake_clock: FakeClock) -> None:
+    """Bản vẽ không ghi diện tích, hay tầng không tường → phòng y nguyên."""
+    walls, room = _stub_plan(fake_clock)
+    assert _fit(walls, [room], [_seed(3000, 2500, None)]) == [(0, 0, 10000, 5000)]
+    assert _fit([], [room], [_seed(3000, 2500, 27.8)]) == [(0, 0, 10000, 5000)]
+
+
+def test_matching_room_is_left_alone(fake_clock: FakeClock) -> None:
+    """Phòng đã đúng số ghi (9,8 x 4,8 m trừ tường cụt) không bị cắt dù có tường cụt và nhãn phụ không ghi số."""
+    walls, room = _stub_plan(fake_clock)
+    assert _fit(walls, [room], [_seed(3000, 2500, 46.9), _seed(8000, 2500, None)]) == [(0, 0, 10000, 5000)]
+
+
+def test_strip_without_marks_splits_when_all_areas_sum_up(fake_clock: FakeClock) -> None:
+    """Dãy khách-ăn-bếp không vách, không nét: tổng ba số ghi đúng thông thủy cả dãy → cắt đúng chỗ từng số."""
+    walls = _walls(fake_clock, _frame(12200, 4200))
+    seeds = [_seed(2000, 2000, 20.0), _seed(6500, 2000, 12.0), _seed(10500, 2000, 16.0)]
+    assert _fit(walls, [shapely.box(0, 0, 12200, 4200)], seeds) == [
+        (0, 0, 5100, 4200),
+        (5100, 0, 8100, 4200),
+        (8100, 0, 12200, 4200),
+    ]
+
+
+def test_strip_with_one_label_unprinted_is_not_guessed(fake_clock: FakeClock) -> None:
+    """Cùng dãy, một nhãn không ghi số: tổng không kiểm được và không nét vẽ → giữ một phòng."""
+    walls = _walls(fake_clock, _frame(12200, 4200))
+    seeds = [_seed(2000, 2000, 20.0), _seed(6500, 2000, None), _seed(10500, 2000, 16.0)]
+    assert _fit(walls, [shapely.box(0, 0, 12200, 4200)], seeds) == [(0, 0, 12200, 4200)]
+
+
+def _page_with_line(x_px: int | None) -> PageRaster:
+    """Trang trắng 1300 x 500 px (10 mm/px), một nét đứng ở cột `x_px`."""
+    gray = np.full((500, 1300), 255, np.uint8)
+    if x_px is not None:
+        gray[:, x_px] = 0
+    return PageRaster(gray=gray, walls=np.zeros_like(gray, dtype=np.bool_))
+
+
+def test_drawn_line_backs_a_solved_cut(fake_clock: FakeClock) -> None:
+    """Vết cắt suy từ số ghi có nét vẽ (mép thang) nằm đúng chỗ → nhận; nét ở chỗ khác hay trang trắng → giữ."""
+    walls = _walls(fake_clock, _frame(12200, 4200))
+    room, seeds = shapely.box(0, 0, 12200, 4200), [_seed(2000, 2000, 20.0), _seed(9000, 2000, None)]
+    cut = [(0, 0, 5100, 4200), (5100, 0, 12200, 4200)]
+    assert _fit(walls, [room], seeds, page=_page_with_line(510)) == cut
+    assert _fit(walls, [room], seeds, page=_page_with_line(700)) == [(0, 0, 12200, 4200)]
+    assert _fit(walls, [room], seeds, page=_page_with_line(None)) == [(0, 0, 12200, 4200)]
+
+
+def test_stair_edge_is_a_border(fake_clock: FakeClock) -> None:
+    """Mép hộp thang cắt sảnh khỏi ô thang như một đường tường."""
+    walls = _walls(fake_clock, _frame(9000, 3000))
+    seeds = [_seed(6500, 1500, 13.7)]
+    room = shapely.box(0, 0, 9000, 3000)
+    assert _fit(walls, [room], seeds) == [(0, 0, 9000, 3000)]
+    assert _fit(walls, [room], seeds, borders=[((4000, 200), (4000, 2800))]) == [
+        (0, 0, 4000, 3000),
+        (4000, 0, 9000, 3000),
+    ]
+
+
+def test_small_room_takes_the_open_neighbour(fake_clock: FakeClock) -> None:
+    """Phòng thiếu diện tích vì vách ảo đặt sai: gộp phòng kề qua cạnh hở rồi cắt lại đúng tường cụt."""
+    walls, _ = _stub_plan(fake_clock)
+    rooms = [shapely.box(0, 0, 4000, 5000), shapely.box(4000, 0, 10000, 5000)]
+    assert _fit(walls, rooms, [_seed(2000, 2500, 27.8), _seed(8000, 2500, None)]) == [
+        (0, 0, 6000, 5000),
+        (6000, 0, 10000, 5000),
+    ]
+
+
+def test_nearly_right_room_is_not_traded_for_a_closer_match(fake_clock: FakeClock) -> None:
+    """anh13 T2: phòng khách một mình một nhãn, hụt 4 % so với số ghi, giữ nguyên dù hành lang kề nó cộng nửa phòng
+    khớp đúng số ghi (tường cụt x = 6230)."""
+    walls = _walls(fake_clock, [*_frame(10000, 5000), ((6230, 0), (6230, 500))])
+    rooms = [shapely.box(0, 0, 4000, 5000), shapely.box(4000, 0, 10000, 5000)]
+    kept = [(0, 0, 4000, 5000), (4000, 0, 10000, 5000)]
+    assert _fit(walls, rooms, [_seed(2000, 2500, None), _seed(5000, 2500, 29.4)]) == kept
+
+
+def test_walled_neighbour_is_never_taken(fake_clock: FakeClock) -> None:
+    """Phòng kề qua tường thật không nhập vào dù số ghi lớn hơn phòng."""
+    walls = _walls(fake_clock, [*_frame(10000, 5000), ((4000, 0), (4000, 5000)), ((6000, 0), (6000, 1000))])
+    rooms = [shapely.box(0, 0, 4000, 5000), shapely.box(4000, 0, 10000, 5000)]
+    assert _fit(walls, rooms, [_seed(2000, 2500, 27.8)]) == [(0, 0, 4000, 5000), (4000, 0, 10000, 5000)]
+
+
+def test_furniture_decides_between_two_equal_regions(fake_clock: FakeClock) -> None:
+    """Hai tường cụt đối xứng cho hai vùng cùng đúng số ghi quanh nhãn ở giữa: phòng khách lấy phía có bàn ghế, sảnh
+    lấy phía kia."""
+    walls = _walls(fake_clock, [*_frame(10000, 5000), ((4000, 0), (4000, 1000)), ((6000, 0), (6000, 1000))])
+    room, sofa = shapely.box(0, 0, 10000, 5000), [(9000.0, 3500.0), (8500.0, 2000.0)]
+    left, right = (0, 0, 6000, 5000), (4000, 0, 10000, 5000)
+    assert right in _fit(walls, [room], [_seed(5000, 2500, 27.6, pull=1)], things=sofa)
+    assert left in _fit(walls, [room], [_seed(5000, 2500, 27.6, pull=-1)], things=sofa)
+
+
+def test_border_through_a_label_is_refused(fake_clock: FakeClock) -> None:
+    """Đường ranh chạy qua chữ của nhãn khác không phải ranh giới phòng."""
+    walls, room = _stub_plan(fake_clock)
+    assert _fit(walls, [room], [_seed(3000, 2500, 27.8), _seed(6200, 3500, None)]) == [(0, 0, 10000, 5000)]
+
+
+def test_open_leftover_outside_the_house_is_dropped(fake_clock: FakeClock) -> None:
+    """Phần thừa không tên, hở ba phía (khoảng ngoài nhà bị khép nhầm vào phòng) bỏ; có nhãn thì giữ."""
+    walls = _walls(
+        fake_clock, [((0, 0), (0, 5000)), ((0, 0), (6000, 0)), ((0, 5000), (6000, 5000)), ((6000, 0), (6000, 900))]
+    )
+    room = shapely.box(0, 0, 9000, 5000)
+    assert _fit(walls, [room], [_seed(3000, 2500, 27.8)]) == [(0, 0, 6000, 5000)]
+    assert _fit(walls, [room], [_seed(3000, 2500, 27.8), _seed(7500, 2500, None)]) == [
+        (0, 0, 6000, 5000),
+        (6000, 0, 9000, 5000),
+    ]
+
+
+def test_rounded_area_does_not_shave_the_room(fake_clock: FakeClock) -> None:
+    """OCR mất số lẻ ("5 m²" của phòng 5,29) lệch quá dung sai nhưng không cắt bớt dải mép phòng."""
+    walls = _walls(fake_clock, _frame(2500, 2500))
+    room = shapely.box(0, 0, 2500, 2500)
+    assert _fit(walls, [room], [_seed(1250, 1250, 5.0)], page=_page_with_line(227)) == [(0, 0, 2500, 2500)]
+
+
+def test_corner_hall_open_on_two_sides_needs_the_axes(fake_clock: FakeClock) -> None:
+    """Sảnh góc nhà hở trọn hai mặt (49 % chu vi): đường trục nối các đầu tường thì cắt, không có trục thì giữ."""
+    walls = _walls(fake_clock, [*_frame(10000, 9000), ((6000, 5000), (6000, 9000)), ((9600, 5000), (10000, 5000))])
+    room, seeds = shapely.box(0, 0, 10000, 9000), [_seed(2000, 2000, 28.9), _seed(8000, 2000, None)]
+    axes: list[Line] = [((0, 5000), (10000, 5000)), ((6000, 0), (6000, 9000))]
+    assert (0, 0, 6000, 5000) in _fit(walls, [room], seeds, axes=axes)
+    assert _fit(walls, [room], seeds, axes=axes[:1]) == [(0, 0, 10000, 9000)]
+    assert _fit(walls, [room], seeds) == [(0, 0, 10000, 9000)]
+
+
+def test_two_printed_rooms_share_the_strip_below_an_axis(fake_clock: FakeClock) -> None:
+    """Sảnh và phòng khách chung dải dưới trục, hành lang phía trên không ghi số: tổng hai số ghi đúng dải → cắt cả ba;
+    tổng không đúng thì giữ."""
+    walls = _walls(fake_clock, [*_frame(10000, 8000), ((9600, 4000), (10000, 4000))])
+    room, axes = shapely.box(0, 0, 10000, 8000), [((0, 4000), (10000, 4000))]
+    seeds = [_seed(1500, 2000, 12.0), _seed(7000, 2000, 26.2), _seed(5000, 6000, None)]
+    assert _fit(walls, [room], seeds, axes=axes) == [(0, 0, 3200, 4000), (0, 4000, 10000, 8000), (3200, 0, 10000, 4000)]
+    wrong = [_seed(1500, 2000, 12.0), _seed(7000, 2000, 20.0), _seed(5000, 6000, None)]
+    assert _fit(walls, [room], wrong, axes=axes) == [(0, 0, 10000, 8000)]
+
+
+def test_wall_line_beats_a_stair_edge_stretched_past_the_stairs(fake_clock: FakeClock) -> None:
+    """Đường tường và mép thang kéo dài cùng cho vùng đúng số ghi: mép thang chỉ là ranh ở thang nên thua."""
+    walls = _walls(fake_clock, [*_frame(9000, 8000), ((8000, 4000), (9000, 4000))])
+    fitted = _fit(
+        walls,
+        [shapely.box(0, 0, 9000, 8000)],
+        [_seed(2000, 2000, 34.3), _seed(7000, 6500, None)],
+        borders=[((4500, 5000), (4500, 7000))],
+    )
+    assert fitted == [(0, 0, 9000, 4000), (0, 4000, 9000, 8000)]
+
+
+def test_leftover_already_divided_by_a_wall_becomes_two_rooms(fake_clock: FakeClock) -> None:
+    """Hai phòng chỉ thông nhau vòng qua sảnh: sảnh tách ra thì bức tường giữa chúng chia hẳn phần thừa."""
+    stub, middle = ((9500, 4000), (10000, 4000)), ((4000, 4000), (4000, 8000))
+    walls = _walls(fake_clock, [*_frame(10000, 8000), stub, middle])
+    seeds = [_seed(2000, 2000, 38.2), _seed(2000, 6000, None), _seed(8000, 6000, None)]
+    assert _fit(walls, [shapely.box(0, 0, 10000, 8000)], seeds) == [
+        (0, 0, 10000, 4000),
+        (0, 4000, 4000, 8000),
+        (4000, 4000, 10000, 8000),
+    ]
+
+
+def test_grid_axes_cross_the_house_and_leave_on_both_sides() -> None:
+    """Nét gạch chấm (4 mực, 1 trắng) suốt nhà và ló hai phía là trục; nét gióng ló một phía, nét chỉ trong nhà thì
+    không; trang thiếu, khung thiếu → rỗng."""
+    gray = np.full((800, 1000), 255, np.uint8)
+    dash = np.arange(1000) % 5 < 4
+    gray[300, dash] = 0  # trục ngang
+    gray[dash[:800], 500] = 0  # trục dọc
+    gray[400, :800] = 0  # nét gióng từ trái, dừng ở mép phải nhà
+    gray[500, 200:800] = 0  # mép gạch lát trong nhà
+    page = PageRaster(gray=gray, walls=np.zeros_like(gray, dtype=np.bool_))
+    frame = (200.0, 150.0, 800.0, 650.0)
+    assert [line.bounds for line in grid_axes(page, frame, 10.0)] == [(200, 300, 800, 300), (500, 150, 500, 650)]
+    assert grid_axes(None, frame, 10.0) == ()
+    assert grid_axes(page, None, 10.0) == ()
+    assert grid_axes(page, (0.0, 0.0, 999.0, 799.0), 10.0) == ()
+
+
+def test_axis_and_stair_edge_back_an_exact_corner_room(fake_clock: FakeClock) -> None:
+    """Phòng ăn góc nhà hở hai mặt: trục một phía, mép thang phía kia, số ghi đúng → cắt; hai mép thang thì không."""
+    walls = _walls(fake_clock, [*_frame(10000, 9000), ((9600, 4000), (10000, 4000))])
+    room, seeds = shapely.box(0, 0, 10000, 9000), [_seed(8000, 7000, 23.5), _seed(2000, 2000, None)]
+    side, top = ((5000, 4500), (5000, 8500)), ((5000, 4000), (9800, 4000))
+    assert (5000, 4000, 10000, 9000) in _fit(walls, [room], seeds, borders=[side], axes=[((0, 4000), (10000, 4000))])
+    free = _walls(fake_clock, _frame(10000, 9000))
+    assert _fit(free, [room], seeds, borders=[side, top]) == [(0, 0, 10000, 9000)]
+
+
+def _on_axes(
+    walls: Sequence[Wall],
+    room: shapely.Polygon,
+    seeds: Sequence[RoomSeed],
+    axes: Sequence[Line],
+    borders: Sequence[shapely.LineString] = (),
+) -> list[tuple[float, float, float, float]]:
+    """Hộp bao các phòng sau `split_on_axes`, tăng dần."""
+    marks = PlanMarks((), borders, seeds, (), [shapely.LineString(axis) for axis in axes])
+    return sorted(part.bounds for part in split_on_axes([room], walls, marks, 10.0))
+
+
+_AXES: list[Line] = [((0, 4000), (10000, 4000)), ((6000, 0), (6000, 9000))]
+
+
+def test_axis_between_two_labels_splits_whatever_the_opening(fake_clock: FakeClock) -> None:
+    """Hai nhãn không ghi số, vách dừng ở trục y = 4000: cắt theo trục dù hở 9,6 m; không đầu tường ở trục, trục đi qua
+    chữ, một nhãn, hay phần có số ghi bị hụt thì giữ."""
+    room, tip = shapely.box(0, 0, 10000, 9000), ((9600, 4000), (10000, 4000))
+    walls, bare = (_walls(fake_clock, [*_frame(10000, 9000), *extra]) for extra in ([tip], []))
+    seeds, whole = [_seed(3000, 2000, None), _seed(3000, 6500, None)], [(0, 0, 10000, 9000)]
+    assert _on_axes(walls, room, seeds, _AXES) == [(0, 0, 10000, 4000), (0, 4000, 10000, 9000)]
+    assert _on_axes(bare, room, seeds, _AXES) == whole
+    assert _on_axes(walls, room, [_seed(3000, 4000, None), seeds[1]], _AXES) == whole
+    assert _on_axes(walls, room, seeds[:1], _AXES) == whole
+    assert _on_axes(walls, room, [_seed(3000, 2000, 50.0), seeds[1]], _AXES) == whole
+    assert _on_axes(walls, room, seeds, ()) == whole
+
+
+def test_axis_across_the_stairs_loses_to_one_beside_them(fake_clock: FakeClock) -> None:
+    """Hai trục cùng tách được hai nhãn: trục ngắn hơn cắt ngang vế thang thì nhường trục đi cạnh thang."""
+    stubs = [((9600, 4000), (10000, 4000)), ((6000, 0), (6000, 400))]
+    walls = _walls(fake_clock, [*_frame(10000, 9000), *stubs])
+    seeds = [_seed(3000, 2000, None), _seed(8000, 6500, None)]
+    ring = shapely.box(5500, 6500, 6500, 8000).exterior.coords
+    stairs = [shapely.LineString(edge) for edge in pairwise(ring)]
+    room = shapely.box(0, 0, 10000, 9000)
+    assert _on_axes(walls, room, seeds, _AXES) == [(0, 0, 6000, 9000), (6000, 0, 10000, 9000)]
+    assert _on_axes(walls, room, seeds, _AXES, stairs) == [(0, 0, 10000, 4000), (0, 4000, 10000, 9000)]

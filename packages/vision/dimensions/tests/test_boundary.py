@@ -19,7 +19,7 @@ import packages.vision.dimensions as dimensions
 
 assert dimensions.__all__
 assert dimensions.parse_length_mm("3.500") == 3500
-assert dimensions.match_room_label("WC").name == "phòng tắm"
+assert dimensions.match_room_label("WC").name == "WC"
 print("ok")
 """
 

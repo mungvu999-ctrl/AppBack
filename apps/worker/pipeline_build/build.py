@@ -33,7 +33,10 @@ from apps.worker.pipeline_build.geometry import (
     close_envelope_gaps,
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
+from apps.worker.pipeline_build.jambs import settle_openings
+from apps.worker.pipeline_build.low_walls import settle_low_walls
 from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
+from apps.worker.pipeline_build.room_areas import grid_axes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
 from apps.worker.pipeline_build.swing import settle_reversed
 from apps.worker.pipeline_build.wall_runs import merge_wall_runs
@@ -72,6 +75,7 @@ from packages.ml_contracts.artifacts import (
     WallsResult,
 )
 from packages.vision.dimensions import pair_dimension_lines, parse_length_mm, parse_scale_note, wall_spans
+from packages.vision.dimensions.areas import area_values
 from packages.vision.dimensions.chains import CLUSTER_TOLERANCE, densest_cluster
 from packages.vision.stairs import TextBox, plan_stairs
 
@@ -896,6 +900,8 @@ class _Attempt:
     """Trang + mặt nạ tường: đọc chiều mở cửa từ nét vẽ (QT-SWING)."""
     stairs: bool = False
     """Dự án nhiều tầng (NHA-56): hộp `stair` thành đồ đạc kể cả khi `furniture=False` (thang là kết cấu, NO-871)."""
+    axes: tuple[shapely.LineString, ...] = ()
+    """Đường trục (px) của trang gốc: `page` ở trên chỉ còn mực đen, đã mất nét trục."""
 
 
 def _assembled(
@@ -922,6 +928,7 @@ def _assembled(
         scale_trusted=trusted,
         closers_out=closers,
         page=context.page,
+        axes=context.axes,
         **shared,
     )
     joined, rooms = join_arcs(wall_set, rooms, context.arc_of)
@@ -963,6 +970,8 @@ def _attempt(
     # Khúc thẳng hàng chạm nhau cùng `kind` → một tường một bề dày (WALL-RUN), rồi `reversed` so với luật phía mở FE
     # trên phòng sau luật hậu xử lý (QT-SWING, `swing.py`).
     layer, dimensions = merge_wall_runs(dedupe_furniture(apply_post_rules(layer)), dimensions)
+    # RAO-01: lan can, tường rào hạ thấp sau khi gộp khúc (gộp sau đó sẽ nối lại nhà với rào).
+    layer = settle_low_walls(layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock)
     layer = settle_reversed(layer, wall_set.leaves)
     if has_critical(check_integrity(layer, level_id=context.level_id)):
         raise ValueError("lớp dựng ra có lỗi toàn vẹn critical")
@@ -1058,7 +1067,6 @@ def build_layer(
     base: Counter[str] = Counter()
     whole = _filtered_walls(walls.walls, size, base)
     walls_px, arc_of = explode_arcs(whole)
-    first_of = tuple(k for k, arc in enumerate(arc_of) if arc is None or k == 0 or arc_of[k - 1] != arc)
     detections = _filtered_boxes(objects.detections, MAX_DETECTIONS, size, base, "detections")
     texts = _filtered_boxes(text.items, MAX_TEXTS, size, base, "texts")
     scale, basis, samples, rejected, axes = _resolved_scale(whole, texts, fallback_mm_per_px, base)
@@ -1085,6 +1093,10 @@ def build_layer(
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
+    # CUA-01: tường và hộp ô mở đối chiếu với nét đậm của trang; sau bước tỉ lệ vì ngưỡng tính bằng mm.
+    whole, detections, strokes = settle_openings(whole, detections, texts, page, build)
+    walls_px, arc_of = explode_arcs(whole)
+    first_of = tuple(k for k, arc in enumerate(arc_of) if arc is None or k == 0 or arc_of[k - 1] != arc)
     if stairs:
         detections = (*detections, *_stairs(page, texts, final if trusted else None))
     suggestions = _suggestions(page, walls_px, detections, texts, final if trusted else None) if furniture else ()
@@ -1104,7 +1116,7 @@ def build_layer(
         first_of,
         furniture,
     )
-    context = replace(context, page=page, stairs=stairs)
+    context = replace(context, page=strokes, stairs=stairs, axes=grid_axes(page, _plan_frame(whole, build), build))
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)
     if build != final:
@@ -1171,7 +1183,6 @@ def text_shape(texts: Sequence[TextPx]) -> dict[str, int]:
 
 AREA_NOTE_MIN_M2: Final = 25.0
 """Số "N m²" nhỏ hơn là diện tích một phòng (phòng khách căn hộ hiếm quá 25 m²); từ đây trở lên có thể là cả căn."""
-_AREA_NOTE: Final = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:m2|m²|㎡)", re.IGNORECASE)
 
 
 def area_notes(texts: Sequence[TextPx]) -> tuple[float, ...]:
@@ -1181,7 +1192,7 @@ def area_notes(texts: Sequence[TextPx]) -> tuple[float, ...]:
     dựng (BENCH3D-24 `AREA_TEXT_MISMATCH`). Đơn vị m² đủ phân biệt với số đo dài nên không lọc theo `span_px` (bước
     ghép chuỗi kích thước có khi gán nhầm đường kích thước cho chữ diện tích).
     """
-    values = {float(match.replace(",", ".")) for text in texts for match in _AREA_NOTE.findall(text.text)}
+    values = {value for text in texts for value in area_values(text.text)}
     return tuple(sorted(value for value in values if value >= AREA_NOTE_MIN_M2))
 
 
@@ -1194,8 +1205,8 @@ def area_labels(texts: Sequence[TextPx], mm_per_px: float) -> tuple[AreaLabel, .
     scaling = Scaling(mm_per_px, mm_per_px)
     found: set[AreaLabel] = set()
     for text in texts:
-        values = _AREA_NOTE.findall(text.text)
-        value = float(values[0].replace(",", ".")) if len(values) == 1 else 0.0
+        values = area_values(text.text)
+        value = values[0] if len(values) == 1 else 0.0
         if value > 0:
             centre = scaling.point((text.box.x_min + text.box.x_max) / 2, (text.box.y_min + text.box.y_max) / 2)
             found.add(AreaLabel(centre.x, centre.y, value))

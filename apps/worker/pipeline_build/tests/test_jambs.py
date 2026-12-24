@@ -1,0 +1,514 @@
+"""`jambs.settle_openings`: trang vẽ tổng hợp 10 mm/px, tường tô đen dày 220 mm, kính và cánh lùa là nét 1 px (CUA-01).
+
+Tường trên `TOP` mang bốn cửa sổ chắc chắn để trang qua cổng mực đậm; mỗi ca vẽ thứ cần thử trên tường `ROW`.
+"""
+
+import math
+from dataclasses import dataclass, field
+from typing import Literal
+
+import cv2
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from apps.worker.pipeline_build.jambs import settle_openings
+from apps.worker.pipeline_build.residual import PageRaster
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
+
+SIZE = 700
+MM = 10.0
+HALF = 11
+TOP = 60
+ROW = 300
+WINDOWS = ((90, 190), (240, 340), (390, 490), (540, 640))
+Label = Literal["door", "double_door", "window"]
+
+
+def _box(x0: float, y0: float, x1: float, y1: float) -> BoxPx:
+    return BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y1)
+
+
+def _wall(x0: float, y0: float, x1: float, y1: float, thickness: float = 2 * HALF) -> WallPx:
+    return WallPx(start=PointPx(x=x0, y=y0), end=PointPx(x=x1, y=y1), thickness_px=thickness, confidence=0.9)
+
+
+@dataclass
+class Plan:
+    """Trang và kết quả mô hình của một ca; `solid`/`line` vẽ nét, `box`/`tag` thêm hộp dò và chữ OCR."""
+
+    gray: NDArray[np.uint8] = field(default_factory=lambda: np.full((SIZE, SIZE), 255, np.uint8))
+    mask: NDArray[np.bool_] = field(default_factory=lambda: np.zeros((SIZE, SIZE), np.bool_))
+    walls: list[WallPx] = field(default_factory=list)
+    boxes: list[DetectionPx] = field(default_factory=list)
+    texts: list[TextPx] = field(default_factory=list)
+
+    def solid(self, x0: int, x1: int, y: int = ROW) -> None:
+        """Tường đen ngang tim `y`."""
+        self.gray[y - HALF : y + HALF + 1, x0 : x1 + 1] = 0
+        self.mask[y - HALF : y + HALF + 1, x0 : x1 + 1] = True
+
+    def line(self, x0: int, x1: int, *offsets: int, y: int = ROW) -> None:
+        """Nét ngang 1 px ở các độ lệch `offsets` so với tim `y`."""
+        for offset in offsets:
+            self.gray[y + offset, x0 : x1 + 1] = 0
+
+    def box(self, label: Label, x0: float, x1: float, confidence: float, y: float = ROW) -> None:
+        """Hộp dò dẹt trên tường ngang tim `y`."""
+        box = _box(x0, y - HALF, x1, y + HALF)
+        self.boxes.append(DetectionPx(label=label, box=box, confidence=confidence))
+
+    def tag(self, text: str, x: float, y: float) -> None:
+        """Chữ 20x12 px tâm `(x, y)`."""
+        self.texts.append(TextPx(text=text, box=_box(x - 10, y - 6, x + 10, y + 6), confidence=0.9))
+
+    def settle(self, *, vertical: bool = False) -> tuple[list[WallPx], list[DetectionPx]]:
+        """Chạy `settle_openings`; `vertical` chuyển vị cả trang rồi chuyển vị kết quả về."""
+        gray = self.gray.T.copy() if vertical else self.gray
+        page = PageRaster(gray=gray, walls=self.mask.T.copy() if vertical else self.mask)
+        walls, boxes, texts = self.walls, self.boxes, self.texts
+        if vertical:
+            walls, boxes = [_flip_wall(w) for w in walls], [_flip(b) for b in boxes]
+            texts = [t.model_copy(update={"box": _flip_box(t.box)}) for t in texts]
+        settled, found, _ = settle_openings(tuple(walls), tuple(boxes), texts, page, MM)
+        if vertical:
+            return [_flip_wall(w) for w in settled], [_flip(b) for b in found]
+        return list(settled), list(found)
+
+
+def _flip_box(box: BoxPx) -> BoxPx:
+    return _box(box.y_min, box.x_min, box.y_max, box.x_max)
+
+
+def _flip(det: DetectionPx) -> DetectionPx:
+    return det.model_copy(update={"box": _flip_box(det.box)})
+
+
+def _flip_wall(wall: WallPx) -> WallPx:
+    return _wall(wall.start.y, wall.start.x, wall.end.y, wall.end.x, wall.thickness_px)
+
+
+def _window_wall(plan: Plan, y: int, *, tagged: bool = False) -> None:
+    """Tường ngang tim `y` có bốn cửa sổ bốn nét tin 0,9; `tagged` in thêm nhãn S1 cạnh mỗi cửa."""
+    plan.walls.append(_wall(40, y, 660, y))
+    plan.solid(40, 660, y)
+    for low, high in WINDOWS:
+        plan.gray[y - HALF : y + HALF + 1, low : high + 1] = 255
+        plan.line(low, high, -HALF, -3, 3, HALF, y=y)
+        plan.box("window", low, high, 0.9, y)
+        if tagged:
+            plan.tag("S1", (low + high) / 2, y + 40)
+
+
+def _plan(*, tagged: bool = False) -> Plan:
+    """Trang có tường trên và bốn cửa sổ của nó."""
+    plan = Plan()
+    _window_wall(plan, TOP, tagged=tagged)
+    return plan
+
+
+def _sides(plan: Plan, low: int, high: int) -> None:
+    """Hai khúc tường `ROW` hai bên khe `[low, high]`, vẽ và mô hình cùng thấy."""
+    for x0, x1 in ((40, low), (high, 660)):
+        plan.solid(x0, x1)
+        plan.walls.append(_wall(x0, ROW, x1, ROW))
+
+
+def _panels(plan: Plan, low: int, high: int) -> None:
+    """Hai tấm lùa so le trong khe: mỗi tấm hai nét, chung hàng giữa."""
+    middle = (low + high) // 2
+    plan.line(low, middle, -6, 0)
+    plan.line(middle, high, 0, 6)
+
+
+def _row(found: list[DetectionPx], y: float = ROW) -> list[tuple[str, int, int]]:
+    """Ô mở trên tường tim `y`: `(nhãn, mép trái, mép phải)`."""
+    rows = [(d.label, round(d.box.x_min), round(d.box.x_max)) for d in found if d.box.y_min <= y <= d.box.y_max]
+    return sorted(rows, key=lambda item: item[1])
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_settle__wide_slide_box_grows_to_both_jambs(vertical: bool) -> None:
+    """Hộp ôm 1/3 cửa lùa 4 m → nới tới hai má; khe > 2,4 m không tường nào nối thì thêm tường qua khe."""
+    plan = _plan()
+    _sides(plan, 150, 550)
+    _panels(plan, 150, 550)
+    plan.box("door", 160, 300, 0.5)
+    walls, found = plan.settle(vertical=vertical)
+    ((label, low, high),) = _row(found)
+    assert (label, abs(low - 150) <= 2, abs(high - 550) <= 2) == ("door", True, True)
+    assert [w for w in walls if w.start.y == ROW and min(w.start.x, w.end.x) < 200 and max(w.start.x, w.end.x) > 500]
+
+
+def test_settle__two_boxes_in_one_gap_become_one() -> None:
+    """Hai hộp ở hai đầu cùng một cửa lùa → một ô, nhãn của hộp tin cao hơn."""
+    plan = _plan()
+    _sides(plan, 150, 550)
+    _panels(plan, 150, 550)
+    plan.box("window", 420, 540, 0.45)
+    plan.box("door", 160, 300, 0.6)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["door"]
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize(
+    ("label", "confidence", "low", "expected"),
+    [
+        ("door", 0.76, 300, "door"),
+        ("door", 0.4, 300, "window"),
+        ("door", 0.76, 440, "window"),
+        ("bed", 0.76, 300, "window"),
+    ],
+)
+def test_settle__front_door_between_glass_panels(
+    vertical: bool, label: str, confidence: float, low: int, expected: str
+) -> None:
+    """Khe 3,2 m: hai ô kính hai bên, cửa hai cánh ở giữa có hộp ôm cả cung → cả khe là cửa đi, không phải cửa sổ.
+    Hộp cửa kém tin, nằm lệch ra ngoài khe hay hộp đồ đạc thì giữ cửa sổ."""
+    plan = _plan()
+    _sides(plan, 200, 520)
+    for offset in (-8, 0, 8):
+        plan.line(200, 300, offset)
+        plan.line(420, 520, offset)
+    plan.line(300, 420, 8)  # ngưỡng cửa
+    plan.box("window", 200, 300, 0.85)
+    plan.box("window", 420, 520, 0.89)
+    plan.boxes.append(DetectionPx(label=label, box=_box(low, ROW - 80, low + 120, ROW + HALF), confidence=confidence))
+    found = [d for d in plan.settle(vertical=vertical)[1] if d.box.y_max - d.box.y_min < 40]
+    assert [name for name, x0, x1 in _row(found) if x1 - x0 > 250] == [expected]
+
+
+def test_settle__box_that_fits_keeps_model_edges() -> None:
+    plan = _plan()
+    _sides(plan, 200, 300)
+    plan.box("door", 197, 303, 0.9)
+    assert _row(plan.settle()[1]) == [("door", 197, 303)]
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_settle__missed_slide_is_added(vertical: bool) -> None:
+    """Khe 3 m có hai tấm lùa, mô hình không cho hộp nào → cửa đi tin 0,5."""
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 500)
+    _panels(plan, 200, 500)
+    _, found = plan.settle(vertical=vertical)
+    assert [label for label, _, _ in _row(found)] == ["door"]
+    assert [d.confidence for d in found if d.box.y_min <= ROW <= d.box.y_max] == [0.5]
+
+
+@pytest.mark.parametrize(
+    ("offsets", "tagged", "expected"),
+    [
+        pytest.param((), False, [], id="void"),
+        pytest.param((0,), False, [], id="one-line"),
+        pytest.param((-5, 5), False, ["window"], id="two-lines"),
+        pytest.param((-5, 5), True, [], id="two-lines-untagged-railing"),
+        pytest.param((-8, 0, 8), True, ["window"], id="three-lines-glass"),
+    ],
+)
+def test_settle__missed_gap_needs_drawn_glass(offsets: tuple[int, ...], tagged: bool, expected: list[str]) -> None:
+    """Khe trống hay một nét không thành cửa; hai nét là cửa sổ, trừ trang gắn nhãn (lan can không có nhãn)."""
+    plan = _plan(tagged=tagged)
+    _sides(plan, 200, 400)
+    plan.line(200, 400, *offsets)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == expected
+
+
+@pytest.mark.parametrize(("tag", "expected"), [("D9", ["door"]), ("S2", ["window"]), ("LAN CAN", []), ("P1", [])])
+def test_settle__missed_gap_takes_the_tag_beside_it(tag: str, expected: list[str]) -> None:
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 300)
+    plan.line(200, 300, 0)
+    plan.tag(tag, 250, ROW + 40)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == expected
+
+
+def test_settle__tag_does_not_claim_a_very_wide_gap() -> None:
+    """Nhãn của cửa kề không biến khoảng sân 4 m có một nét chạy qua thành cửa."""
+    plan = _plan(tagged=True)
+    _sides(plan, 150, 550)
+    plan.line(150, 550, 0)
+    plan.tag("D6", 300, ROW + 40)
+    assert _row(plan.settle()[1]) == []
+
+
+@pytest.mark.parametrize(("tagged", "kept"), [(True, 0), (False, 1)])
+def test_settle__untagged_railing_dropped_only_on_tagged_page(tagged: bool, kept: int) -> None:
+    """Hộp cửa kém tin trên lan can hai nét: trang nhãn đủ mọi cửa thì bỏ, trang không nhãn thì giữ cho người duyệt."""
+    plan = _plan(tagged=tagged)
+    _sides(plan, 200, 400)
+    plan.line(200, 400, -5, 5)
+    plan.box("door", 200, 400, 0.45)
+    assert len(_row(plan.settle()[1])) == kept
+
+
+@pytest.mark.parametrize(
+    ("text", "confidence", "expected"),
+    [
+        pytest.param("D2", 0.5, ["door"], id="tag-wins"),
+        pytest.param("BAN CONG (D2", 0.5, ["door"], id="tag-glued-to-text"),
+        pytest.param("D2", 0.9, ["window"], id="sure-box-stays"),
+        pytest.param("LAM GỖ", 0.5, [], id="louvre"),
+        pytest.param("LAM GỖ", 0.9, ["window"], id="louvre-beside-sure-box"),
+    ],
+)
+def test_settle__text_beside_box_sets_its_kind(text: str, confidence: float, expected: list[str]) -> None:
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 400)
+    plan.line(200, 400, 0)
+    plan.box("window", 200, 400, confidence)
+    plan.tag(text, 300, ROW + 40)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == expected
+
+
+def test_settle__glass_is_not_renamed_by_a_door_tag() -> None:
+    """Nhãn D của cửa kề nằm sát cửa sổ bốn nét → vẫn là cửa sổ."""
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 300)
+    plan.line(200, 300, -HALF, -3, 3, HALF)
+    plan.box("window", 200, 300, 0.6)
+    plan.tag("D1", 250, ROW + 40)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["window"]
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+def test_settle__glass_called_door_becomes_window(tagged: bool) -> None:
+    """Vách kính bốn nét, mô hình cho hai hộp và "door" tin hơn, không nhãn nào cạnh → nét quyết: một cửa sổ."""
+    plan = _plan(tagged=tagged)
+    _sides(plan, 200, 360)
+    plan.line(200, 360, -HALF, -3, 3, HALF)
+    plan.box("door", 200, 360, 0.56)
+    plan.box("window", 200, 360, 0.46)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["window"]
+
+
+def test_settle__box_an_eighth_short_grows() -> None:
+    """Hộp hụt 12 % (cửa sổ 2,8 m dò ra 2,44 m) → nới tới má."""
+    plan = _plan()
+    _sides(plan, 200, 480)
+    plan.line(200, 480, -HALF, -3, 3, HALF)
+    plan.box("window", 234, 480, 0.84)
+    ((_, low, high),) = _row(plan.settle()[1])
+    assert (abs(low - 200) <= 2, abs(high - 480) <= 2) == (True, True)
+
+
+def test_settle__page_for_later_steps_keeps_only_black_ink() -> None:
+    """Đường trục, gạch lát nhạt không còn trên trang đưa cho bước đọc nét kính và cánh cửa; mặt nạ tường giữ nguyên."""
+    plan = _plan()
+    plan.gray[400, 100:600] = 200
+    page = PageRaster(gray=plan.gray, walls=plan.mask)
+    _, _, strokes = settle_openings(tuple(plan.walls), tuple(plan.boxes), [], page, MM)
+    assert strokes is not None
+    assert strokes.walls is plan.mask
+    assert np.array_equal(strokes.gray == 0, plan.gray < 128)
+    assert set(np.unique(strokes.gray)) == {0, 255}
+
+
+def test_settle__slide_called_window_becomes_door_without_tags() -> None:
+    plan = _plan()
+    _sides(plan, 200, 450)
+    _panels(plan, 200, 450)
+    plan.box("window", 200, 450, 0.6)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["door"]
+
+
+def test_settle__hatched_railing_dropped() -> None:
+    """Hộp trên lan can tô gạch chéo → không phải cửa sổ."""
+    plan = _plan()
+    _sides(plan, 200, 400)
+    plan.line(200, 400, -HALF, HALF)
+    for x in range(200, 390, 10):
+        cv2.line(plan.gray, (x, ROW + HALF), (x + HALF, ROW - HALF), 0, 1)
+    plan.box("window", 200, 400, 0.7)
+    assert _row(plan.settle()[1]) == []
+
+
+@pytest.mark.parametrize("y", [pytest.param(ROW, id="on-solid-wall"), pytest.param(500, id="off-any-wall")])
+def test_settle__box_without_gap_dropped(y: int) -> None:
+    """Hộp nằm trên tường đặc hay lơ lửng giữa giấy trắng → bỏ. Trang nhiều cửa đúng nên một hộp sai
+    không làm hỏng cổng."""
+    plan = _plan()
+    _window_wall(plan, 180)
+    _window_wall(plan, 620)
+    _sides(plan, 200, 300)
+    plan.box("door", 500, 600, 0.7, y)
+    assert _row(plan.settle()[1], y) == []
+
+
+def test_settle__pool_edge_is_not_a_wall() -> None:
+    """Mép hồ bơi nét mảnh mô hình nhận là tường có cửa sổ → bỏ cả hai; tường đậm và tường chéo giữ."""
+    plan = _plan()
+    _sides(plan, 200, 300)
+    plan.line(100, 600, -3, 3, y=500)
+    plan.walls += [_wall(100, 500, 600, 500), _wall(100, 400, 300, 600), _wall(900, 900, 950, 900)]
+    plan.box("window", 150, 550, 0.7, 500)
+    walls, found = plan.settle()
+    assert _row(found, 500) == []
+    assert [w.start.y for w in walls] == [TOP, ROW, ROW, 400, 900]
+
+
+def test_settle__stub_between_two_slides_is_added() -> None:
+    """Trụ 500 mm giữa hai cửa lùa mà mô hình tường bỏ sót → thêm tường để hai cửa có chỗ gắn."""
+    plan = _plan()
+    _sides(plan, 150, 550)
+    plan.solid(330, 380)
+    for low, high in ((150, 330), (380, 550)):
+        _panels(plan, low, high)
+        plan.box("door", low, high, 0.7)
+    walls, found = plan.settle()
+    assert len(_row(found)) == 2
+    (stub,) = [w for w in walls if w.start.x > 300 and w.end.x < 400]
+    assert (abs(stub.start.x - 330) <= 2, abs(stub.end.x - 380) <= 2, stub.confidence) == (True, True, 0.5)
+
+
+def test_settle__wall_ending_inside_gap_is_pulled_back() -> None:
+    """Nét kính vector hoá thành vụn: vụn trong khe bị bỏ, đầu tường lấn vào khe rút về má."""
+    plan = _plan()
+    _sides(plan, 200, 400)
+    plan.line(200, 400, -HALF, -3, 3, HALF)
+    plan.walls[1] = _wall(40, ROW, 290, ROW)
+    plan.walls += [_wall(320, ROW, 330, ROW, 2)]
+    plan.box("window", 200, 400, 0.9)
+    walls, _ = plan.settle()
+    tips = sorted((w.start.x, w.end.x) for w in walls if w.start.y == ROW)
+    assert tips == [(40, 200), (400, 660)]
+
+
+def _leaf(plan: Plan, hinge: int, toward: int, radius: int) -> None:
+    """Một cánh mở lên trên từ mặt tường, cung quét về phía `toward` (±1)."""
+    face = ROW - HALF
+    cv2.line(plan.gray, (hinge, face), (hinge, face - radius), 0, 1)
+    angles = np.linspace(0, math.pi / 2, 40)
+    turn = [(hinge + toward * radius * math.cos(a), face - radius * math.sin(a)) for a in angles]
+    cv2.polylines(plan.gray, [np.rint(turn).astype(np.int32)], False, 0, 1)
+
+
+@pytest.mark.parametrize("pairs", [1, 2])
+def test_settle__two_double_doors_in_one_gap_are_split(pairs: int) -> None:
+    """Khe 2,4 m có bốn cánh → hai bộ cửa; hai cánh thì giữ một."""
+    plan = _plan()
+    _sides(plan, 200, 440)
+    span = 240 // pairs
+    for low in range(200, 440, span):
+        _leaf(plan, low, 1, span // 2)
+        _leaf(plan, low + span, -1, span // 2)
+    plan.box("door", 200, 440, 0.7)
+    found = _row(plan.settle()[1])
+    assert len(found) == pairs
+    assert (found[0][1], found[-1][2]) == (200, 440)
+
+
+@pytest.mark.parametrize(("pairs", "boxed"), [(2, True), (2, False), (1, False)])
+def test_settle__folding_doors_wider_than_a_double_door(pairs: int, boxed: bool) -> None:
+    """Cửa bức bàn 3 m: hai bộ hai cánh chung một cánh giữa → hai cửa, kể cả khi mô hình không dò; một bộ 3 m thì không
+    phải (nét cung của hoa văn, đồ đạc)."""
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 500)
+    span = 300 // pairs
+    for low in range(200, 500, span):
+        _leaf(plan, low, 1, span // 2)
+        _leaf(plan, low + span, -1, span // 2)
+    if boxed:
+        plan.box("door", 200, 500, 0.42)
+    found = _row(plan.settle()[1])
+    assert [label for label, _, _ in found] == ["door", "door"] * (pairs - 1)
+    assert not found or (abs(found[0][1] - 200) <= 2, abs(found[-1][2] - 500) <= 2) == (True, True)
+
+
+@pytest.mark.parametrize(("tagged", "confidence", "kept"), [(True, 0.5, 0), (True, 0.7, 1), (False, 0.5, 1)])
+def test_settle__bare_square_box(tagged: bool, confidence: float, kept: int) -> None:
+    """Hộp vuông kém tin ở góc cột, không nhãn: chỉ bỏ trên trang gắn nhãn; hộp đồ đạc không đụng tới."""
+    plan = _plan(tagged=tagged)
+    plan.boxes.append(DetectionPx(label="door", box=_box(300, 480, 350, 530), confidence=confidence))
+    plan.boxes.append(DetectionPx(label="bed", box=_box(300, 480, 350, 530), confidence=0.3))
+    labels = [d.label for d in plan.settle()[1] if d.box.y_min == 480]
+    assert labels == ["door"] * kept + ["bed"]
+
+
+def _coloured(plan: Plan) -> None:
+    plan.gray[plan.gray == 255] = 190
+
+
+def _thin(plan: Plan) -> None:
+    plan.gray[TOP - HALF + 1 : TOP + HALF, :] = 255
+    plan.line(40, 660, -HALF, HALF, y=TOP)
+
+
+def _few(plan: Plan) -> None:
+    del plan.boxes[1:]
+
+
+@pytest.mark.parametrize("spoil", [_coloured, _thin, _few])
+def test_settle__unreadable_page_returns_input(spoil: object) -> None:
+    """Ảnh phối màu, tường hai nét mảnh, ít hộp → mực đậm không tách được tường với ô mở: trả nguyên đầu vào."""
+    plan = _plan()
+    plan.box("door", 300, 400, 0.3, 500)
+    assert callable(spoil)
+    spoil(plan)
+    walls, found = plan.settle()
+    assert (walls, found) == (plan.walls, plan.boxes)
+
+
+def test_settle__no_page_or_bad_input_returns_input() -> None:
+    plan = _plan()
+    walls, boxes = tuple(plan.walls), tuple(plan.boxes)
+    page = PageRaster(gray=plan.gray, walls=np.zeros((SIZE, SIZE), np.bool_))
+    skewed = PageRaster(gray=plan.gray, walls=np.zeros((SIZE, SIZE - 1), np.bool_))
+    assert settle_openings(walls, boxes, [], None, MM) == (walls, boxes, None)
+    assert settle_openings(walls, boxes, [], skewed, MM) == (walls, boxes, skewed)
+    assert settle_openings(walls, boxes, [], page, 0.0) == (walls, boxes, page)
+    assert settle_openings((), boxes, [], page, MM) == ((), boxes, page)
+
+
+def test_settle__short_tick_inside_gap_is_not_a_jamb() -> None:
+    """Đố kính 40 mm giữa khe ngắn hơn má tường (60 mm) → hộp nửa khe vẫn nới hết khe."""
+    plan = _plan()
+    _sides(plan, 200, 400)
+    plan.line(200, 400, -HALF, -3, 3, HALF)
+    plan.gray[ROW - HALF : ROW + HALF + 1, 298:302] = 0
+    plan.box("window", 200, 290, 0.9)
+    ((_, low, high),) = _row(plan.settle()[1])
+    assert (abs(low - 200) <= 2, abs(high - 400) <= 2) == (True, True)
+
+
+def test_settle__missed_gap_needs_walls_on_both_sides() -> None:
+    """Nét kính giữa hai khối đậm mà chỉ một khối là tường của mô hình (khối kia: bàn, chữ) → không thêm cửa sổ."""
+    plan = _plan()
+    _sides(plan, 200, 400)
+    plan.line(200, 400, -5, 5)
+    del plan.walls[-1]
+    assert _row(plan.settle()[1]) == []
+
+
+@pytest.mark.parametrize(("confidence", "left", "right"), [(0.9, 200, 300), (0.7, 200, 800), (0.7, 600, 790)])
+def test_settle__glass_with_one_jamb_keeps_model_box(confidence: float, left: int, right: int) -> None:
+    """Vách kính chạy ra mép trang (một má): không biết khe rộng bao nhiêu → giữ hộp của mô hình, không thêm tường."""
+    plan = _plan()
+    plan.solid(40, left)
+    plan.walls.append(_wall(40, ROW, left, ROW))
+    plan.line(left, SIZE - 1, -HALF, -3, 3, HALF)
+    plan.box("window", left, right, confidence)
+    walls, found = plan.settle()
+    assert (_row(found), len(walls)) == ([("window", left, right)], 2)
+
+
+def test_settle__thin_scraps_are_not_walls() -> None:
+    """Vụn 1 px và tường nằm trọn trên một vệt xám → không phải tường, cũng không phải gạch chéo."""
+    plan = _plan()
+    plan.gray[499:502, 100:251] = 180
+    plan.walls += [_wall(100, 500, 250, 500, 2), _wall(300, 420, 300.2, 420)]
+    assert plan.settle()[0] == plan.walls[:1]
+
+
+def test_settle__walls_only_under_boxes_cannot_be_judged() -> None:
+    """Mọi tường nằm dưới hộp cửa sổ → không đo được tường đậm hay nhạt: trả nguyên đầu vào."""
+    plan = _plan()
+    plan.walls = [_wall(low, TOP, high, TOP) for low, high in WINDOWS]
+    assert plan.settle() == (plan.walls, plan.boxes)
+
+
+def test_settle__box_off_page_does_not_crash() -> None:
+    """Hộp và chữ ngoài mép trang không làm lát cắt quét ngược; hộp ngoài trang bị bỏ vì không má nào đỡ."""
+    plan = _plan()
+    plan.box("door", 1400, 1500, 0.5, 900)
+    assert _row(plan.settle()[1], 900) == []

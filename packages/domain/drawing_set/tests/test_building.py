@@ -1,5 +1,7 @@
 """Đề xuất cho cả ngôi nhà (NHA-05a, NHA-05b): tầng, mâu thuẫn theo nguồn, hệ đơn vị, mái, vi phạm luật ghép."""
 
+from typing import Any
+
 import pytest
 
 from packages.domain.drawing_set import solve_house
@@ -19,6 +21,7 @@ from packages.domain.drawing_set.building import (
 )
 from packages.domain.drawing_set.proposal import SectionView
 from packages.domain.drawing_set.roof_reading import RoofReading
+from packages.domain.drawing_set.roof_sheet import SheetCheck
 from packages.domain.drawing_set.tests.test_proposal import _SECTION, _section, _stack, _view
 
 _SECTIONS = [_SECTION, _SECTION]  # hai mặt cắt cùng thang 0 / 3,3 / 6,6 / 9,9 m: ba tầng và mái
@@ -575,6 +578,57 @@ def test_hip_lines_on_the_roof_plan_decide_the_form() -> None:
     assert (read.roofs[0].form.value, _measured(read.roofs[0].pitch_deg)) == ("hip", (25.0, "roofPlan", 0.8, ("r0",)))
     bare = propose_building(_stack(*_TWO), roofs=[_view("r0", _ROOF_PLAN)], order_known=True, hip_views=["r0"])
     assert (bare.roofs[0].form.value, _measured(bare.roofs[0].pitch_deg)) == ("hip", (30.0, "default", 0.3, ()))
+
+
+def _checked(check: SheetCheck | None, *marks: str, **edits: float | str) -> list[tuple[tuple[str, ...], Any]]:
+    """Các vi phạm M-21 của nhà hai tầng có hình mái `r0` mang chữ `marks`, người duyệt nhập `edits` cho mái."""
+    roofs = [_view("r0", _ROOF_PLAN, *marks)]
+    typed = {"f1": edits} if edits else None
+    return hits(
+        propose_building(_stack(*_TWO), roofs=roofs, order_known=True, roof_check=check, roof_edits=typed), "M-21"
+    )
+
+
+def test_unsure_roof_sheet_is_warned_until_the_reviewer_types_the_roof() -> None:
+    """Khối mái chưa chắc → M-21 trên hình mái; người duyệt nhập độ dốc thì mái không dựng theo tờ mái nữa → hết. Mép
+    mái ngang đỉnh tường hay sàn tầng trên thì không báo, xa mọi tầng thì báo."""
+    unsure = SheetCheck(("level",), 6600.0)
+    assert _checked(unsure, "30°") == [(("r0",), ("level",))]
+    assert _checked(unsure, "30°", pitch_deg=25.0) == []
+    assert _checked(SheetCheck((), 6600.0), "30°") == []
+    assert _checked(SheetCheck((), 3300.0), "30°") == []
+    assert _checked(SheetCheck((), 300.0), "30°") == [(("r0",), ("eave",))]
+    assert _checked(None, "30°") == []
+
+
+def test_unread_roof_sheet_is_warned_only_for_a_pitched_roof() -> None:
+    """Không khối nào đọc được: báo khi hình mái ghi mái dốc; mái bằng (chỉ có dốc thoát nước, hay không chữ) thì
+    không."""
+    unread = SheetCheck(("unread",), None)
+    assert _checked(unread, "30°") == [(("r0",), ("unread",))]
+    assert _checked(unread, "i=2%") == _checked(unread) == []
+
+
+@pytest.mark.parametrize(
+    ("check", "edits", "asked"),
+    [
+        (SheetCheck((), 6600.0), {}, False),
+        (SheetCheck(("level",), 6600.0), {}, False),  # M-21 đã nói đúng chỗ chưa chắc
+        (SheetCheck((), 6600.0), {"overhang_mm": 500}, True),  # mái dựng theo số người nhập, dạng vẫn là giả định
+        (SheetCheck(("shape",), None), {}, True),
+        (SheetCheck(("unread",), None), {}, True),
+        (None, {}, True),
+    ],
+)
+def test_roof_form_is_not_asked_when_the_sheet_blocks_were_read(
+    check: SheetCheck | None, edits: dict[str, float | str], asked: bool
+) -> None:
+    """Mái dựng từ khối của tờ mái thì không hỏi dạng (NO-1098): người duyệt chọn dạng là bỏ mất mái đã đọc đúng."""
+    roofs = [_view("r0", _ROOF_PLAN, "30°")]
+    proposal = propose_building(
+        _stack(*_TWO), roofs=roofs, order_known=True, roof_check=check, roof_edits={"f1": edits} if edits else None
+    )
+    assert bool(hits(proposal, "M-18")) is asked
 
 
 def test_hip_lines_do_not_slope_the_roof_of_a_tum() -> None:

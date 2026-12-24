@@ -25,6 +25,7 @@ from packages.domain.drawing_set.heights import LevelSource
 from packages.domain.drawing_set.levels import levels_from_texts, main_floor_level
 from packages.domain.drawing_set.proposal import FloorProposal, HouseView, SectionView, solve_house
 from packages.domain.drawing_set.roof_reading import MansardRead, RoofReading, read_roof
+from packages.domain.drawing_set.roof_sheet import SheetCheck
 from packages.domain.drawing_set.rules import (
     ASSUMED_SOURCES,
     FLAT_MAX_DEG,
@@ -41,6 +42,7 @@ from packages.domain.drawing_set.rules import (
     m18_roof_plan,
     m19_ambiguous,
     m20_orphan_roof,
+    m21_roof_sheet,
     t01_stack,
     t02_storey_count,
     t03_height,
@@ -465,6 +467,29 @@ def _roof_asks(spec: RoofSpec, reading: RoofReading, level: LevelSpec | None) ->
     ]
 
 
+def machine_roof(spec: RoofSpec) -> bool:
+    """Dạng, độ dốc, hướng và độ đua của mái đều do máy đề xuất. Người duyệt đã nhập một trong số đó thì mái dựng theo
+    số của người, không theo tờ mái."""
+    fields = (spec.form, spec.pitch_deg, spec.quarter_turns, spec.overhang_mm, spec.upper_pitch_deg)
+    return all(field is None or field.source != "reviewer" for field in fields)
+
+
+def _weak_sheet(
+    spec: RoofSpec, check: SheetCheck, reading: RoofReading, levels: Mapping[str, LevelSpec]
+) -> RuleHit | None:
+    """M-21 cho mái chính `spec` dựng theo tờ mái; mái dựng theo số người duyệt nhập, hay tờ mái bằng không ra khối dốc
+    nào → `None`. Mép mái so với đỉnh tường và sàn của mọi tầng, không riêng tầng trên cùng: máy hay nhận cốt nóc là
+    cốt một tầng nữa."""
+    slopes = (read.slope.rise_over_run for read in reading.pitches if read.source == "roofPlan")
+    flat = "unread" in check.doubts and max(slopes, default=0.0) < math.tan(math.radians(FLAT_MAX_DEG))
+    if flat or not machine_roof(spec):
+        return None
+    bases = [int(level.elevation_mm.value) for level in levels.values() if level.elevation_mm is not None]
+    tops = [int(top.value) for level in levels.values() if (top := _wall_top(level)) is not None]
+    uppers = [base for base in bases if base > min(bases)]
+    return m21_roof_sheet(reading.roof_view_ids, check.doubts, check.eave_mm, (*tops, *uppers))
+
+
 def _roofs(
     floors: Sequence[FloorProposal],
     storeys: Mapping[int, tuple[str, int, int]],
@@ -561,6 +586,7 @@ def propose_building(
     targeted: Collection[str] = (),
     hip_views: Sequence[str] = (),
     roof_sheets: Mapping[str, Sequence[OcrText]] | None = None,
+    roof_check: SheetCheck | None = None,
 ) -> BuildingProposal:
     """Đề xuất cho cả nhà từ các hình mặt bằng (`views`), mặt cắt và mặt bằng mái (`roofs`) người duyệt đã chốt loại.
 
@@ -582,8 +608,11 @@ def propose_building(
     chồng lên nhau → T-01 (BUG-67); hình chưa có đích có thể là hai bản của một tầng nên không xét.
     `hip_views` = mã các hình trong `roofs` mà nét vector cho gợi ý `hip` (`machine.roofLines.hint`): dạng mái là `hip`.
     `roof_sheets` = mã hình mái → chữ cả tờ chứa nó: độ vươn ghi ở cột ghi chú ngoài khung hình (NO-996).
+    `roof_check` = điều chưa chắc của các khối mái đọc trên tờ mái (`check_sheets`, MAI-02), cho M-21; khối đọc
+    được thì thôi hỏi M-18.
     Vi phạm kiểm ở đây: T-01, T-02, T-03, T-05 (mâu thuẫn chưa chọn; cốt lệch tầng có sẵn), T-06, T-07 và M-02, M-03,
-    M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch đích.
+    M-05, M-06, M-07, M-09, M-17, M-18, M-19, M-20, M-21. T-04 (hai hình một đích tầng) do N60 kiểm khi lập kế hoạch
+    đích.
 
     Raises:
         ValueError: hai hình trùng `floor_id` (từ `solve_house`).
@@ -670,6 +699,12 @@ def propose_building(
         skipped=skip_roofs,
         hip_views=hip_views,
     )
+    if specs and roof_check is not None:
+        if machine_roof(specs[0]) and not {"unread", "shape"}.intersection(roof_check.doubts):
+            # mái dựng từ các khối của tờ mái: người duyệt chọn dạng theo M-18 thì mất mái đã đọc đúng (NO-1098)
+            roof_hits = [hit for hit in roof_hits if hit.code != "M-18"]
+        if (weak := _weak_sheet(specs[0], roof_check, reading, current)) is not None:
+            roof_hits.append(weak)
     roofed = {spec.level_ref for spec in specs}
     for ref, fields in edits.items():  # hình đã mất khỏi bộ thì `decisions.blockers` chặn, không báo ở đây
         lost = ref in current and ref not in roofed and ref not in skip_roofs

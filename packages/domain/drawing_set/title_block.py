@@ -195,6 +195,14 @@ def _is_label(item: _Item) -> bool:
     )
 
 
+def caption_kinds(texts: Sequence[OcrText]) -> int:
+    """Số nhãn khác nhau của khung tên (CHỦ ĐẦU TƯ, HẠNG MỤC, TỶ LỆ…) trong các dòng chữ: hình vẽ có một, hai nhãn
+    (tỉ lệ, ký hiệu); từ ba trở lên là khung tên."""
+    patterns = (*_LABELS.values(), _CAPTION)
+    norms = [item.norm for item in _items(texts) if len(item.norm) <= MAX_LABEL_LEN]
+    return len({found[0] for norm in norms for p in patterns if (found := p.search(norm)) is not None})
+
+
 def _inline(item: _Item, match: re.Match[str], field: Field) -> str | None:
     """Giá trị cùng dòng sau nhãn ("Ngày phát hành: 10/2009"): phần chữ sau chỗ nhãn kết thúc, nếu hợp lệ."""
     if match.start() != 0 or len(item.norm) != len(

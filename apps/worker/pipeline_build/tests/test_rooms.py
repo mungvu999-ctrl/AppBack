@@ -16,6 +16,7 @@ from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.rooms import (
     _corner_pieces,
     _door_closers,
+    _drawn_across,
     _gap_closers,
     _indoor_drying,
     _merge_fragments,
@@ -25,6 +26,7 @@ from apps.worker.pipeline_build.rooms import (
     _room_seeds,
     _seeded_outlines,
     _squared,
+    _tip_joints,
     _whole_labels,
     build_furniture,
     build_rooms,
@@ -1275,14 +1277,18 @@ def _rail_page(y_px: int | None = 700) -> PageRaster:
 
 
 def _balcony_rooms(
-    clock: FakeClock, page: PageRaster | None, walls: list[Wall] | None = None, detections: tuple[DetectionPx, ...] = ()
+    clock: FakeClock,
+    page: PageRaster | None,
+    walls: list[Wall] | None = None,
+    detections: tuple[DetectionPx, ...] = (),
+    texts: tuple[TextPx, ...] = (),
 ) -> tuple[list[Room], list[RoomCloser]]:
     """`build_rooms` ở 10 mm/px, kèm `closers_out`."""
     closers: list[RoomCloser] = []
     rooms = build_rooms(
         walls or _balcony_room(clock),
         (),
-        (),
+        texts,
         detections=detections,
         level_id=LEVEL_ID,
         scaling=Scaling(10.0, 10.0),
@@ -1515,3 +1521,62 @@ def test_room_seeds__one_note_belongs_to_one_name() -> None:
     texts = [_text("P. NGU", 250, 100), long, _text("S = 14,9 m²", 450, 320)]
     seeds = _room_seeds(texts, [match_room_label(text.text) for text in texts], _IDENTITY)
     assert [(seed.centre.x, seed.m2) for seed in seeds] == [(450, 14.9)]
+
+
+def _label(text: str, x: float, y: float) -> TextPx:
+    """Chữ tên phòng 60x10 px tâm `(x, y)`."""
+    return TextPx(text=text, box=BoxPx(x_min=x - 30, y_min=y - 5, x_max=x + 30, y_max=y + 5), confidence=0.9)
+
+
+@pytest.mark.parametrize("across", [True, False], ids=["net-ngang", "net-doc"])
+def test_build_rooms__void_is_split_along_the_drawn_railing(across: bool, fake_clock: FakeClock) -> None:
+    """Ô thông tầng ngăn với phòng sinh hoạt chỉ bằng nét vẽ (biet-thu-tan-co-dien T2): cắt dọc nét ấy."""
+    page = _rail_page(500 if across else None)
+    names = (_label("SINH HOAT CHUNG", 200, 250), _label("THONG TANG", 200, 650))
+    if not across:
+        page.gray[0:800, 149:152] = 0
+        names = (_label("SINH HOAT CHUNG", 280, 250), _label("THONG TANG", 80, 250))
+    rooms, _ = _balcony_rooms(fake_clock, page, texts=names)
+    assert {room.name: round(room.area_m2) for room in rooms} == {"sinh hoạt chung": 20, "thông tầng": 12}
+
+
+def test_build_rooms__void_with_a_railing_on_two_sides(fake_clock: FakeClock) -> None:
+    """Lan can chỉ chạy quanh hai cạnh của ô, phòng ôm lấy ô theo hình chữ L (moi5 T2); kệ thấp sau lan can không làm
+    nét ngăn thành lưới gạch."""
+    page = _rail_page(None)
+    page.gray[399:402, 0:251] = 0
+    page.gray[399:800, 249:252] = 0
+    page.gray[320, 20:140] = page.gray[350, 20:140] = 0
+    names = (_label("SINH HOAT CHUNG", 320, 200), _label("THONGTANG", 120, 600))
+    rooms, _ = _balcony_rooms(fake_clock, page, texts=names)
+    assert {room.name: round(room.area_m2) for room in rooms} == {"sinh hoạt chung": 22, "thông tầng": 10}
+
+
+def test_build_rooms__void_keeps_its_room_without_one_clear_line(fake_clock: FakeClock) -> None:
+    """Lưới gạch (nhiều nét suốt), nét sát tường, hay phần cắt ra vẫn chứa tên phòng khác: không tách ô thông tầng."""
+    names = (_label("SINH HOAT CHUNG", 200, 250), _label("THONG TANG", 200, 650))
+    tiles, wall_face = _rail_page(None), _rail_page(30)
+    for y in range(30, 800, 60):
+        tiles.gray[y, 0:400] = 0
+    corners = [(0, 0), (4000, 0), (4000, 8000), (0, 8000)]
+    walls = [_wall(fake_clock, a, b) for a, b in itertools.pairwise([*corners, corners[0]])]
+    for page in (tiles, wall_face, _rail_page(150), None):
+        assert len(_balcony_rooms(fake_clock, page, walls, texts=names)[0]) == 1
+
+
+def test_drawn_across__line_leaving_the_page_is_not_drawn() -> None:
+    """Vết cắt chạy ra ngoài trang thì không có nét để tựa."""
+    assert not _drawn_across(shapely.LineString([(0, 7000), (9000, 7000)]), _rail_page(), Scaling(10.0, 10.0))
+
+
+def test_tip_joints_bridge_a_wall_read_as_two_shifted_pieces(fake_clock: FakeClock) -> None:
+    """can07 T2: vách đọc thành hai mẩu lệch ngang 17 mm, kéo dài không cắt nhau → vẫn chia được hai phòng."""
+    walls = [
+        *_grid_walls(fake_clock)[:4],
+        _wall(fake_clock, (3000, 0), (3000, 263)),
+        _wall(fake_clock, (3017, 327), (3017, 3000)),
+    ]
+    assert len(_tip_joints(walls)) == 1
+    assert _tip_joints([]) == []
+    rooms = build_rooms(walls, (), (), level_id=LEVEL_ID, scaling=_IDENTITY, clock=fake_clock, dropped=Counter())
+    assert [room.area_m2 for room in rooms] == pytest.approx([9.0, 9.0], abs=0.1)

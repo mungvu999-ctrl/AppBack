@@ -11,6 +11,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely import affinity
 from shapely.errors import GEOSException
 from shapely.geometry.base import BaseGeometry
@@ -463,10 +464,29 @@ def _room_closer(line: shapely.LineString, label: str | None) -> RoomCloser:
 
 
 def _room_lines(walls: Sequence[Wall], bridges: Sequence[tuple[Point, Point]]) -> list[shapely.LineString]:
-    """Tường kéo dài `ROOM_SNAP_MM` và `bridges`; `build_rooms` thêm `_gap_closers`, `_door_closers`."""
+    """Tường kéo dài `ROOM_SNAP_MM`, `bridges`, `_tip_joints`; `build_rooms` thêm `_gap_closers`, `_door_closers`."""
     lines: list[shapely.LineString] = [_extend(wall, ROOM_SNAP_MM) for wall in walls]
     lines.extend(shapely.LineString([(a.x, a.y), (b.x, b.y)]) for a, b in bridges)
-    return lines
+    return [*lines, *_tip_joints(walls)]
+
+
+def _tip_joints(walls: Sequence[Wall]) -> list[shapely.LineString]:
+    """Nối đầu hai mẩu tường song song sát nhau: vách đọc thành hai mẩu lệch ngang vài mm thì kéo dài tới đâu cũng không
+    cắt nhau, phòng hai bên vách thông làm một (can07 T2: lệch 17 mm, giếng trời gộp buồng thang)."""
+    tips = [(tip, wall) for wall in walls for tip in (wall.centreline.start, wall.centreline.end)]
+    if not tips:
+        return []
+    points = np.asarray(shapely.points([_xy(tip) for tip, _ in tips]), dtype=object)
+    pairs = shapely.STRtree(points).query(points, predicate="dwithin", distance=ROOM_SNAP_MM).T
+    joints = []
+    for i, j in pairs[pairs[:, 0] < pairs[:, 1]].tolist():
+        (a, first), (b, second) = tips[i], tips[j]
+        ends = [(w.centreline.start, w.centreline.end) for w in (first, second)]
+        (ux, uy), (vx, vy) = ((q.x - p.x, q.y - p.y) for p, q in ends)
+        along = abs(ux * vx + uy * vy) / (math.hypot(ux, uy) * math.hypot(vx, vy))
+        if a != b and along >= ROOM_GAP_ALIGNED_COS:
+            joints.append(shapely.LineString([_xy(a), _xy(b)]))
+    return joints
 
 
 _SPLIT_OPEN_MAX_MM = 2500
@@ -614,6 +634,129 @@ def _rail_closers(
         if best is not None:
             found.append(best[1])
     return found
+
+
+_VOID_NAMES = ("thông tầng", "giếng trời")
+_VOID_INK = 160
+"""Nét ngăn ô thông tầng đậm hơn mức xám này; lưới gạch lát nhạt hơn."""
+_VOID_HIT = 0.9
+_VOID_RUN_MM = 1000.0
+_VOID_DEPTH_MM = 600.0
+_VOID_MIN_M2 = 1.5
+_VOID_PITCH_MM = 150.0
+_VOID_GRID_MM = 1500.0
+"""Nét ngăn liền ≥ 1 m, chạy suốt ≥ 90 % cạnh ô, phần bị cắt đi sâu ≥ 0,6 m (gần hơn là mặt tường). Nét cách nhau dưới
+150 mm là một lan can; sau nét đầu còn từ hai nét nữa trong 1,5 m là lưới gạch, bậc thang."""
+
+
+def _void_closers(
+    rooms: Sequence[Sequence[Point]],
+    parsed: Sequence[RoomLabel | None],
+    centres: Sequence[Point],
+    page: PageRaster | None,
+    scaling: Scaling,
+) -> list[shapely.LineString]:
+    """Đoạn khép ô thông tầng chung phòng với lối đi, phòng sinh hoạt: bản vẽ ngăn bằng nét lan can, không có tường.
+
+    Từ chữ tên ô đi ra bốn phía tới nét ngăn đầu tiên (`_void_edge`); các nét ấy và tường của phòng khép thành ô chữ
+    nhật, kể cả khi lan can chỉ chạy quanh hai cạnh của ô. Bỏ khi ô vẫn chứa tên phòng khác hay nhỏ hơn `_VOID_MIN_M2`.
+    shortcut: chỉ dò nét ngang và dọc theo khung ảnh; nhà vẽ xiên cần dò theo hướng tường.
+    """
+    if page is None:
+        return []
+    names = [(shapely.Point(_xy(c)), label) for c, label in zip(centres, parsed, strict=True) if label is not None]
+    voids = [point for point, label in names if label.name.startswith(_VOID_NAMES)]
+    others = [point for point, label in names if not label.name.startswith(_VOID_NAMES)]
+    found: list[shapely.LineString] = []
+    for outline in rooms:
+        whole = shapely.Polygon([_xy(p) for p in outline] if len(outline) >= 3 else None)
+        for seat in voids if whole.is_valid else ():
+            if not whole.contains(seat):
+                continue
+            sides = _void_sides(whole, seat, page, scaling)
+            frame = [side if side is not None else edge for side, edge in zip(sides, whole.bounds, strict=True)]
+            left, top, right, bottom = frame
+            pieces = whole.intersection(shapely.box(left, top, right, bottom))
+            piece = next((g for g in getattr(pieces, "geoms", [pieces]) if g.contains(seat)), None)
+            if piece is None or piece.area / 1e6 < _VOID_MIN_M2 or any(piece.contains(name) for name in others):
+                continue
+            found.extend(_overshoot(_frame_side(frame, k)) for k, side in enumerate(sides) if side is not None)
+    return found
+
+
+def _frame_side(frame: Sequence[float], index: int) -> shapely.LineString:
+    """Cạnh trái, trên, phải, dưới (`index` 0-3) của khung `(x0, y0, x1, y1)`."""
+    x0, y0, x1, y1 = frame
+    ends = (((x0, y0), (x0, y1)), ((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1)))[index]
+    return shapely.LineString(ends)
+
+
+def _void_sides(whole: shapely.Polygon, seat: shapely.Point, page: PageRaster, scaling: Scaling) -> list[float | None]:
+    """Toạ độ nét ngăn ở bốn phía (trái, trên, phải, dưới) của `seat`; `None`: phía đó là tường của phòng.
+
+    Nét không chạy suốt cạnh ô do các nét kia tạo ra (cạnh bàn, bậc thang) bị bỏ."""
+    dark = page.gray < _VOID_INK
+    sides = [_void_edge(whole, seat, index, dark, scaling.build) for index in range(4)]
+    frame = [side if side is not None else edge for side, edge in zip(sides, whole.bounds, strict=True)]
+    drawn = []
+    for index, side in enumerate(sides):
+        inside = whole.intersection(_frame_side(frame, index))
+        solid = isinstance(inside, shapely.LineString) and inside.length > 0 and _drawn_across(inside, page, scaling)
+        drawn.append(side if solid else None)
+    return drawn
+
+
+def _void_edge(
+    whole: shapely.Polygon, seat: shapely.Point, index: int, dark: NDArray[np.bool_], mm_per_px: float
+) -> float | None:
+    """Toạ độ nét ngăn liền ≥ `_VOID_RUN_MM` gần `seat` nhất về phía `index` (trái, trên, phải, dưới)."""
+    axis, sign = index % 2, 1 if index >= 2 else -1
+    reach = whole.bounds[index] - (seat.x, seat.y)[axis]
+    tip = (seat.x + reach, seat.y) if axis == 0 else (seat.x, seat.y + reach)
+    ray = whole.intersection(shapely.LineString([(seat.x, seat.y), tip]))
+    near = next((g for g in getattr(ray, "geoms", [ray]) if g.distance(seat) < 1), ray)
+    lines = dark.T if axis == 0 else dark  # hàng = vị trí dọc tia
+    row, col = (round(value / mm_per_px) for value in ((seat.x, seat.y)[axis], (seat.x, seat.y)[1 - axis]))
+    strokes: list[tuple[int, int]] = []
+    for at in range(1, int(near.length / mm_per_px)):
+        line = row + sign * at
+        if not (0 <= line < lines.shape[0] and 0 <= col < lines.shape[1]):
+            break
+        if lines[line, col] and (run := _run_length(lines[line], col)) * mm_per_px >= _VOID_RUN_MM:
+            strokes.append((at, run))
+    pitch = _VOID_PITCH_MM / mm_per_px
+    firsts = [stroke for k, stroke in enumerate(strokes) if k == 0 or stroke[0] - strokes[k - 1][0] > pitch]
+    if not firsts or near.length - firsts[0][0] * mm_per_px < _VOID_DEPTH_MM:
+        return None
+    edge, span = firsts[0]
+    if sum(at - edge <= _VOID_GRID_MM / mm_per_px and run >= span * _VOID_HIT for at, run in firsts) > 2:
+        return None  # các nét dài như nhau; tủ, kệ sau lan can ngắn hơn nên không tính
+    return (row + sign * edge) * mm_per_px
+
+
+def _run_length(line: NDArray[np.bool_], at: int) -> int:
+    """Số điểm mực liền nhau quanh vị trí `at` của một hàng."""
+    gaps = np.flatnonzero(~line)
+    after = int(np.searchsorted(gaps, at))
+    return int((gaps[after] if after < len(gaps) else len(line)) - (gaps[after - 1] if after else -1) - 1)
+
+
+def _overshoot(chord: shapely.LineString) -> shapely.LineString:
+    """`chord` lố `ROOM_SNAP_MM` về mỗi đầu để chạm hẳn tường hay nét ngăn kề góc."""
+    (x0, y0), (x1, y1) = chord.coords[0], chord.coords[-1]
+    dx, dy = ((x1 - x0) / chord.length * ROOM_SNAP_MM, (y1 - y0) / chord.length * ROOM_SNAP_MM)
+    return shapely.LineString([(x0 - dx, y0 - dy), (x1 + dx, y1 + dy)])
+
+
+def _drawn_across(chord: shapely.LineString, page: PageRaster, scaling: Scaling) -> bool:
+    """Có nét đậm liền suốt `chord` (bỏ 5 % mỗi đầu: bề dày tường)."""
+    (x0, y0), (x1, y1) = chord.coords[0], chord.coords[-1]
+    t = np.linspace(0.05, 0.95, max(8, round(chord.length / scaling.build)))
+    cols, rows = (np.rint((a + (b - a) * t) / scaling.build).astype(int) for a, b in ((x0, x1), (y0, y1)))
+    height, width = page.gray.shape
+    if cols.min() < 0 or rows.min() < 0 or cols.max() >= width or rows.max() >= height:
+        return False
+    return float((page.gray[rows, cols] < _VOID_INK).mean()) >= _VOID_HIT
 
 
 def _blank_inside(strip: shapely.Polygon, page: PageRaster, scaling: Scaling) -> bool:
@@ -1332,13 +1475,15 @@ def _stair_labels(
     """Buồng thang suy từ hộp `stair` của bộ dò hình học, cho phòng không có nhãn chữ; không phải → `None`."""
     found: list[RoomLabel | None] = [None] * len(outlines)
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines]
+    tree = shapely.STRtree(polygons)
     for d in detections:
         if d.label != "stair":
             continue
         low, high = scaling.point(d.box.x_min, d.box.y_min), scaling.point(d.box.x_max, d.box.y_max)
         box = shapely.box(low.x, low.y, high.x, high.y)
-        for i, (polygon, area_m2) in enumerate(zip(polygons, areas_m2, strict=True)):
-            if area_m2 > _STAIRWELL_MAX_M2 or not polygon.contains(box.centroid):
+        for i in tree.query(box.centroid, predicate="within").tolist():
+            polygon = polygons[i]
+            if areas_m2[i] > _STAIRWELL_MAX_M2:
                 continue
             shared = polygon.intersection(box).area
             fits = shared >= _STAIR_INSIDE * box.area or shared >= _STAIR_COVER * polygon.area
@@ -1589,7 +1734,8 @@ def build_rooms(
     `closers_out` (nếu có) nhận các đoạn khép không có tường cho `geometry.close_envelope_gaps` dựng tường vỏ (C5):
     `_door_closers` kèm nhãn hộp trước (khe có hộp mang ô mở, đoạn góc trùng khe sau đó bị bỏ vì chồng), rồi
     `_gap_closers`, cuối cùng biên hở của phòng đường bao (`_open_edge_closers`, không nhãn); phòng dựng ra không đổi.
-    `page` (nếu có) cho `_rail_closers` tách ban công khỏi phòng dọc ray cửa lùa; đoạn này không vào `closers_out`.
+    `page` (nếu có) cho `_rail_closers` tách ban công khỏi phòng dọc ray cửa lùa và `_void_closers`
+    tách ô thông tầng dọc nét lan can; các đoạn này không vào `closers_out`.
     `axes`: đường trục (px, `grid_axes`), ranh giới có thể của không gian mở trên tờ ghi diện tích từng phòng.
     """
     parsed = _whole_labels(texts, [match_room_label(text.text) for text in texts])
@@ -1603,6 +1749,7 @@ def build_rooms(
     lines = [*_room_lines(walls, bridges), *closers, *doors]
     closed = _room_outlines(lines)
     rails = _rail_closers(walls, closed, detections, page, scaling)
+    rails += _void_closers(closed, parsed, centres, page, scaling)
     if rails:
         lines.extend(rails)
         closed = _room_outlines(lines)

@@ -26,6 +26,7 @@ from apps.worker.pipeline_build.clusters import (
     Box,
     axis_share,
     box_area,
+    box_gap,
     grow_region,
     neighbours,
     region_labels,
@@ -46,7 +47,7 @@ from apps.worker.pipeline_build.constants import (
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
-from apps.worker.pipeline_build.swing import Leaf, _hit, read_leaf
+from apps.worker.pipeline_build.swing import Leaf, _hit, is_passage, read_leaf
 from packages.core.clock import Clock
 from packages.domain.rules_ai import outline_contains
 from packages.domain.rules_ai.geometry import wall_side_by
@@ -413,6 +414,22 @@ def _has_sure_door(segs: Sequence[_Seg], group: Collection[int], doors: Sequence
     return any(sum(door.intersects(line) for line in lines) >= 2 for door in doors)
 
 
+_RAIL_REACH_MM: Final = 3000.0
+_RAIL_RUN_MM: Final = 3000.0
+"""Lan can ban công vẽ rời hai đầu (anh12: 6,3 m, cách tường nhà 2,2 m): dài ≥ 3 m, cách vùng nhà ≤ 3 m."""
+
+
+def _is_front_rail(seg: _Seg, region: Box) -> bool:
+    """Tường đơn thẳng trục, dài, chạy dọc ngay trước một mặt nhà: lan can ban công, tường rào, không phải logo."""
+    x0, y0, x1, y1 = _bbox([seg], [0])
+    if _length(seg) < _RAIL_RUN_MM or box_gap((x0, y0, x1, y1), region) > _RAIL_REACH_MM:
+        return False
+    along = 0 if x1 - x0 > y1 - y0 else 1
+    ends, across = ((x0, x1), y1 - y0) if along == 0 else ((y0, y1), x1 - x0)
+    inside = region[along] - WALL_JOIN_MM <= ends[0] and ends[1] <= region[along + 2] + WALL_JOIN_MM
+    return inside and across <= seg.thickness_mm
+
+
 def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[shapely.Polygon] = ()) -> list[_Seg]:
     """U57: bỏ cụm tường nhỏ nằm tách xa cụm chính (sơ đồ vị trí căn, logo ở góc brochure) và mẩu lạc sát căn.
 
@@ -424,7 +441,8 @@ def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[
     trên đường gióng của cụm chính; trụ/má tường song song vỏ trong dải 1 m được giữ.
     Vùng phụ (`region_labels`, không bao giờ vùng chứa cụm dài nhất) có `axis_share` < `_FAR_REGION_AXIS_SHARE` bị bỏ cả
     vùng dù lớn: phối cảnh 3D, sơ đồ tháp vẽ nghiêng (BENCH3D-20 B3); căn thứ hai thẳng trục vẫn giữ.
-    Cụm nhỏ tách xa mà có cửa đi chắc chắn (`doors`, `_has_sure_door`) là nhà phụ của công trình → giữ (CUA-01).
+    Cụm nhỏ tách xa mà có cửa đi chắc chắn (`doors`, `_has_sure_door`) là nhà phụ của công trình → giữ (CUA-01); một
+    tường dài đứng một mình ngay trước mặt nhà (`_is_front_rail`) là lan can ban công → giữ (KHUNG-01).
     Đếm vào `isolatedBlock`.
     """
     if len(segs) < 2:
@@ -446,7 +464,8 @@ def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[
     drop: set[int] = set()
     for index, (bx0, by0, bx1, by1) in enumerate(boxes):
         small = box_area(boxes[index]) < FAR_CLUSTER_AREA_SHARE * region_area
-        far_small = index in far and small and lengths[index] < FAR_CLUSTER_LENGTH_SHARE * total
+        rail = len(groups[index]) == 1 and _is_front_rail(segs[groups[index][0]], region)
+        far_small = index in far and small and not rail and lengths[index] < FAR_CLUSTER_LENGTH_SHARE * total
         stray_out = lengths[index] < stray and (bx0 < x0 or by0 < y0 or bx1 > x1 or by1 > y1)
         if stray_out and max(mx0 - bx1, bx0 - mx1, my0 - by1, by0 - my1) <= _STRAY_SHELL_BAND_MM:
             stray_out = all(_on_extension(segs[i], main_segs) for i in groups[index])
@@ -1067,7 +1086,10 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
 
     leaf = None
     if page is not None:
-        leaf = _door_leaf(page, at(cand.offset_mm), at(cand.offset_mm + cand.width_mm), seg.measured_mm / 2, scale)
+        ends = at(cand.offset_mm), at(cand.offset_mm + cand.width_mm)
+        leaf = _door_leaf(page, *ends, seg.measured_mm / 2, scale)
+        if leaf is None and is_passage(page, *ends, seg.measured_mm / 2 / scale):
+            return replace(cand, swing="fixed")
     if leaf is None:
         if cand.width_mm > _MAX_SINGLE_LEAF_MM:
             dropped[DOOR_KIND_UNREAD] += 1
@@ -1307,6 +1329,8 @@ def _gap_door(
     if page is not None:
         a, b = (start.x / scale, start.y / scale), (end.x / scale, end.y / scale)
         leaf = _door_leaf(page, a, b, thickness_mm / 2, scale)
+        if leaf is None and is_passage(page, a, b, thickness_mm / 2 / scale):
+            return "fixed", _INFERRED_DOOR_CONFIDENCE, None
     if leaf is not None and leaf.kind == "sliding":
         return "sliding", _INFERRED_DOOR_CONFIDENCE, None
     if leaf is not None:
@@ -1405,6 +1429,15 @@ def _glazed(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | Non
     strokes = int(lined[0]) + int(np.count_nonzero(lined[1:] & ~lined[:-1]))
     # ponytail: tường vẽ hai nét viền mà mặt nạ bỏ sót cũng ra 2 nét → cửa sổ; tách được nếu đo khoảng cách các nét.
     return strokes >= 2 and float(lined.mean()) <= _GLAZING_SOLID
+
+
+def _drawn(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling) -> bool:
+    """Có nét vẽ chạy dọc khe (`_ink_rows`); không có trang để soi → coi như có.
+
+    Mẩu vách ngắn (hộp kỹ thuật góc WC) chĩa sang tường đối diện cũng sinh đoạn khép phòng: giấy trắng suốt khe thì
+    không có tường nào ở đó."""
+    lined = _ink_rows(ends, thickness_mm, page, scaling)
+    return not lined.size or bool(lined.any())
 
 
 def _gap_target(
@@ -1582,8 +1615,8 @@ def close_envelope_gaps(
       là mặt tiền thật, không phải khối gạch chéo. Khe có tường chủ thẳng hàng ở cả hai đầu (`_bridge_hosts`) vẫn
       dựng: khe giữa một đường tường bị cột/cửa sổ cắt rời thành cụm phụ (DW-568: +2 tường thật, không thêm ma).
     - `closers` còn lại: tường mới. Khe ≥ `_ENVELOPE_DOOR_MIN_MM` do hộp ô mở khép → mang ô mở đó (bỏ đoạn nếu
-      hộp đã thành ô mở trên tường khác, `_opening_near`); không hộp mà có nét kính (`_glazed`) → cửa sổ tin thấp;
-      còn lại tường đặc — không đoán cửa đi.
+      hộp đã thành ô mở trên tường khác, `_opening_near`); không hộp mà giấy trắng suốt khe (`_drawn`) → bỏ, có nét
+      kính (`_glazed`) → cửa sổ tin thấp; còn lại tường đặc — không đoán cửa đi.
     """
     walls, openings = list(wall_set.walls), list(wall_set.openings)
     leaves = dict(wall_set.leaves)
@@ -1626,6 +1659,8 @@ def close_envelope_gaps(
             _extend_host(walls, openings, lines, hosts, (start, end))
             continue
         if (box := _BOX_TARGETS.get(label or "")) and _opening_near(walls, openings, (start, end), box.domain_kind):
+            continue
+        if span >= _ENVELOPE_DOOR_MIN_MM and label is None and not _drawn((start, end), thickness, page, scaling):
             continue
         target, confidence = None, 0.0
         if span >= _ENVELOPE_DOOR_MIN_MM:

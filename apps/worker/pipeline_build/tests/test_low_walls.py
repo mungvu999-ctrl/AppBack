@@ -442,3 +442,106 @@ def test_apartment_scraps_in_a_shaft_and_unnamed_rooms_stay_tall() -> None:
         _layer(_yard("phòng chưa rõ tên"), (*_HOUSE[:4], front, scrap)), [_text("LÔ GIA", (9000, 9000))], storey=_FLAT
     )
     assert set(_heights(built).values()) == {DEFAULT_WALL_HEIGHT_MM}
+
+
+@pytest.mark.parametrize(
+    ("usage", "thick", "opened", "height"),
+    [
+        ("corridor", 110, False, RAILING_MM),
+        ("livingRoom", 110, False, RAILING_MM),
+        ("bedroom", 110, False, DEFAULT_WALL_HEIGHT_MM),
+        ("corridor", 180, False, DEFAULT_WALL_HEIGHT_MM),
+        ("corridor", 110, True, DEFAULT_WALL_HEIGHT_MM),
+    ],
+)
+def test_thin_wall_between_a_void_and_a_gallery_is_a_railing(usage: str, thick: int, opened: bool, height: int) -> None:
+    """Ô thông tầng cạnh lối đi (anh02): tường mảnh không cửa là lan can; vách phòng ngủ, vách dày, có cửa giữ cao."""
+    split = _wall("NGAN", (3000, 4000), (3000, 7000), thick=thick)
+    rooms = (
+        _INSIDE,
+        _room("phòng chưa rõ tên", (110, 4110), (2890, 6890), "other"),
+        _room("phòng bên", (3110, 4110), (5890, 6890), usage),
+    )
+    openings = (_opening("CUA", "NGAN", 1000),) if opened else ()
+    layer = SpatialLayer(walls=(*_HOUSE, split), openings=openings, rooms=rooms, furniture=())
+    heights = _heights(_settle(layer, [_text("THÔNG TẦNG", (1500, 5500))], _page((*_HOUSE, split))))
+    assert heights == {name: DEFAULT_WALL_HEIGHT_MM for name in heights} | {"NGAN": height}
+
+
+def test_loose_balcony_rail_is_kept_when_the_balcony_is_named_beside_it() -> None:
+    """Lan can 60 mm vẽ rời hai đầu (anh12): có chữ BAN CÔNG cạnh nó thì giữ và hạ thấp, không có thì là nét lạc."""
+    rail = _wall("CAN", (8000, 500), (8000, 4500), thick=60)
+    layer = _layer(_yard("phòng khách", usage="livingRoom"), (*_HOUSE, rail))
+    page = _page(_HOUSE)
+    assert _heights(_settle(layer, [_text("BAN CÔNG", (7000, 2500))], page))["CAN"] == RAILING_MM
+    assert "CAN" not in _heights(_settle(layer, [], page))
+
+
+def _pen_page(pens: Mapping[Wall, int]) -> PageRaster:
+    """Trang chỉ vẽ nét bao: mỗi tường hai mặt, bề dày nét (px) theo `pens`; ruột rỗng nên mực trong thân bằng 0."""
+    gray = np.full((_PAGE_PX, _PAGE_PX), 255, np.uint8)
+    for wall, pen in pens.items():
+        half, line = wall.thickness_mm / 2, wall.centreline
+        x, y = sorted((line.start.x, line.end.x)), sorted((line.start.y, line.end.y))
+        for side in (-1, 1):
+            if y[0] == y[1]:
+                row, run = round((y[0] + side * half) / _SCALE), slice(round(x[0] / _SCALE), round(x[1] / _SCALE))
+                gray[slice(row, row + pen) if side < 0 else slice(row - pen + 1, row + 1), run] = 0
+            else:
+                col, run = round((x[0] + side * half) / _SCALE), slice(round(y[0] / _SCALE), round(y[1] / _SCALE))
+                gray[run, slice(col, col + pen) if side < 0 else slice(col - pen + 1, col + 1)] = 0
+    return PageRaster(gray=gray, walls=np.zeros(gray.shape, np.bool_))
+
+
+# Như `_HOUSE` nhưng hai tường bên hết ở chỗ hết nhà, sân có tường bên riêng.
+_PARTED = (
+    *_HOUSE[:2],
+    _wall("TRAI", (0, 0), (0, 4000)),
+    _wall("PHAI", (6000, 0), (6000, 4000)),
+    _wall("DUOI", (0, 7000), (6000, 7000)),
+    _wall("BENT", (0, 4000), (0, 7000)),
+    _wall("BENP", (6000, 4000), (6000, 7000)),
+)
+
+
+def test_fine_pen_makes_a_balcony_railing_and_heavy_pen_keeps_a_wall_tall() -> None:
+    """Cùng bề dày 220: nét bao mảnh là lan can, nét bao đậm như tường nhà thì không hạ, kể cả quanh sân thượng."""
+    pens = dict.fromkeys(_PARTED, 6) | {_PARTED[4]: 4}
+    porch = _settle(_layer(_yard("lô gia", "loggia"), _PARTED), [_text("BAN CÔNG", (3000, 5500))], _pen_page(pens))
+    roof = _settle(_layer(_yard("sân thượng"), _PARTED), page=_pen_page(pens))
+    for built in (porch, roof):
+        heights = _heights(built)
+        assert heights == {name: DEFAULT_WALL_HEIGHT_MM for name in heights} | {"DUOI": RAILING_MM}
+
+
+def test_fine_pen_does_not_lower_a_full_wall_with_a_window() -> None:
+    """Tường dày như tường nhà mà có cửa sổ: nét mảnh một mình không đủ để hạ."""
+    window = _opening("CUASO", "DUOI", 2500, "window")
+    page = _pen_page(dict.fromkeys(_PARTED, 6) | {_PARTED[4]: 4})
+    built = _settle(_layer(_yard("lô gia", "loggia"), _PARTED, [window]), [_text("BAN CÔNG", (3000, 5500))], page)
+    assert _heights(built)["DUOI"] == DEFAULT_WALL_HEIGHT_MM
+
+
+@pytest.mark.parametrize(("pen", "height"), [(4, RAILING_MM), (6, DEFAULT_WALL_HEIGHT_MM)])
+def test_light_well_needs_the_fine_pen_to_have_a_railing(pen: int, height: int) -> None:
+    """Quanh giếng trời vách xây cao nhiều hơn lan can: tường mảnh phải vẽ nét mảnh mới hạ (can07)."""
+    split = _wall("NGAN", (3000, 4000), (3000, 7000), thick=110)
+    rooms = (
+        _INSIDE,
+        _room("giếng trời", (110, 4110), (2890, 6890), "other"),
+        _room("hành lang", (3110, 4110), (5890, 6890), "corridor"),
+    )
+    layer = SpatialLayer(walls=(*_HOUSE, split), openings=(), rooms=rooms, furniture=())
+    assert _heights(_settle(layer, page=_pen_page(dict.fromkeys(_HOUSE, 6) | {split: pen})))["NGAN"] == height
+
+
+def test_upper_floor_that_mentions_the_ground_level_is_not_the_ground_floor() -> None:
+    """Ghi chú "xuống P. khách ±0.000" trên mặt bằng tầng 2: cửa ra ban công vẫn là cửa, không thành cổng rào."""
+    walls = (*_HOUSE[:4], _wall("DUOI", (0, 7000), (6000, 7000), thick=110))
+    layer = _layer(_yard("lô gia", "loggia"), walls, [_opening("CUA", "DUOI", 2000)])
+    texts = [
+        _text("BAN CÔNG", (3000, 5500)),
+        _text("xuống P. khách +-0.000", (3000, 2000)),
+        _text("+3.600", (500, 500)),
+    ]
+    assert _heights(_settle(layer, texts))["DUOI"] == DEFAULT_WALL_HEIGHT_MM

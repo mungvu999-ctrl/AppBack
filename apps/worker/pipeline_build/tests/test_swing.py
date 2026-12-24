@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 
 from apps.worker.pipeline_build import swing
 from apps.worker.pipeline_build.residual import PageRaster
-from apps.worker.pipeline_build.swing import Leaf, Vec, read_leaf, rule_side, settle_reversed
+from apps.worker.pipeline_build.swing import Leaf, Vec, is_passage, read_leaf, rule_side, settle_reversed
 from packages.domain.spatial import sample_layer
 
 SIZE = 200
@@ -181,3 +181,24 @@ def test_switch_off_restores_single_leaf_rules(monkeypatch: pytest.MonkeyPatch) 
 def test_off_page_gap_is_none() -> None:
     page, _ = _door((1.0, 0.0), False, 1)
     assert read_leaf(page, (-400.0, -400.0), (-300.0, -400.0), HALF) is None
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_passage_is_a_gap_with_nothing_drawn_but_an_axis(direction: Vec) -> None:
+    """Khe trống, hay chỉ có đường trục chấm gạch chạy qua, là lối thông; nét liền suốt khe là kính hay ngưỡng cửa."""
+    gray, walls, _, (a, b) = _gap_page(direction, 1400.0 / MM_PER_PX)
+    page = PageRaster(gray=gray, walls=walls.astype(bool))
+    assert is_passage(page, a, b, HALF)
+    pa, pb = np.array(a), np.array(b)
+    for t in np.arange(0.0, 1.0, 0.25):
+        cv2.line(gray, _px(pa + (pb - pa) * t), _px(pa + (pb - pa) * (t + 0.18)), 0, 1)
+    assert is_passage(page, a, b, HALF)
+    cv2.line(gray, _px(pa), _px(pb), 0, 1)
+    assert not is_passage(page, a, b, HALF)
+
+
+def test_passage_keeps_doors_whose_box_is_too_narrow() -> None:
+    """Hộp cửa hẹp hơn khe 10 % mỗi bên làm trượt cung mẫu (biet-thu-16x20 T2): vẫn là cửa, không thành lối thông."""
+    page, ((ax, ay), (bx, by)) = _door((1.0, 0.0), True, -1)
+    assert not is_passage(page, (ax + 6, ay), (bx - 6, by), HALF)
+    assert not is_passage(page, (95.0, 100.0), (100.0, 100.0), HALF)

@@ -7,8 +7,10 @@ trên (`slab_plan(floor_holes=…)`), `own_ceiling_holes` khoét trần tầng m
 
 from __future__ import annotations
 
+import itertools
+import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import shapely
@@ -33,6 +35,10 @@ ROOM_PROBE_M: Final = 0.05
 """Điểm dò phía ngoài cạnh tường bao cách trung điểm cạnh 5 cm: rơi vào phòng thì cạnh đó sơn màu trong."""
 
 
+_VOID_NAME: Final = re.compile(r"(ô )?(thông tầng|giếng trời)( \d+)?\Z", re.IGNORECASE)
+"""Tên ô không có sàn; "sảnh thông tầng" là phòng có khoảng thông bên trên, vẫn có sàn."""
+
+
 @dataclass(frozen=True)
 class _Part:
     """Định danh một nhóm lăng trụ: tên gốc (mảnh sau thêm `_<k>`), tầng, nhóm Blender, loại, id ứng dụng."""
@@ -46,11 +52,14 @@ class _Part:
 
 @dataclass
 class _Ctx:
-    """Ngữ cảnh dựng dùng chung của cả ảnh chụp: tra vật liệu, tra mẫu, sổ dựng."""
+    """Ngữ cảnh dựng dùng chung của cả ảnh chụp: tra vật liệu, tra mẫu, sổ dựng, sân lộ thiên `(tầng, phòng)`,
+    ô thông tầng `(tầng, phòng) → (tầng dưới, đa giác)`."""
 
     mats: MaterialResolver
     assets: AssetResolver
     book: RecordBook
+    terraces: frozenset[tuple[str, str]] = frozenset()
+    voids: Mapping[tuple[str, str], tuple[str, Polygon]] = field(default_factory=dict)
 
 
 def _same(key: str) -> dict[str, Any]:
@@ -180,10 +189,45 @@ def _stairs(
     return plans, upper_holes
 
 
+def _open_terraces(floors: Sequence[Mapping[str, Any]]) -> frozenset[tuple[str, str]]:
+    """`(levelId, roomId)` của phòng `loggia` không có phòng nào của tầng cao hơn nằm trên (xét một điểm giữa phòng).
+
+    Như `openTerraceCeilings` của AppFront. `floors` xếp từ thấp lên cao.
+    shortcut: không xét mái vì bản GLB này chưa dựng mái; khi dựng mái thì lô gia dưới mái phải giữ trần.
+    """
+    out: set[tuple[str, str]] = set()
+    cover: list[Polygon] = []
+    for f in reversed(floors):
+        rooms = [r for r in f["layer"].get("rooms", []) if len(r.get("outline") or ()) >= 3]
+        for room in rooms:
+            middle = room_polygons([room])[0].representative_point()
+            if room.get("usage") == "loggia" and not any(shape.contains(middle) for shape in cover):
+                out.add((f["levelId"], room["id"]))
+        cover += room_polygons(rooms)
+    return frozenset(out)
+
+
+def _open_voids(floors: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], tuple[str, Polygon]]:
+    """Ô thông tầng, giếng trời có phòng ngay bên dưới: `(levelId, roomId) → (levelId tầng dưới, đa giác)`.
+
+    Ô không có sàn và trần tầng dưới thủng tại đó, như `openVoidFloors` của AppFront; giếng trời tầng thấp nhất giữ nền.
+    """
+    out: dict[tuple[str, str], tuple[str, Polygon]] = {}
+    for below, f in itertools.pairwise(floors):
+        under = room_polygons(below["layer"].get("rooms", []))
+        for room in f["layer"].get("rooms", []):
+            shape = next(iter(room_polygons([room])), None)
+            if shape is None or not _VOID_NAME.match(str(room.get("name") or "").strip()):
+                continue
+            if any(other.contains(shape.representative_point()) for other in under):
+                out[f["levelId"], room["id"]] = (below["levelId"], shape)
+    return out
+
+
 def _room_prisms(
     sl: SlabPlan, rooms: list[dict[str, Any]], level: str, ceiling_holes: list[Polygon], ctx: _Ctx
 ) -> list[dict[str, Any]]:
-    """Sàn hoàn thiện và trần theo phòng; sàn ngoài trời (theo editor) không có trần, ghi `skipped info`."""
+    """Sàn hoàn thiện và trần theo phòng; sân ngoài trời (theo editor) không có trần, ghi `skipped info`."""
     by_room = {r["id"]: r for r in rooms}
     out: list[dict[str, Any]] = []
     for fin in sl.finishes:
@@ -199,12 +243,14 @@ def _room_prisms(
         ctx.book.add(level, "room", rid, "built", "info")
     for c in sl.ceilings:
         rid, room = c["roomId"], by_room[c["roomId"]]
-        if ctx.mats.is_outdoor(room):
-            ctx.book.add(level, "ceiling", rid, "skipped", "info", "sàn ngoài trời, editor không dựng trần")
+        if ctx.mats.is_outdoor(room) or (level, rid) in ctx.terraces:
+            ctx.book.add(level, "ceiling", rid, "skipped", "info", "sân ngoài trời, editor không dựng trần")
             continue
         geom = _minus(c["geom"], ceiling_holes)
         if geom.is_empty:
-            ctx.book.add(level, "ceiling", rid, "degraded", "minor", "trần phòng nằm trọn trong lỗ cầu thang")
+            ctx.book.add(
+                level, "ceiling", rid, "degraded", "minor", "trần phòng nằm trọn trong lỗ cầu thang hay ô thông tầng"
+            )
             continue
         key = ctx.mats.resolve(room.get("ceilingMaterial"), "ceiling", level, rid, ctx.book)
         part = _Part(f"Ceiling_{rid}", level, "Ceilings", "ceiling", rid)
@@ -229,13 +275,16 @@ def _level(
         return
     walls, rooms, openings = layer.get("walls", []), layer.get("rooms", []), layer.get("openings", [])
     wall_prisms = _wall_prisms(wp, walls, room_polygons(rooms), lid, ctx)
-    sl = slab_plan(rooms, wp.union, lid, height, ctx.book, floor_holes)
+    floored = [room for room in rooms if (lid, room["id"]) not in ctx.voids]
+    sl = slab_plan(floored, wp.union, lid, height, ctx.book, floor_holes)
     slab = _same(ctx.mats.resolve(None, "slab", lid, lid, ctx.book))
     slab_part = _Part(f"Slab_{lid}", lid, "Slabs", "slab", lid)
     plan["prisms"] += wall_prisms + _prisms(
         _minus(sl.structural, floor_holes), slab_part, (-STRUCTURAL_SLAB_M, 0.0), slab, ctx.book
     )
-    plan["prisms"] += _room_prisms(sl, rooms, lid, list(sp.own_ceiling_holes) if sp else [], ctx)
+    ceiling_holes = [shape for below, shape in ctx.voids.values() if below == lid]
+    ceiling_holes += sp.own_ceiling_holes if sp else []
+    plan["prisms"] += _room_prisms(sl, rooms, lid, ceiling_holes, ctx)
     cutters, assemblies = openings_plan(openings, wp, rooms, lid, ctx.mats, ctx.book)
     plan["cutters"] += _fan_cutters(cutters, wall_prisms, openings, lid, ctx.book)
     plan["assemblies"] += assemblies + (list(sp.assemblies) if sp else [])
@@ -281,9 +330,10 @@ def build_plan(snapshot: Mapping[str, Any], pack: Mapping[str, Any]) -> dict[str
     mats = MaterialResolver(
         pack.get("materials", {}), pack.get("sceneMaterials", {}), pack.get("editorDefaults"), style
     )
-    ctx = _Ctx(mats, AssetResolver(pack.get("models", {}), pack.get("furnitureDefaults", {})), RecordBook())
-    _style_record(mats, style, ctx.book)
     floors = sorted(snapshot["floors"], key=lambda f: (f["order"], f["levelId"]))
+    assets = AssetResolver(pack.get("models", {}), pack.get("furnitureDefaults", {}))
+    ctx = _Ctx(mats, assets, RecordBook(), _open_terraces(floors), _open_voids(floors))
+    _style_record(mats, style, ctx.book)
     plan: dict[str, Any] = {"schemaVersion": SCHEMA_VERSION, "units": "m", "levels": [], "materials": {}}
     plan.update({k: [] for k in ("prisms", "cutters", "assemblies", "instances", "records")})
     visible = [f for f in floors if not f["hiddenIn3d"]]

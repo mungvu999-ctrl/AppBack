@@ -69,6 +69,11 @@ MAX_TRACK_BUSY: Final = 0.5
 """Khung khe có > 50 % điểm là mực (nới 1 px) — nền tô màu, hoa văn lát sàn — thì không thử ray: hàng nào cũng "phủ"
 (bench ch-11: lô gia lát gạch 0,86 bị đọc thành cửa lùa ở lần đo đầu)."""
 
+MAX_AXIS_PX: Final = 4
+MAX_AXIS_HIT: Final = 0.95
+MIN_ROW_HIT: Final = 0.05
+"""Lối thông: trong bề dày tường chỉ có tối đa một nét (≤ 4 hàng điểm ảnh) là đường trục nét chấm gạch (hở ≥ 5 %)."""
+
 LeafKind = Literal["single", "double", "sliding"]
 
 
@@ -236,6 +241,35 @@ def read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf |
     if _passes(best) and best[0] - runner[0] >= MIN_MARGIN:
         return best[3]
     return _track_leaf(page, gap, box) if DOOR_KIND_HYPOTHESES else None
+
+
+def is_passage(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
+    """Khe `a → b` là lối đi thông: bản vẽ không vẽ cánh, ray hay khung nào, chỉ có thể có đường trục chạy qua.
+
+    Gọi khi `read_leaf` không đọc ra kiểu. Vẫn là cửa khi có nét cánh (≥ `MIN_LEAF_HIT`), hay khi ở một phía tường có
+    nét gần cả hai má khe (cánh ở má này, cung ở má kia): hộp cửa hẹp hơn khe làm lệch cung mẫu.
+    """
+    framed = _frame(page, a, b, half_thickness)
+    if framed is None or page.gray.shape != page.walls.shape:
+        return False
+    gap, box = framed
+    ink, near = _ink(page, box, 1), np.linspace(-0.2, 0.25, 24) * gap.width
+    if any(score[1] >= MIN_LEAF_HIT for score in _single_scores(ink, gap)):
+        return False
+    for depth in (gap.half + 0.3 * gap.width, -gap.half - 0.3 * gap.width):
+        jambs = (near, gap.width - near)
+        if all(_hit(ink, gap.origin, np.array([gap.at(t, depth) for t in jamb])) > 0 for jamb in jambs):
+            return False
+    x0, y0, x1, y1 = box
+    dark = np.asarray(page.gray[y0:y1, x0:x1] < INK_GRAY)
+    along = np.linspace(0.08, 0.92, max(16, round(gap.width))) * gap.width
+    reach = math.floor(gap.half * 0.8)
+    rows = [
+        _hit(dark, gap.origin, np.array([gap.at(t, across) for t in along]))
+        for across in np.arange(-reach, reach + 1, dtype=float)
+    ]
+    inked = [index for index, share in enumerate(rows) if share > MIN_ROW_HIT]
+    return not inked or (inked[-1] - inked[0] < MAX_AXIS_PX and max(rows) <= MAX_AXIS_HIT)
 
 
 def _inside(p: Vec, outline: Sequence[Point]) -> bool:

@@ -201,10 +201,10 @@ def test_openings_plan__skipped_major(opening: dict[str, Any], walls: WallPlan |
     ]
 
 
-def test_openings_plan__door_fixed_leaf_not_operable() -> None:
-    """Cửa đi `fixed`: cánh dựng như bản lề trái nhưng pivot ghi `operable: fixed` (như cửa sổ `fixed`)."""
-    _, (asm,), _ = _run([_opening(swing="fixed")])
-    assert [p["props"]["operable"] for p in asm["pivots"]] == ["fixed"]
+def test_openings_plan__door_fixed_is_an_open_passage() -> None:
+    """Cửa đi `fixed` là lối thông (web dựng ô trống): khoét tường, không khung không cánh, vẫn ghi sổ đã dựng."""
+    cutters, assemblies, (record,) = _run([_opening(swing="fixed")])
+    assert (len(cutters), assemblies, record["status"]) == (1, [], "built")
 
 
 @pytest.mark.parametrize(

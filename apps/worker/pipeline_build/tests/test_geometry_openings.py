@@ -927,6 +927,24 @@ def test_build_walls__wide_unread_door_counted(fake_clock: FakeClock) -> None:
     assert narrow[DOOR_KIND_UNREAD] == 0
 
 
+def test_blank_gap_is_a_passage_not_a_door(fake_clock: FakeClock) -> None:
+    """Khe không vẽ cánh, ray nào (moi5 T1: ba lối thông thành cửa lùa) → `fixed`, web dựng ô trống không cánh."""
+    page = _door_page(160, arc=False)
+    page.gray[~page.walls] = 255
+    (opening,) = build_walls(
+        [wall_px(0, 100, 400, 100, thickness_px=10)],
+        [det("door", 130, 90, 290, 110)],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(10.0, 10.0),
+        clock=fake_clock,
+        dropped=Counter(),
+        page=page,
+    ).openings
+    assert (opening.kind, opening.width_mm, opening.swing) == ("door", 1600, "fixed")
+    guessed = _gap_door(Point(x=1300, y=1000), Point(x=2900, y=1000), 100, page, Scaling(10.0, 10.0))
+    assert guessed == ("fixed", 0.5, None)
+
+
 @pytest.mark.parametrize(("kind", "swing", "leaf"), [("double", "double", (0.0, 1.0)), ("sliding", "sliding", None)])
 def test_gap_door__reads_kind(kind: str, swing: str, leaf: tuple[float, float] | None) -> None:
     """K-13a: cửa đoán trên khe (C5) dùng cùng kiểu đọc được: hai cánh → `double` có hướng cánh, ray → `sliding`."""

@@ -7,7 +7,12 @@ tên và khúc thẳng hàng đã gộp, mỗi tường được dò hai bên th
 - một bên là phòng trong nhà → tường nhà (đoạn nằm giữa nhà và trời là `envelope`);
 - cả hai bên ngoài trời → tường thấp, nếu chỗ đó đúng là ngoài trời: sân thượng, sân phơi, vườn trên mái thì chỉ cần
   chữ; lô gia, ban công, sân không tên thì má bên của lô gia cũng "hai bên ngoài trời" mà vẫn cao hết tầng, nên phải
-  thêm nét vẽ khác tường nhà (`_Style`).
+  thêm nét vẽ khác tường nhà (`_Style`);
+- trong nhà chỉ có một chỗ là lan can: tường mảnh, không ô mở, giữa ô thông tầng và lối đi hay phòng sinh hoạt; quanh
+  thang và giếng trời cũng vậy nhưng vách xây cao nhiều hơn, nên phải thêm nét bút mảnh.
+
+Nét bút (KHUNG-01): bản vẽ in nét bao tường bị cắt đậm hơn nét bao lan can (đo 46 căn: lan can 0,60-0,68 nét tường nhà,
+tường nhà từ 0,9). Trang nào có cả hai cỡ nét thì tường nét đậm không bị hạ, trừ khi chữ trên bản vẽ ghi chiều cao.
 
 Bản vẽ không cốt sàn, không sân thượng là căn hộ (`_is_house`): không có sân, sân phơi là lô gia, và tường thấp phải
 vừa mảnh vừa khác nét tường nhà. Không chắc thì giữ cao: tường nhà bị hạ nhầm nặng hơn lan can bị sót.
@@ -18,7 +23,7 @@ Tường nửa nhà nửa rào được cắt ở chỗ hết nhà. Tường th�
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Final, Literal
@@ -51,12 +56,15 @@ _NOTE_HEIGHT_MM: Final = (300, 2500)
 _NOTE_REACH_MM: Final = 3000
 """Ghi chú chiều cao nằm ngoài phòng áp cho tường thấp cách nó không quá chừng này."""
 _STEP_MM: Final = 150
+_SLICES: Final = 5
 _MIN_RUN_MM: Final = 600
 """Đoạn ngắn hơn không tách riêng: quanh nút tường điểm dò rơi vào thân tường kề, không thuộc phòng nào."""
 _SNAP_MM: Final = 500
 """Chỗ cắt dời về tim tường ngang gần nhất trong tầm này: nhà hết ở góc tường, không ở mép phòng."""
 _THIN: Final = 0.75
 """Bề dày đo ≤ 0,75 tường nhà (tường 220, lan can 60-150)."""
+_RAIL_MM: Final = 150
+"""Lan can xây dày nhất; vách thật cạnh ô thông tầng của nhà ống dày hơn (anh13: 178)."""
 _GLASS_MM: Final = 80
 """Mỏng hơn mọi tường xây (gạch 100): vách kính, lan can."""
 _HOLLOW: Final = 0.6
@@ -88,6 +96,17 @@ _INDOOR: Final = re.compile(r"\bgiat\W*ph[o0]|\bgara|\bnha xe")
 _COVERED: Final = re.compile(r"\bmai che")
 _ROOFLIGHT: Final = re.compile(r"\bma[i1l] kinh")
 """Gờ hộp mái kính trên sân thượng: khoảng nằm trong gờ không phải phòng, dù máy khép thành phòng và đặt tên."""
+_PEN_THIN: Final = (0.5, 0.8)
+"""Nét bao so với nét bao tường nhà: trong khoảng này là lan can; mảnh hơn nữa là đo trúng nét khác."""
+_PEN_HEAVY: Final = 0.85
+_PEN_REACH_MM: Final = 80.0
+"""Nét bao nằm quanh mép tường trong tầm này (tim đo lệch, bề dày làm tròn)."""
+_PEN_OUTLINE: Final = 0.65
+"""Nét bao dày quá chừng này bề dày tường là tường tô đặc, hay tờ thu nhỏ hai nét dính nhau: không so được cỡ bút."""
+_VOID: Final = re.compile(r"\bth[o0]ng t[a4]ng")
+_LIGHT_WELL: Final = re.compile(r"\bgi[e3]ng tr[o0]i")
+_GALLERY: Final = frozenset({"corridor", "livingRoom", "stairwell"})
+"""Công năng nhìn xuống ô thông tầng qua lan can; phòng ngủ, WC cạnh ô đó có vách ngăn cao hết tầng."""
 _RAILING: Final = re.compile(r"\blan can|\bvach kinh|\brao\b|\btuong")
 _GLASS: Final = re.compile(r"\b(vach|lan can) kinh\b")
 _GLASS_PAINT: Final = WallPaint(interior="library:preset-glass", exterior="library:preset-glass")
@@ -118,17 +137,22 @@ class _Style:
     """Nhà có tầng hay sân thượng, không phải căn hộ (`_is_house`)."""
     ground: bool
     """Tầng có cốt ±0.000: tường rào có thể có cổng."""
+    pen_px: float | None
+    """Bề dày nét bao; `None`: không trang hay tường tô đặc."""
+    mm_per_px: float
     outdoors: bool
     """Có sân: tầng trệt, hay có chữ ngoài trời. Không thì tường không giáp phòng nào là phòng máy bỏ sót."""
 
 
 @dataclass(frozen=True, slots=True)
 class _Probe:
-    """Các điểm dò dọc một tường: khoảng cách từ đầu tim, phòng mỗi bên (-1: không phòng), mực trong thân, có bị vây."""
+    """Các điểm dò dọc một tường: khoảng cách từ đầu tim, phòng mỗi bên (-1: không phòng), mực trong thân, bề dày nét
+    bao (px, 0: không thấy nét), có bị vây."""
 
     along: np.ndarray
     sides: np.ndarray
     ink: np.ndarray
+    pen: np.ndarray
     enclosed: np.ndarray
 
 
@@ -190,6 +214,7 @@ class _Plan:
             along=share * length,
             sides=np.stack([self.rooms_at(centre + reach), self.rooms_at(centre - reach)], axis=1),
             ink=self._ink(centre, normal * wall.thickness_mm * 0.35),
+            pen=self._pen(centre, normal, wall.thickness_mm / 2),
             enclosed=np.stack([shapely.contains_xy(self.holes, centre + s * far) for s in (1, -1)], axis=1),
         )
 
@@ -197,14 +222,30 @@ class _Plan:
         """Tỉ lệ điểm mực trong 70 % giữa bề dày tại từng điểm dò; không có trang → mảng rỗng."""
         if self.page is None:
             return np.zeros(0)
-        gray = self.page.gray
+        return np.asarray(self._dark(self.page, centre, np.linspace(-1, 1, 9)[:, None] * half).mean(axis=(1, 2)))
+
+    def _pen(self, centre: np.ndarray, normal: np.ndarray, half_mm: float) -> np.ndarray:
+        """Bề dày nét bao (px) tại từng điểm dò: khúc mực dài nhất cắt ngang từ tim ra quá mép tường, lấy mặt đậm."""
+        if self.page is None:
+            return np.zeros(0)
+        across = np.arange(0, half_mm + _PEN_REACH_MM, self.mm_per_px / 2)[:, None] * normal
+        best = np.zeros((len(centre), _SLICES))
+        for side in (1, -1):
+            run = np.zeros_like(best)
+            for dark in np.moveaxis(self._dark(self.page, centre, side * across), 2, 0):
+                run = (run + 0.5) * dark
+                best = np.maximum(best, run)
+        return np.asarray(np.median(best, axis=1))
+
+    def _dark(self, page: PageRaster, centre: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+        """Điểm mực đậm ở `offsets` (mm) quanh từng điểm dò: mảng (điểm dò, lát, độ lệch)."""
         # Gạch chéo cách nhau 100-200 mm: lấy năm lát trong mỗi bước dò để không trượt giữa hai nét.
         step = np.gradient(centre, axis=0)
-        slices = (centre[:, None, :] + np.linspace(-0.4, 0.4, 5)[None, :, None] * step[:, None, :])[:, :, None, :]
-        points = (slices + np.linspace(-1, 1, 9)[None, None, :, None] * half) / self.mm_per_px
-        cols = np.clip(np.rint(points[..., 0]).astype(int), 0, gray.shape[1] - 1)
-        rows = np.clip(np.rint(points[..., 1]).astype(int), 0, gray.shape[0] - 1)
-        return np.asarray((gray[rows, cols] < _DARK_GRAY).mean(axis=(1, 2)))
+        slices = centre[:, None, :] + np.linspace(-0.4, 0.4, _SLICES)[None, :, None] * step[:, None, :]
+        points = (slices[:, :, None, :] + offsets) / self.mm_per_px
+        cols = np.clip(np.rint(points[..., 0]).astype(int), 0, page.gray.shape[1] - 1)
+        rows = np.clip(np.rint(points[..., 1]).astype(int), 0, page.gray.shape[0] - 1)
+        return np.asarray(page.gray[rows, cols] < _DARK_GRAY)
 
 
 def _notes(texts: Sequence[TextPx], centres: Sequence[shapely.Point]) -> list[_Note]:
@@ -258,6 +299,20 @@ def _zone_of(room: Room, words: Sequence[str], open_share: float, *, house: bool
     return "porch" if room.usage == "corridor" and open_share > _OPEN_SHARE else "indoor"
 
 
+@dataclass(frozen=True, slots=True)
+class _Voids:
+    """Phòng (chỉ số) mà cạnh nó có thể là lan can trong nhà."""
+
+    open: Collection[int]
+    """Ô thông tầng."""
+    galleries: Collection[int]
+    """Phòng nhìn xuống ô thông tầng (`_GALLERY`)."""
+    shafts: Collection[int]
+    """Giếng trời, buồng thang, và chính các phòng quanh thang (máy hay khép thang chung với lối đi)."""
+    around: Collection[int]
+    """Lối đi, phòng sinh hoạt quanh `shafts`."""
+
+
 @dataclass(slots=True)
 class _Site:
     """Một tường kèm số dò của nó; `low[i]` = điểm dò `i` thuộc tường thấp."""
@@ -267,6 +322,36 @@ class _Site:
     spans: Sequence[tuple[float, float, str]]
     """Khoảng `[đầu, cuối)` trên tim và loại của từng ô mở."""
     low: np.ndarray
+
+    def rail(self, voids: _Voids, style: _Style) -> np.ndarray:
+        """Điểm dò thuộc lan can trong nhà: khúc tường mảnh không ô mở, một bên là ô thông, bên kia là lối đi.
+
+        Ô thông không phải ô thông tầng (`voids.shafts`) thì khúc ấy phải vẽ bằng nét bút lan can.
+        """
+        along, sides = self.probe.along, self.probe.sides
+        low = np.zeros(len(along), dtype=np.bool_)
+        if _measured(self.wall) > min(_RAIL_MM, _THIN * style.thickness_mm):
+            return low
+        for rooms, others, proof in ((voids.open, voids.galleries, False), (voids.shafts, voids.around, True)):
+            found = (np.isin(sides, list(rooms)) & np.isin(sides, list(others))[:, ::-1]).any(axis=1)
+            for start, end in np.flatnonzero(np.diff(found, prepend=False, append=False)).reshape(-1, 2).tolist():
+                door = any(near < along[end - 1] and far > along[start] for near, far, _ in self.spans)
+                if not door and (not proof or self.thin_pen(slice(start, end), style)):
+                    low[start:end] = True
+        return low
+
+    def pen(self, picked: slice, style: _Style) -> float | None:
+        """Nét bao của khúc `picked` so với nét bao tường nhà, đo ngoài các ô mở; không đo được → `None`."""
+        widths = self.probe.pen[picked][self.free()[picked]] if style.pen_px else self.probe.pen[:0]
+        if not widths.size or not style.pen_px:
+            return None
+        width = float(np.median(widths))
+        return width / style.pen_px if width * style.mm_per_px <= _PEN_OUTLINE * _measured(self.wall) else None
+
+    def thin_pen(self, picked: slice, style: _Style) -> bool:
+        """Khúc `picked` vẽ bằng nét bút lan can (`_PEN_THIN`)."""
+        share = self.pen(picked, style)
+        return share is not None and _PEN_THIN[0] <= share <= _PEN_THIN[1]
 
     def free(self) -> np.ndarray:
         """Điểm dò không nằm trong ô mở nào."""
@@ -287,23 +372,28 @@ class _Site:
 
 
 def _house_style(
-    sites: Sequence[_Site], zones: Sequence[_Zone], texts: Sequence[TextPx], notes: Sequence[_Note]
+    sites: Sequence[_Site], zones: Sequence[_Zone], texts: Sequence[TextPx], notes: Sequence[_Note], mm_per_px: float
 ) -> _Style | None:
-    """Trung vị bề dày và mực của tường mặt ngoài nhà; bản không có mặt ngoài nào → `None` (không có gì để so)."""
+    """Trung vị bề dày, mực và nét bao của tường mặt ngoài nhà; không có mặt ngoài nào → `None` (không có gì để so)."""
     thickness: list[float] = []
     inks: list[np.ndarray] = []
+    pens: list[np.ndarray] = []
     for site in sites:
         outer = site.facade(zones) & site.free()
         thickness += [_measured(site.wall)] * int(outer.sum())
         inks.append(site.probe.ink[outer] if site.probe.ink.size else site.probe.ink)
+        pens.append(site.probe.pen[outer] if site.probe.pen.size else site.probe.pen)
     if not thickness:
         return None
-    ink = np.concatenate(inks)
+    ink, pen = np.concatenate(inks), np.concatenate(pens)
+    pen_px, wall_mm = float(np.median(pen)) if pen.size else 0.0, float(np.median(thickness))
     words = [room_label_key(text.text) for text in texts]
     ground = _is_ground(texts)
     return _Style(
-        thickness_mm=float(np.median(thickness)),
+        thickness_mm=wall_mm,
         ink=float(ink.mean()) if ink.size and ink.mean() >= _FILLED else None,
+        pen_px=pen_px if 0 < pen_px * mm_per_px <= _PEN_OUTLINE * wall_mm else None,
+        mm_per_px=mm_per_px,
         house=_is_house(texts),
         ground=ground,
         outdoors=ground
@@ -320,8 +410,9 @@ def _is_house(texts: Sequence[TextPx]) -> bool:
 
 
 def _is_ground(texts: Sequence[TextPx]) -> bool:
-    """Bản vẽ có cốt ±0.000 không."""
-    return any(_GROUND.search(text.text) for text in texts)
+    """Bản vẽ là tầng cốt ±0.000: có chữ ấy và không ít hơn cốt tầng trên ("xuống P. khách ±0.000" ghi ở tầng 2)."""
+    zero, above = (sum(bool(sign.search(text.text)) for text in texts) for sign in (_GROUND, _ELEVATION))
+    return 0 < zero >= above
 
 
 def _is_low(site: _Site, picked: slice, zones: frozenset[_Zone], style: _Style, *, noted: bool) -> bool:
@@ -338,8 +429,9 @@ def _is_low(site: _Site, picked: slice, zones: frozenset[_Zone], style: _Style, 
     # Cửa sổ là chứng cứ tường nhà: phải gần như rỗng hẳn mới coi hộp cửa sổ là đọc nhầm nét lan can.
     hollow = _HOLLOW / 2 if "window" in kinds else _HOLLOW
     drawn = fill is not None and style.ink is not None and not hollow * style.ink < fill < _SOLID * style.ink
-    unlike = drawn or _measured(site.wall) <= _GLASS_MM
     thin = _measured(site.wall) <= _THIN * style.thickness_mm
+    pen = (thin or "window" not in kinds) and site.thin_pen(picked, style)
+    unlike = drawn or _measured(site.wall) <= _GLASS_MM or pen
     if "sky" in zones:
         return unlike or thin or not kinds
     # Căn hộ không có sân, mặt lô gia hay lắp kính cao hết tầng, tường tô nhạt cũng ít mực: lan can phải vừa mảnh vừa
@@ -371,11 +463,16 @@ def _smooth(low: np.ndarray, step_mm: float) -> np.ndarray:
 
 
 def _mark(
-    sites: Sequence[_Site], zones: Sequence[_Zone], notes: Mapping[int, Sequence[int]], style: _Style | None
+    sites: Sequence[_Site],
+    zones: Sequence[_Zone],
+    notes: Mapping[int, Sequence[int]],
+    style: _Style | None,
+    voids: _Voids,
 ) -> None:
     """Đặt `low` cho mọi tường theo vùng hiện tại; `notes[i]`: các phòng có ghi chú chiều cao nằm gần tường `i` nhất."""
     if style is None:
         return
+    two_pens = any(site.thin_pen(slice(None), style) for site in sites)
     for index, site in enumerate(sites):
         pairs, sides = site.pairs(zones), site.probe.sides.tolist()
         start = 0
@@ -384,9 +481,10 @@ def _mark(
                 continue
             picked = slice(start, end)
             noted = bool(np.isin(site.probe.sides[picked], notes.get(index, ())).any())
-            site.low[picked] = _is_low(site, picked, pairs[start], style, noted=noted)
+            heavy = two_pens and not noted and (site.pen(picked, style) or 0) >= _PEN_HEAVY
+            site.low[picked] = not heavy and _is_low(site, picked, pairs[start], style, noted=noted)
             start = end
-        site.low = _smooth(site.low, _length(site.wall) / len(pairs))
+        site.low = _smooth(site.low | site.rail(voids, style), _length(site.wall) / len(pairs))
 
 
 def _note_walls(
@@ -475,13 +573,15 @@ class _Heights:
         return _Note(line.centroid, FENCE_MM if self.ground and not porch else RAILING_MM)
 
 
-def _is_stray(site: _Site, plan: _Plan, notes: Sequence[_Note]) -> bool:
-    """Nét mảnh đứng một mình ngoài trời (mép hồ bơi, mép bồn cây): không phải tường, cũng không phải lan can."""
+def _is_stray(site: _Site, plan: _Plan, marks: Sequence[shapely.Point]) -> bool:
+    """Nét mảnh đứng một mình ngoài trời (mép hồ bơi, mép bồn cây): không phải tường, cũng không phải lan can.
+
+    `marks`: chỗ đặt ghi chú chiều cao và chữ ban công, hiên; nét nằm gần chúng là lan can vẽ rời hai đầu."""
     if _measured(site.wall) > _GLASS_MM or site.spans or (site.probe.sides >= 0).any():
         return False
     line = _line(site.wall)
     alone = len(plan.lines.query(line, predicate="dwithin", distance=_SNAP_MM)) == 1  # chỉ gặp chính nó
-    return alone and all(line.distance(note.at) > _NOTE_REACH_MM for note in notes)
+    return alone and all(line.distance(mark) > _NOTE_REACH_MM for mark in marks)
 
 
 def _hosted(opening: Opening, start: float, end: float, wall_id: str, height_mm: int | None) -> Opening | None:
@@ -552,12 +652,26 @@ def _sites(layer: SpatialLayer, plan: _Plan) -> list[_Site]:
     ]
 
 
-def _zones(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], points: np.ndarray) -> list[_Zone]:
-    """Vùng của từng phòng, thêm `none` ở cuối để chỉ số -1 (không phòng nào) tra được."""
+def _words(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], points: np.ndarray) -> list[list[str]]:
+    """Chữ nằm trong từng phòng (`room_label_key`)."""
     words: list[list[str]] = [[] for _ in layer.rooms]
     for text, room in zip(texts, plan.rooms_at(points).tolist() if texts else [], strict=True):
         if room >= 0:
             words[room].append(room_label_key(text.text))
+    return words
+
+
+def _voids(layer: SpatialLayer, words: Sequence[Sequence[str]]) -> _Voids:
+    """Ô thông tầng, giếng trời (chữ trong ô hay tên phòng), buồng thang và các phòng nhìn vào chúng."""
+    said = [(*inside, room_label_key(room.name)) for room, inside in zip(layer.rooms, words, strict=True)]
+    void, well = ({k for k, text in enumerate(said) if any(map(sign.search, text))} for sign in (_VOID, _LIGHT_WELL))
+    galleries = {index for index, room in enumerate(layer.rooms) if room.usage in _GALLERY}
+    around = galleries - void - well
+    return _Voids(void, galleries - void, well | around, around)
+
+
+def _zones(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], words: Sequence[Sequence[str]]) -> list[_Zone]:
+    """Vùng của từng phòng, thêm `none` ở cuối để chỉ số -1 (không phòng nào) tra được."""
     shares = _open_shares(plan, layer)
     house = _is_house(texts)
     named = [
@@ -579,21 +693,27 @@ def settle_low_walls(
     plan = _Plan(layer, page, scaling.build)
     centres = [scaling.point((t.box.x_min + t.box.x_max) / 2, (t.box.y_min + t.box.y_max) / 2) for t in texts]
     points = np.array([(p.x, p.y) for p in centres], dtype=float).reshape(-1, 2)
-    zones = _zones(layer, plan, texts, points)
+    words = _words(layer, plan, texts, points)
+    zones, voids = _zones(layer, plan, texts, words), _voids(layer, words)
     sites = _sites(layer, plan)
     notes = _notes(texts, [shapely.Point(p.x, p.y) for p in centres])
     note_rooms = [int(plan.rooms_at(np.array([[note.at.x, note.at.y]]))[0]) for note in notes]
     near = _note_walls(sites, zones, notes, note_rooms)
-    _mark(sites, zones, near, _house_style(sites, zones, texts, notes))
+    _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build), voids)
     if _promote(sites, zones):
-        _mark(sites, zones, near, _house_style(sites, zones, texts, notes))
+        _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build), voids)
     heights = _Heights(notes, note_rooms, _is_ground(texts))
     hosted: dict[str, list[Opening]] = {}
     for item in layer.openings:
         hosted.setdefault(item.wall_id, []).append(item)
+    marks = [note.at for note in notes] + [
+        shapely.Point(*point)
+        for text, point in zip(texts, points, strict=True)
+        if _PORCH.search(room_label_key(text.text))
+    ]
     split = {
         site.wall.id: []
-        if _is_stray(site, plan, notes)
+        if _is_stray(site, plan, marks)
         else _pieces(site, plan, hosted.get(site.wall.id, []), zones, heights, clock)
         for site in sites
     }

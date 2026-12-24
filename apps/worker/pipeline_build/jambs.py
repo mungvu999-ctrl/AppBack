@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
+from apps.worker.pipeline_build.lost_walls import lost_walls
 from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.swing import read_leaf
 from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
@@ -36,6 +37,8 @@ _FAINT_GRAY: Final = 200
 """Nét gạch chéo mảnh bị khử răng cưa còn xám 130-200."""
 _STROKES_PX: Final = (3, 4, 5)
 """Cỡ nét đậm thử lần lượt: nét mảnh hơn bị phép mở xoá. Lấy cỡ đầu tiên tách được tường với ô mở."""
+_FINE_PX: Final = 2
+"""Mặt trong của lan can 60 mm vẽ mảnh hơn nét tường một cỡ (`lost_walls`)."""
 _WALL_SOLID_MIN: Final = 0.9
 _OPENING_SOLID_MAX: Final = 0.1
 """Trang dùng được: trung vị (theo độ dài) phần tường có mực đậm ≥ 90 %, và 90 % số hộp ô mở có ≤ 10 % ở giữa."""
@@ -184,6 +187,12 @@ def _median_share(shares: list[tuple[float, int]]) -> float:
         if reached >= half:
             return share
     return 0.0
+
+
+def pen_ink(page: PageRaster, size: int = _STROKES_PX[0]) -> Mask:
+    """Mực đậm ở cỡ nét `size`, mặc định cỡ nhỏ nhất của tường: bỏ nét bút mảnh (đồ đạc, gạch lát)."""
+    dark = (page.gray < _DARK_GRAY).astype(np.uint8)
+    return np.asarray(cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((size, size), np.uint8)) > 0)
 
 
 def _solid_ink(page: PageRaster, walls: Sequence[_Band], boxes: Sequence[_Band]) -> Mask | None:
@@ -622,17 +631,23 @@ def settle_openings(
     """Tường và hộp đã đối chiếu với mực đậm của trang (docstring module); trang không đọc được → trả nguyên đầu vào.
 
     Hộp không phải ô mở, hộp gần vuông, tường chéo và tường cong đi qua không đổi. Thứ tự: hộp → khe giữa hai má, khe bị
-    bỏ sót, nhãn cửa, rồi mới xét tường (tường chỉ gồm một vách kính có hai má thì giữ). Kèm trang cho các bước dựng đọc
-    nét: chỉ còn mực đen, vì đường trục và gạch lát nhạt từng bị đếm thành nét kính của khe.
+    bỏ sót, nhãn cửa, rồi mới xét tường, kể cả tường đọc bù `lost_walls` (tường chỉ gồm một vách kính có hai má thì
+    giữ). Kèm trang cho các bước dựng đọc nét: chỉ còn mực đen, vì đường trục và gạch lát nhạt từng bị đếm thành nét
+    kính của khe.
     """
     if page is None or page.gray.shape != page.walls.shape or not mm_per_px > 0:
         return walls, detections, page
     boxes = [(band, det) for det in detections if det.label in _OPENING_LABELS and (band := _box_band(det.box))]
+    drawn = [b for w in walls if (b := _wall_band(w))]
+    solid = _solid_ink(page, drawn, [band for band, _ in boxes])
+    fine = pen_ink(page, _FINE_PX)
+    if solid is None:
+        if drawn and _line_drawing(page, drawn):  # sân thượng: mọi tường vẽ nhạt nên không cỡ nét nào tách được
+            walls = (*walls, *lost_walls(pen_ink(page), fine, walls, [det.box for _, det in boxes], mm_per_px))
+        return walls, detections, page
+    walls = (*walls, *lost_walls(solid, fine, walls, [det.box for _, det in boxes], mm_per_px))
     bands = [_wall_band(wall) for wall in walls]
     straight = [band for band in bands if band is not None]
-    solid = _solid_ink(page, straight, [band for band, _ in boxes])
-    if solid is None:
-        return walls, detections, page
     dark = page.gray < _DARK_GRAY
     lines = PageRaster(gray=np.where(dark, 0, 255).astype(np.uint8), walls=page.walls)
     reader = _Reader(lines, dark, page.gray < _FAINT_GRAY, solid, mm_per_px)

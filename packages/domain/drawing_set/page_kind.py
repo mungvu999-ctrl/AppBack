@@ -62,6 +62,8 @@ _COVER_LINE: Final = re.compile(r"^(?:BIA|COVER)$")  # cả dòng chỉ là "BÌ
 _SHEET_NO: Final = re.compile(r"\b(?:KT|KC)[-. ]?(\d{2})\b")  # không nhận "D01", "S01": ký hiệu cửa
 
 _SCHEDULE: Final = re.compile(r"\bBANG THONG KE\b|\b(?:DOOR|WINDOW)S? SCHEDULE\b")
+_SIZE_HEADS: Final = (re.compile(r"RONG\b"), re.compile(r"CAO\b"))  # đầu cột rộng, cao của bảng thống kê cửa
+_COLUMN_SHARE: Final = 0.8
 _OPENING_SIZE: Final = re.compile(r"\b\d{3,4} ?[X\u00d7] ?\d{3,4}\b")
 _DIMENSION: Final = re.compile(r"\d{3,5}")  # cả dòng là một số: chữ kích thước của bản vẽ
 
@@ -207,12 +209,30 @@ def _index_table(texts: Sequence[OcrText]) -> bool:
     return any(len({no for x, _, no in cells if abs(x - left) <= high}) >= COVER_MIN_SHEETS for left, high, _ in cells)
 
 
+def _size_columns(texts: Sequence[OcrText], folded: Sequence[str]) -> bool:
+    """Hầu hết số đứng riêng (≥ `_COLUMN_SHARE`) nằm thẳng dưới đầu cột "rộng" và "cao"; số kích thước của mặt bằng thì
+    rải theo cả hai chiều hình."""
+    heads = [next((t.box for t, f in zip(texts, folded, strict=True) if head.match(f)), None) for head in _SIZE_HEADS]
+    numbers = [t.box for t, f in zip(texts, folded, strict=True) if _DIMENSION.fullmatch(f)]
+    under = [
+        sum(head[0] <= (x0 + x1) / 2 <= head[2] and y0 >= head[1] for x0, y0, x1, _ in numbers)
+        for head in heads
+        if head is not None
+    ]
+    return len(under) == len(heads) and min(under) >= SCHEDULE_MIN_SIZES and sum(under) >= _COLUMN_SHARE * len(numbers)
+
+
 def _is_schedule(title: PickedTitle, texts: Sequence[OcrText]) -> bool:
     """Trang chỉ là bảng thống kê cửa: tên không có từ loại hình (đầu cột "T3 | TUM | SL" từng thành "mặt bằng tum"),
-    có chữ bảng thống kê, nhiều ô kích thước cửa và gần như không có số kích thước đứng riêng như mọi mặt bằng."""
+    có chữ bảng thống kê, nhiều ô kích thước cửa và gần như không có số kích thước đứng riêng như mọi mặt bằng.
+
+    Bảng tách rộng và cao thành hai cột thì không có ô "rộng x cao": xem `_size_columns`; khi đó tên tờ không quyết, vì
+    ghi chú "đếm từ mặt bằng các tầng" từng được chọn làm tên, chỉ dòng mở đầu bằng "mặt bằng" mới giữ tờ lại."""
+    folded = [fold(t.text) for t in texts]
+    if any(_SCHEDULE.search(f) for f in folded) and _size_columns(texts, folded):
+        return not any(f.startswith("MAT BANG") for f in folded)
     if is_heading(title.text):
         return False
-    folded = [fold(t.text) for t in texts]
     sizes = sum(_OPENING_SIZE.search(t.text.upper()) is not None for t in texts)
     return (
         sizes >= SCHEDULE_MIN_SIZES

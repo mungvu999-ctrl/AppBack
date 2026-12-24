@@ -212,7 +212,7 @@ def test_build_plan__ceiling_inside_stair_hole_and_stair_on_wall_less_level(monk
         "id": "R-1",
         "status": "degraded",
         "severity": "minor",
-        "reason": "trần phòng nằm trọn trong lỗ cầu thang",
+        "reason": "trần phòng nằm trọn trong lỗ cầu thang hay ô thông tầng",
     } in plan["records"]
     bare = {"walls": [], "furniture": [stair]}
     lone = build_plan(build_snapshot("p", [_floor("L-1", 0, 0, layer=bare), _floor("L-2", 1, 3300)], VERSIONS), PACK)
@@ -292,6 +292,39 @@ def test_build_plan__outdoor_no_ceiling_and_style_choice() -> None:
     assert rec["severity"] == "minor"
     assert rec["reason"] == "phong cách nope không có trong gói, dùng phong cách mặc định am-ap"
     assert other["stamps"]["fingerprint"] != plan["stamps"]["fingerprint"]
+
+
+def _ceilings(*floors: dict[str, Any]) -> set[str]:
+    """Tầng còn trần sau khi dựng `floors`."""
+    plan = build_plan(build_snapshot("p", list(floors), VERSIONS), PACK)
+    return {p["level"] for p in plan["prisms"] if p["kind"] == "ceiling"}
+
+
+def test_build_plan__open_terrace_has_no_ceiling() -> None:
+    """Lô gia lộ thiên không trần; nằm dưới tầng trên thì giữ trần, phòng thường luôn có trần."""
+    terrace, room = _ed_layer("loggia"), _ed_layer("bedroom")
+    assert _ceilings(_floor("L-1", 0, 0, layer=room), _floor("L-2", 1, 3300, layer=terrace)) == {"L-1"}
+    assert _ceilings(_floor("L-1", 0, 0, layer=terrace), _floor("L-2", 1, 3300, layer=room)) == {"L-1", "L-2"}
+
+
+def test_build_plan__void_has_no_floor_and_opens_ceiling_below() -> None:
+    """Ô thông tầng tầng trên: không sàn, trần tầng dưới thủng; "sảnh thông tầng" và giếng trời tầng trệt vẫn có sàn."""
+
+    def floors_of(lower: str, upper: str) -> tuple[set[str], set[str]]:
+        """Tầng còn sàn phòng, tầng còn trần."""
+        layers = [_ed_layer("other"), _ed_layer("other")]
+        for layer, name in zip(layers, (lower, upper), strict=True):
+            layer["rooms"][0]["name"] = name
+        plan = build_plan(
+            build_snapshot("p", [_floor(f"L-{i + 1}", i, 3300 * i, layer=x) for i, x in enumerate(layers)], VERSIONS),
+            PACK,
+        )
+        validate_plan(plan)
+        floors, ceilings = ({p["level"] for p in plan["prisms"] if p["kind"] == kind} for kind in ("floor", "ceiling"))
+        return floors, ceilings
+
+    assert floors_of("phòng khách", "thông tầng") == ({"L-1"}, set())
+    assert floors_of("giếng trời", "sảnh thông tầng") == ({"L-1", "L-2"}, {"L-1", "L-2"})
 
 
 def test_prisms__bad_cap_part_dropped_and_recorded() -> None:

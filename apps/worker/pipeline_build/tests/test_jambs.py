@@ -512,3 +512,15 @@ def test_settle__box_off_page_does_not_crash() -> None:
     plan = _plan()
     plan.box("door", 1400, 1500, 0.5, 900)
     assert _row(plan.settle()[1], 900) == []
+
+
+@pytest.mark.parametrize(("paper", "added"), [(255, 1), (200, 0)], ids=["net-tren-giay-trang", "anh-xam"])
+def test_settle__railing_is_read_on_a_page_without_openings(paper: int, added: int) -> None:
+    """Tờ sân thượng (moi1) không đủ ô mở để đo cỡ nét: vẫn đọc bù lan can hai nét; ảnh nền xám thì không."""
+    plan = Plan()
+    plan.gray[:] = paper
+    _sides(plan, 300, 300)
+    plan.walls += [_wall(40, 60, 40, 640), _wall(660, 60, 660, 640)]
+    plan.line(200, 500, -4, -3, -2, 2, 3, 4, y=500)
+    settled, _ = plan.settle()
+    assert len(settled) - len(plan.walls) == added

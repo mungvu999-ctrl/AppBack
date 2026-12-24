@@ -490,6 +490,22 @@ def test_attic_keeps_the_sloped_roof_the_drawings_show() -> None:
     assert hits(proposal, "M-06") == [(("a0", "f1"), ("attic",))]
 
 
+def test_tum_over_an_attic_leaves_the_sloped_roof_to_the_attic() -> None:
+    """Tum trên áp mái (can03, NO-1116): áp mái nhận mái dốc bản vẽ ghi, tum nhận mái bằng riêng, không bỏ mái nào."""
+    top = [
+        _view("a0", "MẶT BẰNG TẦNG ÁP MÁI", "+6.600", position=2),
+        _view("t0", "MẶT BẰNG TUM THANG", "+9.900", position=3),
+    ]
+    roof_plan = [_view("r0", _ROOF_PLAN, "30°")]
+    proposal = propose_building([*_stack(*_TWO), *top], roofs=roof_plan, order_known=True)
+    assert [(floor.storey_label, floor.storey_no) for floor in proposal.floors[2:4]] == [("attic", 3), ("tum", 4)]
+    assert [(roof.level_ref, roof.form.value, roof.pitch_deg.value) for roof in proposal.roofs] == [
+        ("t0", "flat", 0),
+        ("a0", "gable", 30.0),
+    ]
+    assert hits(proposal, "M-06") == [(("t0", "a0"), ("tum",))]
+
+
 def test_roof_terrace_plan_means_a_flat_roof_on_the_storey_below() -> None:
     """Hình sân thượng là mặt trên của mái bằng: mái gắn vào tầng dưới nó, dạng suy từ nhãn hình, không hỏi M-06."""
     views = [*_stack(*_TWO), _view("s0", "MẶT BẰNG SÂN THƯỢNG", "+6.600", position=2)]

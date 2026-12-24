@@ -32,8 +32,11 @@ from typing import Final
 import cv2
 import numpy as np
 
+from apps.ml.roofs import roof_labels, with_roof_labels
 from apps.ml.runtime.tasks_util import PAGE_MAX_BYTES, infer_context
+from apps.ml.text.reader import RapidOcrReader
 from apps.ml.text.tasks import open_text_reader
+from packages.domain.drawing_set.titles import fold
 from packages.messaging import PermanentError, define_task, send_task
 from packages.messaging.payloads.drawing_sets import DRAWING_SET_PUBLISH_TASK, DrawingSetPublishPayload
 from packages.ml_contracts.artifacts import MASK_MAX_PIXELS, TextPx
@@ -56,6 +59,8 @@ from packages.vision.preprocess.views import split_views
 __all__ = ["READ_BUDGET_S", "READ_PAGES_PER_TASK", "read_chunk", "read_drawing_set", "read_page_image", "read_pages"]
 
 _log: Final = logging.getLogger(__name__)
+_ROOF_TITLE: Final = "BANG MAI"
+"""Chữ (đã bỏ dấu) có ở mọi trang "MẶT BẰNG MÁI": chỉ trang ấy mới đọc thêm nhãn dốc và cốt mái (MAI-01)."""
 
 READ_PAGES_PER_TASK: Final = 2
 """Số trang một chặng đọc: OCR 4-32 s/tờ 24 Mpx (`changes/K-32a.md`) → một chặng giữ khe `ml.infer` ~10-60 s."""
@@ -95,9 +100,13 @@ def _inside(texts: tuple[TextPx, ...], width: int, height: int) -> tuple[TextPx,
 
 
 def _texts(reader: TextReader, rgb: np.ndarray, page: PageRef) -> tuple[TextPx, ...] | None:
-    """Chữ cả trang; bộ đọc ném lỗi có mã (model hỏng, ORT) → `None` (trang thiếu chữ, ghi log)."""
+    """Chữ cả trang; bộ đọc ném lỗi có mã (model hỏng, ORT) → `None` (trang thiếu chữ, ghi log).
+    Trang mặt bằng mái đọc thêm nhãn cạnh mũi tên dốc và dấu cốt, thứ bộ dò chữ bỏ sót hơn nửa (MAI-01)."""
     try:
-        return reader.read(rgb)
+        texts = reader.read(rgb)
+        if not isinstance(reader, RapidOcrReader) or not any(_ROOF_TITLE in fold(text.text) for text in texts):
+            return texts
+        return with_roof_labels(texts, roof_labels(rgb, reader.read_line))
     except (PermanentError, ValueError) as exc:
         _log.warning("drawing_set_page_ocr_failed", extra=_where(page, exc))
         return None

@@ -11,7 +11,14 @@ import cv2
 import numpy as np
 import pytest
 
-from apps.worker.pipeline_build.geometry import RoomCloser, Scaling, WallSet, build_walls, close_envelope_gaps
+from apps.worker.pipeline_build.geometry import (
+    RoomCloser,
+    Scaling,
+    WallSet,
+    _opening_near,
+    build_walls,
+    close_envelope_gaps,
+)
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.rooms import build_rooms
@@ -121,6 +128,14 @@ def test_close_envelope_gaps__box_already_an_opening_is_skipped(
     result, _, _ = _envelope(walls, fake_clock, detections=[window], openings=[placed, stray])
     assert len(result.walls) == 5
     assert len(result.openings) == 2 + added
+
+
+@pytest.mark.parametrize(("away", "near"), [(410, True), (460, False)])
+def test_opening_near__window_set_back_behind_planter(away: int, near: bool, fake_clock: FakeClock) -> None:
+    """CUA-01: cửa sổ lùi 410 mm sau mặt bồn cây là chính ô mở của đoạn khép mặt ngoài; lùi 460 mm thì là ô khác."""
+    wall = _wall(fake_clock, (1000, 1000), (5000, 1000))
+    gap = (Point(x=1000, y=1000 + away), Point(x=5000, y=1000 + away))
+    assert _opening_near([wall], [_window_on(wall, fake_clock)], gap, "window") is near
 
 
 def _glass_page(kind: str) -> PageRaster:

@@ -374,6 +374,10 @@ class RapidOcrReader:
             raise PermanentError(MODEL_FORMAT_UNSUPPORTED) from exc
         return ctc_decode(np.asarray(probs, dtype=np.float32)[0], self._characters)
 
+    def read_line(self, crop: NDArray[np.uint8]) -> tuple[str, float]:
+        """Nhận dạng một ô đã biết là một dòng chữ nằm ngang, không qua bộ dò (`apps.ml.roofs`)."""
+        return self._run(crop)
+
     def _best(self, crop: NDArray[np.uint8]) -> tuple[str, float]:
         """Đọc hướng 0°; dưới `UPRIGHT_SURE_CONFIDENCE` đọc thêm 180° và lấy lượt tin cậy hơn (hoà → 0°).
 

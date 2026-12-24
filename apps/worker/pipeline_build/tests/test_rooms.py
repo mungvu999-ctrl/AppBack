@@ -17,10 +17,15 @@ from apps.worker.pipeline_build.rooms import (
     _corner_pieces,
     _door_closers,
     _gap_closers,
+    _indoor_drying,
     _merge_fragments,
     _open_space_labels,
     _outline_points,
     _rim_outlines,
+    _room_seeds,
+    _seeded_outlines,
+    _squared,
+    _whole_labels,
     build_furniture,
     build_rooms,
     room_confidence,
@@ -29,7 +34,7 @@ from packages.domain.rules_ai import LOW_CONFIDENCE_CAP
 from packages.domain.spatial import Point, Room, Segment, Wall, js_round, polygon_area_m2
 from packages.ml_contracts.artifacts import BoxPx, DetectionPx, TextPx
 from packages.testing.fixtures.clock import FakeClock
-from packages.vision.dimensions.rooms import RoomLabel
+from packages.vision.dimensions.rooms import RoomLabel, match_room_label
 
 _IDENTITY = Scaling(build=1.0, final=1.0)
 LEVEL_ID = "L-0000000000000000000000000"
@@ -522,6 +527,8 @@ def test_washer_and_sink_on_the_facade_name_loggia(fake_clock: FakeClock) -> Non
     shower = DetectionPx(label="shower", box=_box(4500, 2000, 5300, 2800), confidence=0.8)
     assert _usages(_grid_walls(fake_clock), (), (sink, washer), fake_clock)[1] == "loggia"
     assert _usages(_grid_walls(fake_clock), (), (sink, washer, shower), fake_clock)[1] == "bathroom"
+    vent = DetectionPx(label="window", box=_box(4000, 0, 4800, 200), confidence=0.8)  # cửa thoáng WC
+    assert _usages(_grid_walls(fake_clock), (), (sink, washer, vent), fake_clock)[1] == "bathroom"
 
 
 def _bedroom_and_side_room(clock: FakeClock) -> list[Wall]:
@@ -977,7 +984,8 @@ def _two_20_m2_rooms(clock: FakeClock) -> list[Wall]:
 
 
 def test_wide_kitchen_or_hall_is_the_living_room_unless_the_level_has_one(fake_clock: FakeClock) -> None:
-    """Tầng chưa có phòng khách: "bếp" 20 m² (dãy tủ bếp) và "sảnh" 20 m² → phòng khách; đã có thì giữ bếp."""
+    """Tầng chưa có phòng khách: "bếp" 20 m² (dãy tủ bếp) → phòng khách; đã có thì giữ bếp. Chữ SẢNH
+    trên bản vẽ không đổi: phòng không tên bên cạnh mới là phòng khách."""
     run = (DetectionPx(label="kitchen_cabinet", box=_box(200, 200, 2600, 800), confidence=0.8),)
     rooms = _rooms_with_texts(_two_20_m2_rooms(fake_clock), (), run, fake_clock)
     assert [(room.usage, room.name) for room in rooms] == [
@@ -986,8 +994,8 @@ def test_wide_kitchen_or_hall_is_the_living_room_unless_the_level_has_one(fake_c
     ]
     hall = (_text("SANH", 7500, 2000),)
     lobby = _rooms_with_texts(_two_20_m2_rooms(fake_clock), hall, (), fake_clock)
-    assert [room.usage for room in lobby] == ["other", "livingRoom"]
-    assert lobby[1].confidence < 1.0  # tên trái chữ trên bản vẽ là suy đoán, không mang tin cậy của chữ
+    assert [room.usage for room in lobby] == ["livingRoom", "corridor"]
+    assert [room.confidence == 1.0 for room in lobby] == [False, True]  # suy đoán không mang tin cậy của chữ
     living = (_text("PHONG KHACH", 7500, 2000),)
     assert _usages(_two_20_m2_rooms(fake_clock), living, run, fake_clock) == ["kitchen", "livingRoom"]
 
@@ -1390,3 +1398,120 @@ def test_gap_closers__main_cluster_is_per_plan_region(fake_clock: FakeClock) -> 
     small = [*_house(fake_clock, 20000, 6000, 3000), _wall(fake_clock, (23000, 500), (23000, 3000))]
     closers = _gap_closers([*big, *small], ())
     assert [[tuple(round(v) for v in p) for p in line.coords] for line in closers] == [[(23000, 500), (23000, -1)]]
+
+
+def _open_plan(clock: FakeClock, *, trusted: bool, name: str = "PHONG KHACH") -> list[tuple[str, float]]:
+    """Tên và diện tích (m²) các phòng của không gian mở 10 x 5 m, tường cụt 1 m ở x = 6000 (khe 4 m), chữ ghi
+    "`name` / S = 28,9 m²" bên trái và "HANH LANG" bên phải."""
+    walls = [
+        _wall(clock, (0, 0), (10000, 0)),
+        _wall(clock, (10000, 0), (10000, 5000)),
+        _wall(clock, (10000, 5000), (0, 5000)),
+        _wall(clock, (0, 5000), (0, 0)),
+        _wall(clock, (6000, 0), (6000, 1000)),
+    ]
+    texts = [_text(name, 2500, 2500), _text("S = 28,9 m²", 2500, 2720), _text("HANH LANG", 8000, 2500)]
+    rooms = build_rooms(
+        walls, (), texts, level_id=LEVEL_ID, scaling=_IDENTITY, clock=clock, dropped=Counter(), scale_trusted=trusted
+    )
+    return [(room.name, round(room.area_m2, 1)) for room in rooms]
+
+
+def test_build_rooms__printed_area_splits_an_opening_wider_than_the_limit(fake_clock: FakeClock) -> None:
+    """PHONG-01: khe 4 m không vách, số ghi chỉ đúng tường cụt nên tách khách | hành lang; tỉ lệ đoán thì số ghi không
+    so được với mm nên giữ một phòng."""
+    assert _open_plan(fake_clock, trusted=True) == [("phòng khách", 30.0), ("hành lang", 20.0)]
+    assert _open_plan(fake_clock, trusted=False) == [("phòng khách", 50.0)]
+
+
+def test_build_rooms__axes_divide_only_a_sheet_that_prints_areas(fake_clock: FakeClock) -> None:
+    """Hai tên trong một không gian, vách dừng ở trục: tờ ghi diện tích từng phòng thì cắt theo trục, tờ không ghi
+    hay chỉ hai trục (căn hộ, bench-3d syn-can-ho-4pn) thì giữ một phòng."""
+    ends = [(0, 0), (10000, 0), (10000, 9000), (0, 9000), (0, 0)]
+    walls = [_wall(fake_clock, a, b) for a, b in itertools.pairwise(ends)]
+    walls += [_wall(fake_clock, (9600, 4000), (10000, 4000)), _wall(fake_clock, (10000, 0), (13000, 0))]
+    walls += [_wall(fake_clock, (13000, 0), (13000, 4000)), _wall(fake_clock, (13000, 4000), (10000, 4000))]
+    names = [_text("PHONG KHACH", 3000, 2000), _text("PHONG AN", 3000, 6500), _text("KHO", 11500, 2000)]
+    axes = [shapely.LineString([(-1000, y), (14000, y)]) for y in (0, 4000, 9000)]
+    counts = []
+    printed = [*names, _text("S = 11,3 m²", 11500, 2220)]
+    for texts, grid in ((names, axes), (printed, axes), (printed, axes[1:])):
+        rooms = build_rooms(
+            walls, (), texts, level_id=LEVEL_ID, scaling=_IDENTITY, clock=fake_clock, dropped=Counter(), axes=grid
+        )
+        counts.append(sorted(room.name for room in rooms))
+    assert counts == [["kho", "phòng khách"], ["kho", "phòng khách", "phòng ăn"], ["kho", "phòng khách"]]
+
+
+def test_build_rooms__unknown_name_over_a_printed_area_is_a_room(fake_clock: FakeClock) -> None:
+    """Tên OCR đọc hỏng nhưng có dòng diện tích ngay dưới vẫn tách được phòng; ký hiệu cửa "D3" thì không."""
+    assert [area for _, area in _open_plan(fake_clock, trusted=True, name="QHI OG OHY")] == [30.0, 20.0]
+    assert [area for _, area in _open_plan(fake_clock, trusted=True, name="D3")] == [50.0]
+
+
+def test_open_space_labels__named_upper_hall_is_not_a_living_room() -> None:
+    """Sảnh tầng, hành lang đọc từ chữ rộng 38 m² giữ tên; hành lang suy đoán cùng cỡ là phòng khách như cũ."""
+    outline = [Point(x=0, y=0), Point(x=7600, y=0), Point(x=7600, y=5000), Point(x=0, y=5000)]
+    hall, plain = RoomLabel("corridor", "sảnh tầng"), RoomLabel("corridor", "hành lang")
+    assert _open_space_labels([hall], [outline], [38.0], read_level=True, texted=[True]) == [hall]
+    assert _open_space_labels([plain], [outline], [38.0], read_level=True) == [RoomLabel("livingRoom", "phòng khách")]
+    assert _open_space_labels([plain], [outline], [38.0], read_level=True, texted=[True]) == [plain]
+
+
+def test_open_space_labels__roof_level_has_no_living_room() -> None:
+    """Tầng tum: chữ sân thượng nằm ngoài mọi vùng thì phòng không tên lớn nhất nhận nó; đã có hay không còn phòng
+    không tên thì thôi, không phòng nào thành phòng khách."""
+    terrace, kho = RoomLabel("loggia", "sân thượng vườn"), RoomLabel("utility", "kho")
+    pair, areas = [_SQUARE, _SQUARE], [58.0, 20.0]
+    assert _open_space_labels([None, None], pair, areas, read_level=True, terrace=terrace) == [terrace, None]
+    assert _open_space_labels([None, terrace], pair, areas, read_level=True, terrace=terrace) == [None, terrace]
+    assert _open_space_labels([kho, kho], pair, areas, read_level=True, terrace=terrace) == [kho, kho]
+
+
+def test_seeded_outlines__slanted_hull_side_is_no_evidence() -> None:
+    """Nhà chữ L: phía dưới nhãn chỉ có cạnh xiên của biên bao → phòng dừng ở đường trục; không trục nào phía
+    đó thì không mọc (can08 tầng 2: lô gia 35 m² tràn ra sân); tờ không có lưới trục thì cạnh xiên tính như lan can."""
+    corners = [(0, 0), (9000, 0), (9000, 3000), (5000, 3000), (5000, 9000), (0, 9000), (0, 0)]
+    lines = [shapely.LineString(edge) for edge in itertools.pairwise(corners)]
+    lines[2] = shapely.LineString([(5000, 1000), (9000, 1000)])
+    lines[3] = shapely.LineString([(5000, 0), (5000, 9000)])
+    label, centre = [RoomLabel("loggia", "lô gia")], [Point(x=7000, y=1800)]
+    axis = shapely.LineString([(0, 2800), (9000, 2800)])
+    (grown,) = _seeded_outlines(lines, [], label, centre, [axis])
+    assert shapely.Polygon([(p.x, p.y) for p in grown]).bounds == (5000, 1000, 9000, 2800)
+    assert _seeded_outlines(lines, [], label, centre, [shapely.LineString([(0, 500), (9000, 500)])]) == []
+    assert len(_seeded_outlines(lines, [], label, centre)) == 1
+
+
+def test_squared__drops_the_wedge_behind_a_slanted_open_side() -> None:
+    """Ban công hình thang do phép đóng nối chéo: bỏ mẩu tam giác; cạnh xiên có tường thật thì giữ."""
+    face = shapely.Polygon([(0, 0), (6000, 0), (6000, 1200), (1500, 1200)])
+    assert _squared(face, shapely.Polygon()).bounds == (1500, 0, 6000, 1200)
+    assert _squared(face, shapely.LineString([(0, 0), (1500, 1200)]).buffer(100)) is face
+
+
+def test_whole_labels__inner_ocr_box_is_not_a_second_room() -> None:
+    """OCR trả "BEP" nằm trong hộp "BEP + AN": chỉ nhãn rộng còn; hộp cạnh nhau giữ cả hai."""
+    wide = TextPx(text="BEP + AN", box=BoxPx(x_min=0, y_min=0, x_max=900, y_max=200), confidence=0.9, span_px=None)
+    inner = TextPx(text="BEP", box=BoxPx(x_min=10, y_min=10, x_max=300, y_max=190), confidence=0.9, span_px=None)
+    apart = TextPx(text="WC", box=BoxPx(x_min=2000, y_min=0, x_max=2300, y_max=200), confidence=0.9, span_px=None)
+    texts = [wide, inner, apart]
+    labels = [match_room_label(text.text) for text in texts]
+    assert _whole_labels(texts, labels) == [labels[0], None, labels[2]]
+
+
+def test_indoor_drying__walls_and_a_window_make_it_a_room() -> None:
+    """Giặt + phơi kín tường, có cửa sổ → phòng trong nhà; không cửa sổ hay hở tường → vẫn ngoài trời."""
+    yard = RoomLabel("loggia", "giặt + phơi")
+    window = DetectionPx(label="window", box=_box(1000, 0, 2000, 200), confidence=0.9)
+    assert _indoor_drying([yard], [_SQUARE], [1.0], [window], _IDENTITY) == [RoomLabel("utility", "giặt + phơi")]
+    assert _indoor_drying([yard], [_SQUARE], [0.4], [window], _IDENTITY) == [yard]
+    assert _indoor_drying([yard], [_SQUARE], [1.0], [], _IDENTITY) == [yard]
+
+
+def test_room_seeds__one_note_belongs_to_one_name() -> None:
+    """OCR trả hai hộp chồng nhau cho một tên: dòng diện tích chỉ thuộc nhãn đọc được, rộng hơn."""
+    long = TextPx(text="P. NGU ONG BA", box=BoxPx(x_min=0, y_min=0, x_max=900, y_max=200), confidence=0.9, span_px=None)
+    texts = [_text("P. NGU", 250, 100), long, _text("S = 14,9 m²", 450, 320)]
+    seeds = _room_seeds(texts, [match_room_label(text.text) for text in texts], _IDENTITY)
+    assert [(seed.centre.x, seed.m2) for seed in seeds] == [(450, 14.9)]

@@ -128,6 +128,52 @@ def test_title_block_lands_in_machine() -> None:
     assert guess.machine["titleBlock"]["owner"]["value"] == "ÔNG NGUYỄN VĂN AN"
 
 
+def _strip_page(strip: list[tuple[float, float, float, float]], *captions: str) -> PageReading:
+    """Tờ 2000x1200: mặt bằng tầng 1 bên trái, các khung `strip` ở cột khung tên bên phải, mang các dòng `captions`."""
+    texts = [line("MẶT BẰNG TẦNG 1", (500, 1100, 900, 1150)), line("PHÒNG KHÁCH", (500, 500, 620, 520))]
+    x, y = strip[0][0] + 20, strip[0][1] + 20
+    texts += [line(text, (x, y + 40 * i, x + 200, y + 40 * i + 20)) for i, text in enumerate(captions)]
+    return PageReading((2000, 1200), [((0, 0, 1550, 1200), 0.9), *((box, 0.9) for box in strip)], texts)
+
+
+_CAPTIONS: Final = ("±0.000", "CHỦ ĐẦU TƯ", "HẠNG MỤC", "TỶ LỆ", "TÊN BẢN VẼ", "MẶT BẰNG TẦNG 1")
+_COLUMN: Final = [(1560.0, 0.0, 1990.0, 800.0), (1562.0, 800.0, 1990.0, 1000.0), (1560.0, 1000.0, 1988.0, 1200.0)]
+
+
+@pytest.mark.parametrize("strip", [_COLUMN, _COLUMN[:1]])
+def test_title_block_column_is_not_a_view(strip: list[tuple[float, float, float, float]]) -> None:
+    """Cột khung tên, tách làm mấy khung cũng vậy, không thành mặt bằng thứ hai của tầng 1."""
+    (guess,) = guess_views([_strip_page(strip, *_CAPTIONS)])
+    assert (guess.kind, guess.storey_no, guess.machine["questions"]) == ("plan", 1, [])
+    assert guess.machine["titleBlock"] == {}  # vẫn đọc khung tên từ chữ cả trang, ở đây không ô nào có giá trị
+
+
+def test_title_block_row_at_the_bottom_is_not_a_view() -> None:
+    """Dải khung tên nằm ngang ở đáy tờ cũng bị bỏ."""
+    texts = [line("MẶT BẰNG TẦNG 1", (500, 900, 900, 950))]
+    texts += [line(text, (100 + 300 * i, 1100, 280 + 300 * i, 1120)) for i, text in enumerate(_CAPTIONS)]
+    row = [((0.0, 1040.0, 900.0, 1200.0), 0.9), ((900.0, 1040.0, 2000.0, 1200.0), 0.9)]
+    assert len(guess_views([PageReading((2000, 1200), [((0, 0, 2000, 1030), 0.9), *row], texts)])) == 1
+
+
+@pytest.mark.parametrize(
+    ("box", "captions"),
+    [
+        ((1560.0, 0.0, 1990.0, 1200.0), ("MẶT CẮT A-A", "TỶ LỆ", "+3.600")),  # hình vẽ hẹp ở mép, một nhãn
+        ((900.0, 0.0, 1300.0, 1200.0), _CAPTIONS),  # nằm giữa tờ, không phải cột mép
+        ((1300.0, 0.0, 1990.0, 1200.0), _CAPTIONS),  # rộng hơn 30 % tờ: hình vẽ liền khung tên
+    ],
+)
+def test_other_views_beside_the_plan_are_kept(
+    box: tuple[float, float, float, float], captions: tuple[str, ...]
+) -> None:
+    """Chỉ cột hẹp ở mép có nhiều nhãn khung tên mới bị bỏ; hình vẽ khác giữ nguyên."""
+    page = _strip_page([box], *captions)
+    others = [((0.0, 0.0, 850.0, 1200.0), 0.9), ((1320.0, 0.0, 1990.0, 1200.0), 0.9)] if box[0] == 900.0 else []
+    boxes = [*others, (box, 0.9)] if others else page.boxes
+    assert len(guess_views([PageReading(page.size, boxes, page.texts)])) == len(boxes)
+
+
 def test_plan_titles_give_storeys() -> None:
     """Ba trang "MẶT BẰNG TẦNG 1/2/3" → mặt bằng, tầng 1/2/3; tên hình lên `titleText`."""
     pages = [plan_page(f"MẶT BẰNG TẦNG {n}") for n in (1, 2, 3)]

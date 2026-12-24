@@ -811,6 +811,10 @@
       "CleanStr": {
         "type": "string"
       },
+      "Colour": {
+        "pattern": "^#[0-9a-f]{6}$",
+        "type": "string"
+      },
       "CompleteSetBody": {
         "additionalProperties": false,
         "description": "Thân N56; `setId` chỉ để guard W21 so với đường.",
@@ -2099,6 +2103,159 @@
           "items"
         ],
         "title": "DimensionStringsOut",
+        "type": "object"
+      },
+      "DocumentLookOut": {
+        "additionalProperties": false,
+        "description": "Màu và vật liệu mặt ngoài đọc từ hồ sơ (MAU-01); trường vắng = hồ sơ không cho biết. Chỉ đọc.",
+        "properties": {
+          "baseColor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Colour"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseMaterial": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stone",
+                  "concrete"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basematerial"
+          },
+          "frame": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dark",
+                  "white",
+                  "wood"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame"
+          },
+          "railing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "glass",
+                  "iron",
+                  "baluster",
+                  "wood"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Railing"
+          },
+          "roofColor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Colour"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shutters": {
+            "default": false,
+            "title": "Shutters",
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "image",
+              "text",
+              "both"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "am-ap",
+                  "hien-dai-sang",
+                  "go-am",
+                  "toi-gian",
+                  "sang-trong-toi",
+                  "dong-duong"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style"
+          },
+          "wallColor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Colour"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wallMaterial": {
+            "anyOf": [
+              {
+                "enum": [
+                  "plaster",
+                  "stone",
+                  "concrete"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wallmaterial"
+          },
+          "woodColor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Colour"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "woodSlats": {
+            "default": false,
+            "title": "Woodslats",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "DocumentLookOut",
         "type": "object"
       },
       "DoorOut": {
@@ -6957,7 +7114,7 @@
       },
       "ProjectSettingsBodyIn": {
         "additionalProperties": false,
-        "description": "Thân của N6: mọi trường bắt buộc trừ `notes` (vắng = xoá ghi chú, PUT thay thế), `sceneStyle`, `separateUnits`.\n\n`sceneStyle` (FE3D-B2) khác `notes`: vắng = **giữ** giá trị đang lưu (client cũ không biết trường này\nkhông xoá mất phong cách người khác đã chọn); `null` = xoá về mặc định của FE.\n`detectFurniture` (QT-FURN-TOGGLE) cũng vắng = giữ; có hiệu lực từ lượt pipeline sau.\n`separateUnits` (UX-R2 K34) cũng vậy: vắng = giữ giá trị đang lưu; chỉ nhận `true`/`false`.\n`houseType` (K19) theo đúng luật của `sceneStyle`: vắng = giữ, `null` = xoá về \"chưa chọn\".",
+        "description": "Thân của N6: mọi trường bắt buộc trừ `notes` (vắng = xoá ghi chú, PUT thay thế), `sceneStyle`, `separateUnits`.\n\n`sceneStyle` (FE3D-B2) khác `notes`: vắng = **giữ** giá trị đang lưu (client cũ không biết trường này\nkhông xoá mất phong cách người khác đã chọn); `null` = xoá về mặc định của FE.\n`detectFurniture` (QT-FURN-TOGGLE) cũng vắng = giữ; có hiệu lực từ lượt pipeline sau.\n`separateUnits` (UX-R2 K34) cũng vậy: vắng = giữ giá trị đang lưu; chỉ nhận `true`/`false`.\n`houseType` (K19) theo đúng luật của `sceneStyle`: vắng = giữ, `null` = xoá về \"chưa chọn\".\n`useDocumentLook` (MAU-01) theo luật của `separateUnits`: vắng = giữ, chỉ nhận `true`/`false`.",
         "properties": {
           "buildingType": {
             "enum": [
@@ -7053,6 +7210,11 @@
             "minimum": 1.0,
             "title": "Snaptolerancemm",
             "type": "integer"
+          },
+          "useDocumentLook": {
+            "default": true,
+            "title": "Usedocumentlook",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7067,7 +7229,7 @@
       },
       "ProjectSettingsOut": {
         "additionalProperties": false,
-        "description": "Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle`, `houseType` NULL → vắng (W2).",
+        "description": "Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle`, `houseType`, `documentLook` NULL → vắng (W2).",
         "properties": {
           "buildingType": {
             "title": "Buildingtype",
@@ -7084,6 +7246,16 @@
           "detectFurniture": {
             "title": "Detectfurniture",
             "type": "boolean"
+          },
+          "documentLook": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentLookOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "houseType": {
             "anyOf": [
@@ -7134,6 +7306,11 @@
           "snapToleranceMm": {
             "title": "Snaptolerancemm",
             "type": "integer"
+          },
+          "useDocumentLook": {
+            "default": true,
+            "title": "Usedocumentlook",
+            "type": "boolean"
           }
         },
         "required": [

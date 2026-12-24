@@ -15,6 +15,8 @@ Luật:
  * Mặt cắt máy xếp chắc (>= `NOT_PLAN_SURE`) và đọc được từ `_SIDE_MIN_LEVELS` cốt là nguồn cốt thứ hai của cả bộ
    (NHA-04): không cần người đánh dấu. Nó không đổi số tầng nhưng đổi cốt/chiều cao, và qua đó có thể hạ độ
    tin tầng và sinh `STOREY_CONFLICT` cho hai hình cùng một tầng (NO-590). Mặt đứng chưa vào (`_SIDE_KINDS`).
+ * Cột hay dải khung tên ở mép trang (ghi chú, ký hiệu, ô tên bản vẽ) không phải hình: nó lặp lại tên và cốt của hình
+   chính nên trước đây thành mặt bằng thứ hai, thứ ba của cùng tầng (`_without_title_strip`).
  * Trang chưa đọc chữ (OCR hỏng/hết giờ) hay hình không có chữ: loại "other", độ tin 0, câu hỏi `NO_TEXT`.
  * Loại `cover` của K-14 không có trên dây: ra "other" (lý do giữ trong `machine`).
 """
@@ -37,7 +39,7 @@ from packages.domain.drawing_set.proposal import (
 )
 from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.storeys import StoreyLabel
-from packages.domain.drawing_set.title_block import TitleBlock, read_title_block
+from packages.domain.drawing_set.title_block import TitleBlock, caption_kinds, read_title_block
 from packages.domain.drawing_set.titles import Kind, PickedTitle, is_heading, pick_title, sheet_title
 from packages.domain.drawing_set.view_code import view_code
 
@@ -72,6 +74,12 @@ _WIRE_KIND: Final[dict[PageKind, Kind]] = {
 
 _MAIN_VIEW: Final = 0.5
 """Hình chiếm từ nửa trang là hình mà khung tên nói tới; ở tờ nhiều hình, khung tên chỉ ghi tên chung."""
+
+_STRIP_MAX: Final = 0.3
+"""Cột (hay dải) khung tên hẹp hơn mức này theo khổ trang: 0,22 ở mọi tờ arch-kit; hình vẽ chính luôn rộng hơn."""
+_STRIP_ALIGN: Final = 0.01
+"""Hai khung cùng cột khi hai mép lệch nhau không quá 1 % khổ trang."""
+_STRIP_CAPTIONS: Final = 3
 
 type Box = tuple[float, float, float, float]
 
@@ -168,10 +176,32 @@ def _area_ratio(box: Box, size: tuple[int, int]) -> float:
     return max(0.0, width) * max(0.0, height) / (size[0] * size[1])
 
 
+def _without_title_strip(boxes: list[tuple[Box, float]], page: PageReading) -> list[tuple[Box, float]]:
+    """Bỏ các khung của cột (dải) khung tên: các khung thẳng hàng nhau, hẹp, nằm sát mép ngoài mọi khung khác, chữ
+    của cả cột có từ `_STRIP_CAPTIONS` nhãn khung tên, và trên trang còn một hình lớn hơn cả cột."""
+    for axis in (0, 1):
+        span = page.size[axis]
+        slack = _STRIP_ALIGN * span
+        for edge, _ in boxes:
+            low, high = edge[axis], edge[axis + 2]
+            strip = [b for b, _ in boxes if abs(b[axis] - low) <= slack and abs(b[axis + 2] - high) <= slack]
+            rest = [b for b, _ in boxes if b not in strip]
+            outside = all(b[axis + 2] <= low + slack for b in rest) or all(b[axis] >= high - slack for b in rest)
+            if not rest or high - low > _STRIP_MAX * span or not outside:
+                continue
+            area = sum(_area_ratio(b, page.size) for b in strip)
+            texts = [text for text in page.texts if any(_contains(b, text) for b in strip)]
+            if max(_area_ratio(b, page.size) for b in rest) > area and caption_kinds(texts) >= _STRIP_CAPTIONS:
+                return [item for item in boxes if item[0] in rest]
+    return boxes
+
+
 def _views(index: int, page: PageReading) -> list[_View]:
-    """Các hình của một trang; khung < `VIEW_MIN_AREA` bị bỏ; không còn khung nào → một khung cả trang (độ chắc 0)."""
+    """Các hình của một trang; khung < `VIEW_MIN_AREA` và cột khung tên bị bỏ; không còn khung nào → một khung cả
+    trang (độ chắc 0)."""
     width, height = page.size
     boxes = [(box, score) for box, score in page.boxes if _area_ratio(box, page.size) >= VIEW_MIN_AREA]
+    boxes = _without_title_strip(boxes, page)
     boxes = boxes or [((0.0, 0.0, float(width), float(height)), 0.0)]
     texts = assign_texts([b for b, _ in boxes], page.texts)
     return [

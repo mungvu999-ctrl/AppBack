@@ -71,6 +71,7 @@ class ProjectSettingsBodyIn(WireRequest):
     `detectFurniture` (QT-FURN-TOGGLE) cũng vắng = giữ; có hiệu lực từ lượt pipeline sau.
     `separateUnits` (UX-R2 K34) cũng vậy: vắng = giữ giá trị đang lưu; chỉ nhận `true`/`false`.
     `houseType` (K19) theo đúng luật của `sceneStyle`: vắng = giữ, `null` = xoá về "chưa chọn".
+    `useDocumentLook` (MAU-01) theo luật của `separateUnits`: vắng = giữ, chỉ nhận `true`/`false`.
     """
 
     building_type: BuildingType
@@ -83,6 +84,7 @@ class ProjectSettingsBodyIn(WireRequest):
     detect_furniture: StrictBool | None = None
     separate_units: Annotated[bool, Field(strict=True)] = False
     house_type: HouseType | None = None
+    use_document_look: Annotated[bool, Field(strict=True)] = True
 
 
 class ProjectSettingsWriteIn(WireRequest):
@@ -95,8 +97,28 @@ class ProjectSettingsWriteIn(WireRequest):
     body: ProjectSettingsBodyIn
 
 
+type Colour = Annotated[str, StringConstraints(pattern=r"^#[0-9a-f]{6}$")]
+
+
+class DocumentLookOut(WireModel):
+    """Màu và vật liệu mặt ngoài đọc từ hồ sơ (MAU-01); trường vắng = hồ sơ không cho biết. Chỉ đọc."""
+
+    source: Literal["image", "text", "both"]
+    style: SceneStyle | None = None
+    wall_color: Colour | None = None
+    wall_material: Literal["plaster", "stone", "concrete"] | None = None
+    roof_color: Colour | None = None
+    base_color: Colour | None = None
+    base_material: Literal["stone", "concrete"] | None = None
+    wood_color: Colour | None = None
+    wood_slats: bool = False
+    shutters: bool = False
+    frame: Literal["dark", "white", "wood"] | None = None
+    railing: Literal["glass", "iron", "baluster", "wood"] | None = None
+
+
 class ProjectSettingsOut(WireModel):
-    """Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle`, `houseType` NULL → vắng (W2)."""
+    """Cài đặt đã lưu kèm `revision`; `notes`, `sceneStyle`, `houseType`, `documentLook` NULL → vắng (W2)."""
 
     revision: int
     building_type: str
@@ -109,10 +131,12 @@ class ProjectSettingsOut(WireModel):
     detect_furniture: bool
     separate_units: bool = False
     house_type: str | None = None
+    use_document_look: bool = True
+    document_look: DocumentLookOut | None = None
 
     @classmethod
-    def of(cls, value: ProjectSettingsValue) -> "ProjectSettingsOut":
-        """Dựng response từ giá trị đọc được; `Decimal` → `float` (số JSON)."""
+    def of(cls, value: ProjectSettingsValue, look: dict[str, Any] | None) -> "ProjectSettingsOut":
+        """Dựng response từ giá trị đọc được và `look` (JSONB `drawing_sets.appearance`); `Decimal` → `float`."""
         return cls(
             revision=value.revision,
             building_type=value.building_type,
@@ -125,4 +149,6 @@ class ProjectSettingsOut(WireModel):
             detect_furniture=value.detect_furniture,
             separate_units=value.separate_units,
             house_type=value.house_type,
+            use_document_look=value.use_document_look,
+            document_look=None if look is None else DocumentLookOut.model_validate(look),
         )

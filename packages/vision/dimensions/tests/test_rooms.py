@@ -77,7 +77,7 @@ def test_room_label_key_separators(text: str, key: str) -> None:
     [
         ("PHONG NGU 1", RoomLabel("bedroom", "phòng ngủ 1")),
         ("P.KHACH", RoomLabel("livingRoom", "phòng khách")),
-        ("WC", RoomLabel("bathroom", "phòng tắm")),
+        ("WC", RoomLabel("bathroom", "WC")),
         ("BẾP", RoomLabel("kitchen", "bếp")),
         ("Phòng ngủ", RoomLabel("bedroom", "phòng ngủ")),
         (unicodedata.normalize("NFD", "Phòng ngủ"), RoomLabel("bedroom", "phòng ngủ")),
@@ -94,7 +94,7 @@ def test_room_label_key_separators(text: str, key: str) -> None:
     ],
 )
 def test_match_room_label_table(text: str, expected: RoomLabel | None) -> None:
-    """Khớp nguyên khoá hoặc khoá bỏ khoảng trắng; không khớp chuỗi con; tên lấy từ bộ FE, không chép chữ OCR."""
+    """Khớp nguyên khoá hoặc khoá bỏ khoảng trắng; không khớp chuỗi con; tên lấy từ bảng, không chép chữ OCR."""
     assert match_room_label(text) == expected
 
 
@@ -105,26 +105,26 @@ def test_match_room_label_table(text: str, expected: RoomLabel | None) -> None:
         ("PHONG NCU", RoomLabel("bedroom", "phòng ngủ")),
         ("FHONG NOU", RoomLabel("bedroom", "phòng ngủ")),
         ("PHONG NO MRSFER", RoomLabel("bedroom", "phòng ngủ")),
-        ("PHONG NGU MASTER", RoomLabel("bedroom", "phòng ngủ")),
-        ("PHONG CON GA", RoomLabel("bedroom", "phòng ngủ")),
+        ("PHONG NGU MASTER", RoomLabel("bedroom", "phòng ngủ master")),
+        ("PHONG CON GA", RoomLabel("bedroom", "phòng ngủ con gái")),
         ("P.Ngi 1", RoomLabel("bedroom", "phòng ngủ 1")),
         ("NGU01", RoomLabel("bedroom", "phòng ngủ 01")),
-        ("Phong ngu 1 + WC", RoomLabel("bedroom", "phòng ngủ 1")),
+        ("Phong ngu 1 + WC", RoomLabel("bedroom", "phòng ngủ 1 + WC")),
         ("FHONG KHICH", RoomLabel("livingRoom", "phòng khách")),
-        ("PHONG KHACH, BEP & AN", RoomLabel("livingRoom", "phòng khách")),
+        ("PHONG KHACH, BEP & AN", RoomLabel("livingRoom", "phòng khách + bếp + ăn")),
         ("KHACH BEP", RoomLabel("livingRoom", "phòng khách")),
-        ("Phong bep + an", RoomLabel("kitchen", "bếp")),
-        ("WC02", RoomLabel("bathroom", "phòng tắm 02")),
-        ("Phong ve sinh", RoomLabel("bathroom", "phòng tắm")),
-        ("TEN SANH", RoomLabel("corridor", "hành lang")),
-        ("TIEN SAN", RoomLabel("corridor", "hành lang")),
+        ("Phong bep + an", RoomLabel("kitchen", "bếp + ăn")),
+        ("WC02", RoomLabel("bathroom", "WC 02")),
+        ("Phong ve sinh", RoomLabel("bathroom", "phòng vệ sinh")),
+        ("TEN SANH", RoomLabel("corridor", "tiền sảnh")),
+        ("TIEN SAN", RoomLabel("corridor", "tiền sảnh")),
         ("LOGOA", RoomLabel("loggia", "lô gia")),
         ("Logis 2", RoomLabel("loggia", "lô gia 2")),
         ("BAN CONG", RoomLabel("loggia", "lô gia")),
-        ("Son Phoi", RoomLabel("loggia", "lô gia")),
-        ("SAN PHOI", RoomLabel("loggia", "lô gia")),
-        ("Giat phoi 2", RoomLabel("loggia", "lô gia 2")),
-        ("HONG THAY BO", RoomLabel("utility", "phòng kỹ thuật")),
+        ("Son Phoi", RoomLabel("loggia", "sân phơi")),
+        ("SAN PHOI", RoomLabel("loggia", "sân phơi")),
+        ("Giat phoi 2", RoomLabel("loggia", "giặt + phơi 2")),
+        ("HONG THAY BO", RoomLabel("utility", "phòng thay đồ")),
         # Không phải nhãn phòng: đồ đạc, khung tên, chú thích diện tích.
         ("Tu lanh", None),
         ("Ban an 1. 4m", None),
@@ -149,15 +149,15 @@ def test_match_room_label_ocr_misreads(text: str, expected: RoomLabel | None) ->
         ("PHONG THO", RoomLabel("other", "phòng thờ")),
         ("PHONG THO'", RoomLabel("other", "phòng thờ")),
         ("P. THU' GIAN", RoomLabel("other", "phòng thư giãn")),
-        ("P. CHOI / GYM", RoomLabel("other", "phòng chơi")),
+        ("P. CHOI / GYM", RoomLabel("other", "phòng chơi / gym")),
         ("THU VIEN", RoomLabel("other", "thư viện")),
         ("P. LAM VIEC 2", RoomLabel("other", "phòng làm việc 2")),
-        ("SANH NOI", RoomLabel("corridor", "hành lang")),
-        ("GIAT - KHO", RoomLabel("utility", "phòng kỹ thuật")),
-        ("P. GIAT", RoomLabel("utility", "phòng kỹ thuật")),
-        ("SINH HOAT GIA DINH", RoomLabel("livingRoom", "phòng khách")),
-        ("SINH HO CHUNG", RoomLabel("livingRoom", "phòng khách")),
-        ("P. GIUP VIEC", RoomLabel("bedroom", "phòng ngủ")),
+        ("SANH NOI", RoomLabel("corridor", "sảnh nối")),
+        ("GIAT - KHO", RoomLabel("utility", "giặt + kho")),
+        ("P. GIAT", RoomLabel("utility", "phòng giặt")),
+        ("SINH HOAT GIA DINH", RoomLabel("livingRoom", "sinh hoạt gia đình")),
+        ("SINH HO CHUNG", RoomLabel("livingRoom", "sinh hoạt chung")),
+        ("P. GIUP VIEC", RoomLabel("bedroom", "phòng giúp việc")),
         ("XAY THO", None),
         ("TAP", None),
         ("MAY GIAT", None),
@@ -165,7 +165,7 @@ def test_match_room_label_ocr_misreads(text: str, expected: RoomLabel | None) ->
         ("GIẬT CẤP", None),
         ("TRẦN GIẬT CẤP 50", None),
         ("SÂN GIẬT CẤP", None),
-        ("SÂN GIẶT PHƠI", RoomLabel("loggia", "lô gia")),
+        ("SÂN GIẶT PHƠI", RoomLabel("loggia", "sân phơi")),
         ("SÂN THƯỢNG", RoomLabel("loggia", "sân thượng")),
         ("SAN THUONG 2", RoomLabel("loggia", "sân thượng 2")),
         ("SANTHUONG", RoomLabel("loggia", "sân thượng")),
@@ -181,14 +181,23 @@ def test_match_room_label_ocr_misreads(text: str, expected: RoomLabel | None) ->
         ("RA SÂN THƯỢNG", None),
         ("MẶT BẰNG SÂN THƯỢNG", None),
         ("MẶT BẰNG TUM & SÂN THƯỢNG", None),
-        ("SÂN GIẶT", RoomLabel("loggia", "lô gia")),
-        ("GIẶT, PHƠI", RoomLabel("loggia", "lô gia")),
-        (unicodedata.normalize("NFD", "GIẶT + PHƠI"), RoomLabel("loggia", "lô gia")),
-        ("GIAT PHO", RoomLabel("loggia", "lô gia")),
-        ("SANH PHƠI", RoomLabel("loggia", "lô gia")),
+        ("SÂN GIẶT", RoomLabel("loggia", "sân phơi")),
+        ("GIẶT, PHƠI", RoomLabel("loggia", "giặt + phơi")),
+        (unicodedata.normalize("NFD", "GIẶT + PHƠI"), RoomLabel("loggia", "giặt + phơi")),
+        ("GIAT PHO", RoomLabel("loggia", "giặt + phơi")),
+        ("SANH PHƠI", RoomLabel("loggia", "sân phơi")),
         ("HANGSAT", None),
         ("P. ĐA NĂNG", RoomLabel("other", "phòng đa năng")),
         ("ĐÀ NẴNG, VIỆT NAM", None),
+        ("GOC DOC", RoomLabel("other", "góc đọc")),
+        ("P. DOC SACH", RoomLabel("other", "phòng đọc sách")),
+        ("DOC 3% RA SAN", None),
+        ("P. GIAl TRi GIA DiNH", RoomLabel("other", "phòng giải trí gia đình")),
+        ("P. SINH HOaT - TrA", RoomLabel("livingRoom", "phòng sinh hoạt - trà")),
+        ("SANH - P. KHACH", RoomLabel("livingRoom", "sảnh - phòng khách")),
+        ("SANH SAU - KHO", RoomLabel("corridor", "sảnh sau + kho")),
+        ("KHO - PANTRY", RoomLabel("utility", "kho pantry")),
+        ("WQ RIENG", RoomLabel("bathroom", "WC riêng")),
         ("Cauthang2bac6=2h1chstgy", None),
         ("'", None),
     ],
@@ -200,10 +209,82 @@ def test_match_room_label_house_rooms(text: str, expected: RoomLabel | None) -> 
 
 
 def test_every_dictionary_key_matches_its_usage() -> None:
-    """Mọi khoá trong từ điển khớp về đúng công năng và tên chuẩn."""
+    """Mọi khoá trong từ điển khớp về đúng công năng (tên: `test_real_room_names`)."""
     for usage, keys in _KEYS.items():
         for key in keys:
-            assert match_room_label(key) == RoomLabel(usage, ROOM_USAGE_NAMES[usage])
+            label = match_room_label(key)
+            assert label is not None
+            assert label.usage == usage
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Chữ OCR thật của 12 bộ bản vẽ nhà ở (PHONG-01, 23/12/2026).
+        ("PHONG AN", RoomLabel("kitchen", "phòng ăn")),
+        ("BEP + AN", RoomLabel("kitchen", "bếp + ăn")),
+        ("BEP PHU + GlAT", RoomLabel("kitchen", "bếp phụ + giặt")),
+        ("SINH HOAT CHUNG", RoomLabel("livingRoom", "sinh hoạt chung")),
+        ("P. SINH HOAT", RoomLabel("livingRoom", "phòng sinh hoạt")),
+        ("PHoNG KHACH + SANH", RoomLabel("livingRoom", "phòng khách + sảnh")),
+        ("P. NGU ONG BA", RoomLabel("bedroom", "phòng ngủ ông bà")),
+        ("NGU KHACH", RoomLabel("bedroom", "phòng ngủ khách")),
+        ("P. GIURVIEC", RoomLabel("bedroom", "phòng giúp việc")),
+        ("WC CHUNG", RoomLabel("bathroom", "WC chung")),
+        ("WC ONG BAO", RoomLabel("bathroom", "WC ông bà")),
+        ("WC GV", RoomLabel("bathroom", "WC giúp việc")),
+        ("WCKHACH", RoomLabel("bathroom", "WC khách")),
+        ("WC P.N 3", RoomLabel("bathroom", "WC phòng ngủ 3")),
+        ("WC P2", RoomLabel("bathroom", "WC phòng ngủ 2")),
+        ("WC P.LV", RoomLabel("bathroom", "WC phòng làm việc")),
+        ("SANH", RoomLabel("corridor", "sảnh")),
+        ("SANH PHU", RoomLabel("corridor", "sảnh phụ")),
+        ("SANH - SINH HOAT", RoomLabel("corridor", "sảnh - sinh hoạt")),
+        ("THAY DO", RoomLabel("utility", "phòng thay đồ")),
+        ("KHO DO THO", RoomLabel("utility", "kho đồ thờ")),
+        ("KHO + HKT", RoomLabel("utility", "kho")),
+        ("SAN PHO1", RoomLabel("loggia", "sân phơi")),
+        ("SAN PHOI + KY THUAT", RoomLabel("loggia", "sân phơi + kỹ thuật")),
+        ("NHA XE", RoomLabel("other", "nhà xe")),
+        ("GARAGE", RoomLabel("other", "nhà xe")),
+        ("KHU THO", RoomLabel("other", "khu thờ")),
+        ("GIENG TROI", RoomLabel("other", "giếng trời")),
+        ("P. CHOl / GYM", RoomLabel("other", "phòng chơi / gym")),
+        ("KHO1", RoomLabel("utility", "kho 1")),
+        # Đợt hai (PHONG-02).
+        ("P.AN", RoomLabel("kitchen", "phòng ăn")),
+        ("P. NGU / LAM VIEC", RoomLabel("bedroom", "phòng ngủ / làm việc")),
+        ("SANH TUM", RoomLabel("corridor", "sảnh tum")),
+        ("SANH - GIAT", RoomLabel("corridor", "sảnh + giặt")),
+        ("SANH THANG - HANH LANG", RoomLabel("corridor", "sảnh thang - hành lang")),
+        ("GIAN THO", RoomLabel("other", "gian thờ")),
+        ("CUA HANG", RoomLabel("other", "cửa hàng")),
+        ("THONG TANG", RoomLabel("other", "thông tầng")),
+        ("THU VIEN - SINH HOAT", RoomLabel("other", "thư viện - sinh hoạt")),
+        ("HANH LANG LO GIA", RoomLabel("loggia", "hành lang lô gia")),
+        ("GIAT - PHOI", RoomLabel("loggia", "giặt + phơi")),
+        ("SAN PHOI (CO MAI CHE)", RoomLabel("loggia", "sân phơi")),
+        ("SAN THUONG VUON", RoomLabel("loggia", "sân thượng vườn")),
+        ("SAN PERGOLA", RoomLabel("loggia", "sân pergola")),
+        ("SÂN TRỜI", RoomLabel("loggia", "sân trời")),
+        ("SAN TROI", RoomLabel("loggia", "sân trời")),
+        ("VUON TREN MAI", RoomLabel("loggia", "vườn trên mái")),
+        ("MA1 KINH", RoomLabel("loggia", "mái kính")),
+        ("(xuong P. khach)", None),
+        ("GIAN PHOI", None),
+        ("PHONG NGU|2", RoomLabel("bedroom", "phòng ngủ 2")),
+        # Tên "ban công" làm bước ráp mái bỏ phòng khỏi mái dốc nên giữ "lô gia".
+        ("BAN CONG", RoomLabel("loggia", "lô gia")),
+        # Đồ đạc, ghi chú có chữ của phòng.
+        ("BAN THO", None),
+        ("GHE TAM NANG", None),
+        ("CHOT BAO VE", None),
+        ("AN", None),
+    ],
+)
+def test_real_room_names(text: str, expected: RoomLabel | None) -> None:
+    """Phòng mang tên bản vẽ ghi ("PHÒNG ĂN" không thành "bếp"), công năng giữ nguyên."""
+    assert match_room_label(text) == expected
 
 
 def test_name_rooms_example() -> None:
@@ -245,13 +326,13 @@ def test_name_rooms_generated_name_can_collide_with_a_label() -> None:
     [
         ("KITCHEN", RoomLabel("kitchen", "bếp")),
         ("Bedroom", RoomLabel("bedroom", "phòng ngủ")),
-        ("MASTER BEDROOM", RoomLabel("bedroom", "phòng ngủ")),
-        ("STORE", RoomLabel("utility", "phòng kỹ thuật")),
+        ("MASTER BEDROOM", RoomLabel("bedroom", "phòng ngủ master")),
+        ("STORE", RoomLabel("utility", "kho")),
         ("LIVING ROOM", RoomLabel("livingRoom", "phòng khách")),
-        ("DINING", RoomLabel("kitchen", "bếp")),
+        ("DINING", RoomLabel("kitchen", "phòng ăn")),
         ("BALCONY 2", RoomLabel("loggia", "lô gia 2")),
         ("LOGGU", RoomLabel("loggia", "lô gia")),
-        ("PHÒNG CON GÁI", RoomLabel("bedroom", "phòng ngủ")),
+        ("PHÒNG CON GÁI", RoomLabel("bedroom", "phòng ngủ con gái")),
         ("APARTMENT PLAN 2BEDROOMS-61M2", None),
         ("FLOOR PLAN", None),
         ("KITCHENETTE", None),

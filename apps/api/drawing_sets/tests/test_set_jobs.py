@@ -52,8 +52,10 @@ from packages.testing.factories.drawing_sets import make_drawing_set, make_set_f
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.clock import FakeClock
 from packages.testing.fixtures.messaging import queued_payloads
+from packages.vision.appearance.tests.synthetic import cover_page_png
 from packages.vision.preprocess import RgbImage, VisionError, encode_png, load_raster
 from packages.vision.preprocess.tests.synthetic import png_declaring
+from packages.vision.roofs.marks import HouseMarks
 
 Maker = async_sessionmaker[AsyncSession]
 Sent = list[tuple[str, dict[str, Any], float | None]]
@@ -340,6 +342,34 @@ async def test_publish_drawing_set__J01(
         assert (view.kind, view.kind_confidence, view.machine["questions"]) == ("other", 0.0, ["NO_TEXT"])
         assert view.crop == FULL
     assert all(v.target_mode is None for v in views)
+
+
+async def _appearance(maker: Maker, set_id: str) -> dict[str, Any] | None:
+    """Cột `appearance` của bộ, đọc lại bằng session mới."""
+    async with maker() as db:
+        row = (await db.execute(select(DrawingSetRow).where(DrawingSetRow.id == set_id))).scalar_one()
+        look: dict[str, Any] | None = row.appearance
+    return look
+
+
+async def test_publish_stores_the_house_look(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
+) -> None:
+    """MAU-01: ảnh trang đầu của PDF hỏng thì bỏ qua, ảnh phối cảnh ở tệp PNG vẫn cho màu; chữ cho loại lan can. Bộ
+    không chữ không ảnh màu → NULL và vẫn sang màn duyệt."""
+    project_id, set_id, (pdf, png) = await _analyzing_set(db_sessionmaker, local_storage)
+    await put_pages(local_storage, project_id, set_id, pdf, b"not a png")
+    await put_pages(local_storage, project_id, set_id, png, cover_page_png())
+    body = reading_to_json(_two_views("LAN CAN KÍNH H = 1100", "MÁI NGÓI XÁM ĐEN"))
+    await _store_reading(local_storage, project_id, set_id, pdf, 1, body)
+    assert await publish(db_sessionmaker, local_storage, set_id, fake_clock) is True
+    look = await _appearance(db_sessionmaker, set_id)
+    assert look is not None
+    assert (look["source"], look["railing"], look["wallMaterial"]) == ("both", "glass", "plaster")
+
+    _, blank, _ = await _analyzing_set(db_sessionmaker, local_storage)
+    assert await publish(db_sessionmaker, local_storage, blank, fake_clock) is True
+    assert await _appearance(db_sessionmaker, blank) is None
 
 
 async def test_publish_drawing_set__J06(
@@ -668,6 +698,31 @@ async def test_read_drawing_set_roof_lines__J01(
     assert (views[0].machine["roofLines"]["hint"], views[1].machine["roofLines"]) == ("hip", kept)
     assert views[0].machine["questions"] == first.machine["questions"]
     assert sorted(pages) == [0, 0]  # trang 0 của PDF và ảnh PNG, không trang 1 đã có nét
+
+
+async def test_pending_roof_is_read_with_the_levels_of_the_elevations(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hình người duyệt vừa xếp mái được đối chiếu với cốt ghi trên mặt đứng của bộ, như lúc phân tích (MAI-02)."""
+    texts = (_text("+6.900", 10, 10, 60, 30), _text("+6.900", 10, 90, 60, 110), _text(ROOF, 300, 1020, 700, 1100))
+    box = ReadingBox(x0=0, y0=0, x1=PAGE_W, y1=PAGE_H, score=0.9)
+    page0 = reading_to_json(PageReadingDoc(width_px=PAGE_W, height_px=PAGE_H, boxes=(box,), texts=texts, read=True))
+    side, roof, _ = await _roof_set(db_sessionmaker, local_storage, fake_clock, page0=page0)
+    await _forget_roof_lines(db_sessionmaker, [roof.id])
+    async with db_sessionmaker() as db:
+        row = (await db.execute(select(DrawingSetViewRow).where(DrawingSetViewRow.id == side.id))).scalar_one()
+        row.kind = "elevation"
+        await db.commit()
+    seen: list[tuple[float, ...]] = []
+
+    def spy(_image: object, _crop: object, _texts: object, marks: HouseMarks) -> dict[str, Any]:
+        """Thay `roof_sheet`: ghi lại các cốt đối chiếu."""
+        seen.append(marks.levels)
+        return {"status": "noScale"}
+
+    monkeypatch.setattr(analysis, "roof_sheet", spy)
+    assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, roof.set_id) == 1
+    assert seen == [(6900.0,)]
 
 
 async def test_read_drawing_set_roof_lines__J06(

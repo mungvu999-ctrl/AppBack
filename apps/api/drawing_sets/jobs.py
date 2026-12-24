@@ -11,7 +11,8 @@ Worker nhập module này (`discover_jobs`), nên chỉ nhập `packages.*` và 
    làm lưới an toàn (NO-565): lượt đọc mất hẳn (thông điệp mất, worker chết không qua `on_failed`) thì bộ vẫn ra
    màn duyệt không gợi ý thay vì nằm `analyzing` tới chốt treo 15 phút.
 2. `ml.infer.drawing_set.read` (worker `ml`, `apps/ml/drawing_set_read`): tách khung + OCR, ghi kết quả từng trang.
-3. `drawing_set.publish`: phân loại, đề xuất tầng, ghi hình `ai` (`analysis.py`), bộ sang `review`.
+3. `drawing_set.publish`: đọc màu nhà theo hồ sơ (`appearance.py`), phân loại, đề xuất tầng, ghi hình `ai`
+   (`analysis.py`), bộ sang `review`.
 
 Máy chỉ đề xuất (loại, tên, tầng, câu hỏi); không hình nào có đích — người duyệt chọn ở N59 (K-32a §1).
 
@@ -32,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.admin_ml_registry.registry import active_versions
 from apps.api.drawing_sets.analysis import ORIGINAL_MAX_BYTES, publish_set, read_pending_roof_lines
+from apps.api.drawing_sets.appearance import read_look, save_look
 from apps.api.drawing_sets.assembly import ASSEMBLE_EVERY, ASSEMBLE_TASK, assemble_sets
 from apps.api.drawing_sets.errors import ANALYSIS_FAILED
 from apps.api.drawing_sets.lower_roofs import roof_lower_floors
@@ -272,12 +274,14 @@ async def publish(
     sessionmaker: async_sessionmaker[AsyncSession], storage: ObjectStorage, set_id: str, clock: Clock
 ) -> bool:
     """Lõi của `drawing_set.publish`: mọi trang của các tệp `complete` (kể cả trang không dựng được — hình cả trang
-    không gợi ý) → hình máy đề xuất; trả `True` khi bộ đã sang `review`. Bộ không còn `analyzing` → no-op (J06)."""
+    không gợi ý) → hình máy đề xuất và màu nhà theo hồ sơ (MAU-01); trả `True` khi bộ đã sang `review`. Bộ không còn
+    `analyzing` → no-op (J06)."""
     snapshot = await _snapshot(sessionmaker, set_id)
     if snapshot is None:
         return False
     project_id, files = snapshot
     pages = [(f.id, i) for f in files for i in range(f.page_count if f.sniffed_kind == "pdf" else 1)]
+    await save_look(sessionmaker, set_id, await read_look(storage, project_id, set_id, pages))
     return await publish_set(sessionmaker, storage, project_id, set_id, pages, clock)
 
 

@@ -1,0 +1,656 @@
+"""Má cửa: đối chiếu tường và hộp ô mở của mô hình với **mực đậm** của trang trước khi dựng (CUA-01).
+
+Bản vẽ xây dựng tô tường bằng nét bao đậm hay mảng đen, còn kính, cánh lùa, mép hồ bơi, gạch lát là nét mảnh. Mô
+hình không dùng chênh lệch đó nên hộp cửa rộng chỉ ôm một phần khe, có cửa lùa bị bỏ trống, mẩu tường giữa hai cửa lùa
+bị sót (cửa bên cạnh mất chỗ gắn), và mép hồ bơi, lan can thành tường có cửa sổ. Ở đây mặt nạ mực đậm (`_solid_ink`)
+cho biết khe thật nằm giữa hai má nào; nhãn cửa in cạnh ô ("D2", "S1", "K1") sửa loại.
+
+Chỉ chạy trên bản vẽ nét mà mực đậm **tách được** tường với ô mở (đo trên chính tường và hộp của trang): ảnh phối
+màu, tường vẽ hai nét mảnh, cửa sổ tô đặc → trả nguyên đầu vào. Chỉ xét hướng ngang/dọc. Hàm thuần, đơn vị px trang.
+"""
+
+import itertools
+import math
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Final, Literal
+
+import cv2
+import numpy as np
+from numpy.typing import NDArray
+
+from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
+from apps.worker.pipeline_build.residual import PageRaster
+from apps.worker.pipeline_build.swing import read_leaf
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
+
+__all__ = ["settle_openings"]
+
+Mask = NDArray[np.bool_]
+
+_DARK_GRAY: Final = 128
+"""Điểm xám < 128 là mực đen; gạch lát, đường trục vẽ nhạt hơn."""
+_FAINT_GRAY: Final = 200
+"""Nét gạch chéo mảnh bị khử răng cưa còn xám 130-200."""
+_STROKES_PX: Final = (3, 4, 5)
+"""Cỡ nét đậm thử lần lượt: nét mảnh hơn bị phép mở xoá. Lấy cỡ đầu tiên tách được tường với ô mở."""
+_WALL_SOLID_MIN: Final = 0.9
+_OPENING_SOLID_MAX: Final = 0.1
+"""Trang dùng được: trung vị (theo độ dài) phần tường có mực đậm ≥ 90 %, và 90 % số hộp ô mở có ≤ 10 % ở giữa."""
+_MIN_BOXES: Final = 3
+"""Ít hộp hơn thì không đủ căn cứ nói ô mở của trang này là nét mảnh."""
+
+_MIDTONE_MAX: Final = 0.15
+"""Bản vẽ nét: ≤ 15 % điểm trong khung tường có sắc xám 128-230. Đo 108 trang: bản vẽ nét ≤ 0,10, ảnh phối màu (hoạ tiết
+gạch, gỗ cũng ra mực đậm) ≥ 0,20."""
+
+_JAMB_MIN_MM: Final = 60.0
+"""Má tường: mực đậm liền ≥ 60 mm dọc tường (vách mỏng nhất 100); ngắn hơn là chữ, mũi tên, chấm."""
+_GAP_MIN_MM: Final = 600.0
+_GAP_MAX_MM: Final = 6500.0
+"""Khe cửa đọc được: hẹp nhất một cánh 600, rộng nhất cửa lùa bốn cánh 6,5 m."""
+_HINGED_MAX_MM: Final = 2600.0
+"""Cửa hai cánh mở rộng nhất; rộng hơn mà "đọc được cung" là hoa văn gạch, đồ đạc."""
+_DRAWN_MIN: Final = 0.9
+"""Khe có kính/cánh lùa: ≥ 90 % số cột dọc khe có nét trong bề dày tường. Đường trục gạch chấm chỉ phủ 70-85 %."""
+_PANEL_CLEAR_MAX: Final = 0.35
+"""Hàng nét của một tấm lùa để trống nửa khe bên kia (≤ 35 % có nét)."""
+_GLASS_RAILS: Final = 3
+"""Cửa sổ vẽ ≥ 3 nét liền (khung và kính); lan can, bậc thềm chỉ hai nét."""
+_LOOSE: Final = 1.1
+"""Khe dài hơn hộp quá 10 % là hộp ôm thiếu."""
+_MULLION_MM: Final = 70.0
+"""Đố giữa hai bộ cửa; phải hơn `geometry._SPLIT_GAP_MM` (60), không thì bước gộp nhập lại thành một."""
+_WALL_THIN_MAX: Final = 0.1
+"""Tường của mô hình có mực đậm ≤ 10 % chiều dài (không kể khe đã biết) là nét mảnh, không phải tường."""
+_HATCH_PITCH_MM: Final = 400.0
+_HATCH_MIN: Final = 5
+"""Gạch chéo: hàng giữa cắt ≥ 5 nét và mau hơn một nét mỗi 400 mm; kính và cánh lùa chạy dọc nên hầu như không cắt."""
+
+_TAG: Final = re.compile(r"(?:^|[ (])(?:(DT|D)|(S|VK|K|CS))\d{1,2}[A-Z]?\)?$")
+"""Nhãn cửa của bản vẽ Việt Nam: D/Đ cửa đi; S cửa sổ, K/VK vách kính."""
+_TAG_REACH_MM: Final = 1000.0
+_TAG_MIN: Final = 4
+_TAG_AGREE: Final = 0.8
+"""Chỉ tin nhãn khi trang có ≥ 4 nhãn cạnh ô mở và ≥ 80 % khớp loại mô hình đọc: bản vẽ khác quy ước không bị đổi."""
+_SURE: Final = 0.8
+"""Hộp từ ngưỡng tin này trở lên giữ loại của mô hình dù nhãn bên cạnh nói khác (nhãn của ô kề)."""
+_UNTAGGED_MIN: Final = 0.8
+_UNTAGGED_SNUG_MIN: Final = 0.6
+"""Trang gắn nhãn mọi cửa: ô không nhãn, không cánh phải tin từ ngần này (OCR bỏ sót khoảng một phần tư số nhãn). Hộp
+vừa khít hai má, hay khe trống không nét liền, dễ là cửa hơn hộp nằm trên lan can, đường kích thước nên đòi thấp hơn."""
+_SQUARE_MIN: Final = 0.6
+"""Hộp gần vuông (ôm cả cung mở) không đo được khe nên chỉ bỏ khi tin dưới ngần này."""
+_DOOR_INSIDE: Final = 0.8
+"""Hộp cửa gần vuông nằm trong khe từ 80 % bề rộng của nó trở lên thì là cửa của khe ấy."""
+_NOT_OPENING: Final = re.compile(r"LAM ?(?:G|NHOM|DUNG|CHE|BE)|LAN ?CAN")
+"""Chữ ghi ngay trên nét: lam che nắng, lan can — không phải cửa."""
+
+_OPENING_LABELS: Final = frozenset({"door", "double_door", "window"})
+_NEW_CONFIDENCE: Final = 0.5
+"""Ô mở và mẩu tường suy từ mực đậm: tin vừa, để người duyệt thấy."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Band:
+    """Dải tường thẳng trục: `axis` 0 ngang / 1 dọc, tim ở `across`, nửa bề dày `half`, khoảng dọc `[low, high]`."""
+
+    axis: Literal[0, 1]
+    across: float
+    half: float
+    low: float
+    high: float
+
+    @property
+    def length(self) -> float:
+        """Chiều dài dọc tường."""
+        return self.high - self.low
+
+    def at(self, along: float) -> tuple[float, float]:
+        """Điểm trên tim ở toạ độ dọc `along`."""
+        return (along, self.across) if self.axis == 0 else (self.across, along)
+
+    def trimmed(self, share: float) -> "_Band":
+        """Dải bỏ `share` chiều dài ở mỗi đầu."""
+        cut = self.length * share
+        return _Band(self.axis, self.across, self.half, self.low + cut, self.high - cut)
+
+    def halves(self, apart: float = 0.0) -> tuple["_Band", "_Band"]:
+        """Hai nửa dải, cách nhau `apart` px ở giữa."""
+        middle = (self.low + self.high) / 2
+        return replace(self, high=middle - apart / 2), replace(self, low=middle + apart / 2)
+
+    def box(self) -> BoxPx:
+        """Hộp phủ dải."""
+        x0, y0 = self.at(self.low)
+        x1, y1 = self.at(self.high)
+        dx, dy = (0.0, self.half) if self.axis == 0 else (self.half, 0.0)
+        return BoxPx(x_min=max(0.0, x0 - dx), y_min=max(0.0, y0 - dy), x_max=x1 + dx, y_max=y1 + dy)
+
+
+def _box_band(box: BoxPx) -> _Band | None:
+    """Dải của hộp ô mở dẹt; hộp gần vuông (ôm cả cung mở, hay cửa trên tường chéo) không rõ hướng → `None`."""
+    width, height = box.x_max - box.x_min, box.y_max - box.y_min
+    if max(width, height) < 2 * min(width, height):
+        return None
+    if width >= height:
+        return _Band(0, (box.y_min + box.y_max) / 2, height / 2, box.x_min, box.x_max)
+    return _Band(1, (box.x_min + box.x_max) / 2, width / 2, box.y_min, box.y_max)
+
+
+def _wall_band(wall: WallPx) -> _Band | None:
+    """Dải của tường thẳng lệch trục ≤ nửa bề dày; tường chéo/cong → `None` (không đụng tới)."""
+    dx, dy = abs(wall.end.x - wall.start.x), abs(wall.end.y - wall.start.y)
+    if wall.sagitta_px or min(dx, dy) > wall.thickness_px / 2:
+        return None
+    if dx >= dy:
+        low, high = sorted((wall.start.x, wall.end.x))
+        return _Band(0, (wall.start.y + wall.end.y) / 2, wall.thickness_px / 2, low, high)
+    low, high = sorted((wall.start.y, wall.end.y))
+    return _Band(1, (wall.start.x + wall.end.x) / 2, wall.thickness_px / 2, low, high)
+
+
+def _strip(mask: Mask, band: _Band, low: float, high: float, share: float = 0.8) -> Mask:
+    """Mặt nạ cắt theo dải, hàng = ngang tường, cột = dọc tường từ `low` tới `high`; chỉ lấy `share` giữa bề dày."""
+    view = mask if band.axis == 0 else mask.T
+    reach = max(1.0, band.half * share)
+    top, left = max(0, round(band.across - reach)), max(0, round(low))
+    # Dải ngoài trang ra đầu mút âm: kẹp về `top`/`left` để cắt rỗng, không quét ngược từ cuối mảng.
+    bottom, right = max(top, round(band.across + reach) + 1), max(left, round(high) + 1)
+    return view[top:bottom, left:right]
+
+
+def _solid_share(solid: Mask, band: _Band, share: float = 0.8) -> float:
+    """Phần chiều dài dải có mực đậm."""
+    strip = _strip(solid, band, band.low, band.high, share)
+    return float(strip.any(axis=0).mean()) if strip.size else 0.0
+
+
+def _line_drawing(page: PageRaster, walls: Sequence[_Band]) -> bool:
+    """Trang là nét trên giấy trắng (`_MIDTONE_MAX`), đo trong khung bao mọi tường."""
+    spots = [spot for wall in walls for spot in (wall.at(wall.low), wall.at(wall.high))]
+    xs, ys = [x for x, _ in spots], [y for _, y in spots]
+    plan = page.gray[max(0, round(min(ys))) : round(max(ys)) + 1, max(0, round(min(xs))) : round(max(xs)) + 1]
+    return bool(plan.size) and float(((plan >= _DARK_GRAY) & (plan < 230)).mean()) <= _MIDTONE_MAX
+
+
+def _median_share(shares: list[tuple[float, int]]) -> float:
+    """Trung vị phần mực đậm, trọng số = số cột đo được."""
+    half, reached = sum(count for _, count in shares) / 2, 0
+    for share, count in sorted(shares):
+        reached += count
+        if reached >= half:
+            return share
+    return 0.0
+
+
+def _solid_ink(page: PageRaster, walls: Sequence[_Band], boxes: Sequence[_Band]) -> Mask | None:
+    """Mực đậm của trang ở cỡ nét đầu tiên tách được tường với ô mở; không cỡ nào tách được → `None`.
+
+    Tường phủ lên hộp ô mở (mặt nạ mô hình gồm cả cửa sổ) không tính vào phần tường.
+    """
+    if len(boxes) < _MIN_BOXES or not walls or not _line_drawing(page, walls):
+        return None
+    dark = (page.gray < _DARK_GRAY).astype(np.uint8)
+    free = np.ones(page.gray.shape, dtype=np.bool_)
+    for band in boxes:
+        view = free if band.axis == 0 else free.T
+        top, left = max(0, round(band.across - band.half)), max(0, round(band.low))
+        view[top : max(top, round(band.across + band.half) + 1), left : max(left, round(band.high) + 1)] = False
+    for size in _STROKES_PX:
+        solid = np.asarray(cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((size, size), np.uint8)) > 0)
+        shares: list[tuple[float, int]] = []
+        for band in walls:
+            columns = _strip(free, band, band.low, band.high, 0.0).all(axis=0)
+            if columns.any():
+                thick = _strip(solid, band, band.low, band.high).any(axis=0)
+                shares.append((float(thick[columns].mean()), int(columns.sum())))
+        middles = [_solid_share(solid, band.trimmed(0.15)) for band in boxes]
+        if _median_share(shares) >= _WALL_SOLID_MIN and float(np.percentile(middles, 90)) <= _OPENING_SOLID_MAX:
+            return solid
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Reader:
+    """Mọi thứ cần để đọc nét quanh một dải: các mặt nạ mực của trang và tỉ lệ mm/px.
+
+    `lines` là trang chỉ còn mực đen: gạch lát nhạt làm `read_leaf` thấy cung cửa ở cả hai phía.
+    """
+
+    lines: PageRaster
+    dark: Mask
+    faint: Mask
+    solid: Mask
+    mm_per_px: float
+
+    def runs(self, band: _Band, low: float, high: float) -> list[tuple[int, int, bool]]:
+        """Các đoạn `(đầu, cuối, có mực đậm)` nối tiếp dọc dải trong `[low, high]`; mực ngắn hơn má tường tính là hở."""
+        columns = _strip(self.solid, band, low, high).any(axis=0)
+        start = max(0, round(low))
+        shortest = max(2.0, _JAMB_MIN_MM / self.mm_per_px)
+        edges = [0, *(np.flatnonzero(columns[1:] != columns[:-1]) + 1).tolist(), len(columns)]
+        merged: list[tuple[int, int, bool]] = []
+        for left, right in itertools.pairwise(edges):
+            if right == left:
+                continue
+            thick = bool(columns[left]) and right - left >= shortest
+            if merged and merged[-1][2] == thick:
+                merged[-1] = (merged[-1][0], start + right, thick)
+            else:
+                merged.append((start + left, start + right, thick))
+        return merged
+
+    def drawn(self, band: _Band) -> float:
+        """Phần số cột dọc dải có nét đen trong bề dày tường (bỏ 5 % hai đầu)."""
+        trim = band.length * 0.05
+        strip = _strip(self.dark, band, band.low + trim, band.high - trim, 1.0)
+        return float(strip.any(axis=0).mean()) if strip.size else 0.0
+
+    def rails(self, band: _Band) -> int:
+        """Số nét liền chạy suốt khe trong bề dày tường (kính, khung cửa sổ)."""
+        trim = band.length * 0.1
+        strip = _strip(self.dark, band, band.low + trim, band.high - trim, 1.0)
+        rows = np.concatenate(([False], strip.mean(axis=1) >= _DRAWN_MIN)) if strip.size else np.zeros(1, np.bool_)
+        return int(np.count_nonzero(rows[1:] & ~rows[:-1]))
+
+    def hatched(self, band: _Band) -> bool:
+        """Lòng dải tô gạch chéo (lan can xây, bồn cây, mảng tường): hàng giữa cắt đều nhiều nét."""
+        trim = band.length * 0.1
+        strip = _strip(self.faint, band, band.low + trim, band.high - trim, 0.5)
+        if strip.shape[1] < 2:
+            return False
+        inner = strip[strip.mean(axis=1) < _DRAWN_MIN]
+        if not len(inner):
+            return False
+        crossings = float(np.median(np.count_nonzero(inner[:, 1:] & ~inner[:, :-1], axis=1)))
+        return bool(crossings >= max(_HATCH_MIN, strip.shape[1] * self.mm_per_px / _HATCH_PITCH_MM))
+
+    def leaf(self, band: _Band) -> str | None:
+        """Kiểu cánh đọc được trong khe (`swing.read_leaf`): `single`, `double`, `sliding` hay `None`."""
+        found = read_leaf(self.lines, band.at(band.low), band.at(band.high), band.half)
+        return None if found is None else found.kind
+
+    def sliding(self, band: _Band) -> bool:
+        """Hai tấm lùa so le: một hàng nét phủ nửa khe đầu mà trống nửa cuối, và một hàng ngược lại."""
+        trim, middle = band.length * 0.05, (band.low + band.high) / 2
+        first = _strip(self.dark, band, band.low + trim, middle - trim, 1.0)
+        last = _strip(self.dark, band, middle + trim, band.high - trim, 1.0)
+        if not first.size or not last.size:
+            return False
+        ahead, behind = first.mean(axis=1), last.mean(axis=1)
+        front = (ahead >= _DRAWN_MIN) & (behind <= _PANEL_CLEAR_MAX)
+        back = (behind >= _DRAWN_MIN) & (ahead <= _PANEL_CLEAR_MAX)
+        return bool(front.any() and back.any())
+
+    def twin(self, band: _Band) -> bool:
+        """Hai bộ cửa hai cánh liền nhau (cửa bức bàn): mỗi nửa khe đọc được đủ hai cánh, không có nét kính suốt khe."""
+        return self.rails(band) < 2 and all(self.leaf(half) == "double" for half in band.halves())
+
+    def hinged(self, band: _Band) -> bool:
+        """Cửa có cánh mở: đọc được cung và cánh, lòng khe không có nét kính chạy suốt."""
+        if band.length * self.mm_per_px <= _HINGED_MAX_MM and self.leaf(band) in ("single", "double"):
+            return self.rails(band) < 2
+        return self.twin(band)
+
+
+def _gap_of(reader: _Reader, band: _Band) -> tuple[_Band, int]:
+    """Khe hở giữa hai má tường quanh hộp, và số má nằm **sát** hộp (0, 1, 2; cách mép ≤ ¼ rộng + 200 mm).
+
+    Quá nửa hộp nằm trên mực đậm (tường, lan can xây) → 0 má: không phải ô mở.
+    """
+    reach = _GAP_MAX_MM / reader.mm_per_px
+    runs = reader.runs(band, band.low - reach, band.high + reach)
+    free = [(low, high) for low, high, thick in runs if not thick]
+    inside = [min(high, band.high) - max(low, band.low) for low, high in free]
+    if sum(part for part in inside if part > 0) < band.length / 2:
+        return band, 0
+    low, high = free[inside.index(max(inside))]
+    slack = band.length / 4 + 200 / reader.mm_per_px
+    near = int(low > runs[0][0] and band.low - low <= slack) + int(high < runs[-1][1] and high - band.high <= slack)
+    if low <= runs[0][0] or high >= runs[-1][1]:
+        return band, near
+    return _Band(band.axis, band.across, band.half, low, high), near
+
+
+def _same_line(a: _Band, b: _Band) -> bool:
+    """Hai dải cùng hướng, tim cách nhau ≤ nửa bề dày lớn hơn, khoảng dọc giao nhau."""
+    near = a.axis == b.axis and abs(a.across - b.across) <= max(a.half, b.half)
+    return near and min(a.high, b.high) > max(a.low, b.low)
+
+
+def _overlap(a: _Band, b: _Band) -> float:
+    """Phần chồng dọc tường so với dải ngắn hơn; khác đường tường → 0."""
+    return (min(a.high, b.high) - max(a.low, b.low)) / max(1.0, min(a.length, b.length)) if _same_line(a, b) else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Hole:
+    """Một ô mở đang xét: dải, nhãn, độ tin, đã biết hai má tường hay chưa, hộp mô hình có vừa khít hai má không."""
+
+    band: _Band
+    label: str
+    confidence: float
+    jambs: bool
+    snug: bool = False
+
+    def detection(self) -> DetectionPx:
+        """Hộp đưa vào bước dựng."""
+        return DetectionPx.model_validate({"label": self.label, "box": self.band.box(), "confidence": self.confidence})
+
+
+_Note = tuple[Literal["door", "window", "none"], float, float]
+"""Chữ nói về ô mở và tâm hộp chữ (px)."""
+
+
+def _fold(text: str) -> str:
+    """Chữ hoa không dấu (`LAM GỖ` → `LAM GO`)."""
+    plain = "".join(ch for ch in unicodedata.normalize("NFD", text) if not unicodedata.combining(ch))
+    return plain.upper().replace("Đ", "D").strip()
+
+
+def _notes(texts: Sequence[TextPx]) -> list[_Note]:
+    """Chữ nói về ô mở: nhãn cửa đi, nhãn cửa sổ/vách kính, hay chữ "không phải cửa"; kèm tâm hộp chữ (px)."""
+    found: list[_Note] = []
+    for item in texts:
+        text = _fold(item.text)
+        box, tag = item.box, _TAG.search(text)
+        if tag is None and _NOT_OPENING.match(text) is None:
+            continue
+        kind: Literal["door", "window", "none"] = "none" if tag is None else "door" if tag.group(1) else "window"
+        # OCR hay dính nhãn vào chữ bên trái ("BAN CONG (D2"): nhãn nằm ở cuối hộp chữ, rộng cỡ chiều cao chữ.
+        x = (box.x_min + box.x_max) / 2 if tag is None or tag.start() == 0 else box.x_max - (box.y_max - box.y_min) / 2
+        found.append((kind, x, (box.y_min + box.y_max) / 2))
+    return found
+
+
+def _away(band: _Band, x: float, y: float) -> float:
+    """Khoảng cách từ điểm tới hộp của dải (px)."""
+    along, across = (x, y) if band.axis == 0 else (y, x)
+    return math.hypot(max(band.low - along, along - band.high, 0.0), max(abs(across - band.across) - band.half, 0.0))
+
+
+def _claims(holes: Sequence[_Hole], notes: Sequence[_Note], mm_per_px: float) -> dict[int, str]:
+    """Ô mở → loại mà chữ gần nhất nói; mỗi chữ chỉ nói về **một** ô (ô gần nó nhất, ≤ `_TAG_REACH_MM`)."""
+    best: dict[int, tuple[float, str]] = {}
+    for kind, x, y in notes if holes else ():
+        away, index = min((_away(hole.band, x, y), index) for index, hole in enumerate(holes))
+        if away <= _TAG_REACH_MM / mm_per_px and (index not in best or away < best[index][0]):
+            best[index] = (away, kind)
+    return {index: kind for index, (_, kind) in best.items()}
+
+
+def _kind(label: str) -> str:
+    """`door`/`window` của nhãn hộp."""
+    return "window" if label == "window" else "door"
+
+
+def _tagged_page(holes: Sequence[_Hole], notes: Sequence[_Note], mm_per_px: float) -> bool:
+    """Trang ghi nhãn D/S cạnh mỗi ô mở theo quy ước Việt Nam (`_TAG_MIN`, `_TAG_AGREE`)."""
+    tagged = {index: kind for index, kind in _claims(holes, notes, mm_per_px).items() if kind != "none"}
+    agree = sum(_kind(holes[index].label) == kind for index, kind in tagged.items())
+    return len(tagged) >= _TAG_MIN and agree >= _TAG_AGREE * len(tagged)
+
+
+def _tagged_label(hole: _Hole, kind: str | None, tagged: bool, reader: _Reader) -> str | None:
+    """Nhãn của ô kém tin sau khi đọc chữ `kind` cạnh nó và nét trong khe; `None` = không phải ô mở.
+
+    Trang gắn nhãn cho mọi cửa (`tagged`) mà ô không có nhãn, không đọc được cánh hay kính nào → lan can, bậc thềm.
+    Chữ chỉ đổi loại khi nét trong khe không trái: kính ≥ `_GLASS_RAILS` nét, cửa đi ít hơn (nhãn hay là của ô kề).
+    Không chữ nào nói thì nét quyết: đủ nét kính, không tấm lùa so le → cửa sổ (mô hình hay cho hai hộp chồng nhau).
+    """
+    if kind == "none":
+        return None
+    sliding, rails = reader.sliding(hole.band), reader.rails(hole.band)
+    enough = _UNTAGGED_MIN if rails and not hole.snug else _UNTAGGED_SNUG_MIN
+    if tagged and kind is None and not sliding and rails < _GLASS_RAILS and hole.confidence < enough:
+        return None
+    if tagged and kind == ("window" if rails >= _GLASS_RAILS else "door"):
+        return hole.label if kind == _kind(hole.label) else kind
+    if rails >= _GLASS_RAILS and not sliding and kind != "door":
+        return "window"
+    return "door" if sliding and hole.label == "window" else hole.label
+
+
+def _follow_tags(holes: Sequence[_Hole], notes: Sequence[_Note], tagged: bool, reader: _Reader) -> list[_Hole]:
+    """Sửa loại và bỏ ô theo chữ in cạnh ô (`_tagged_label`); hộp từ `_SURE` trở lên và cửa có cánh mở giữ nguyên."""
+    claims = _claims(holes, notes, reader.mm_per_px)
+    settled = []
+    for index, hole in enumerate(holes):
+        sure = hole.confidence >= _SURE or (_kind(hole.label) == "door" and reader.hinged(hole.band))
+        label = hole.label if sure else _tagged_label(hole, claims.get(index), tagged, reader)
+        if label is not None:
+            settled.append(replace(hole, label=label))
+    return settled
+
+
+def _settle_boxes(boxes: Sequence[tuple[_Band, DetectionPx]], reader: _Reader) -> list[_Hole]:
+    """Mỗi hộp: nới tới hai má tường, bỏ hộp nằm trên gạch chéo hay lơ lửng ngoài tường; hộp cùng khe gộp một."""
+    holes: dict[int, _Hole] = {}
+    for order, (band, det) in sorted(enumerate(boxes), key=lambda item: -item[1][1].confidence):
+        hinged = det.label != "window" and reader.hinged(band)
+        gap, near = _gap_of(reader, band)
+        # Khe hai má mà hộp chỉ ôm một phần (`gap` khác `band`) vẫn là ô mở; một má và bên kia trống thì phải có nét.
+        framed = det.confidence >= _SURE and reader.rails(band) >= _GLASS_RAILS
+        loose = (near == 0 and not framed) or (near == 1 and gap is band and reader.drawn(band) < _DRAWN_MIN)
+        if not hinged and (loose or reader.hatched(band)):
+            continue
+        grown = gap.length > band.length * _LOOSE
+        fits = 0.5 * band.length <= gap.length <= _GAP_MAX_MM / reader.mm_per_px
+        jambs = gap is not band and fits and not (grown and (hinged or reader.drawn(gap) < _DRAWN_MIN))
+        # Khít sẵn thì giữ mép của mô hình: nét má tường dày vài px làm khe đo hụt mỗi bên 20-40 mm.
+        settled = gap if jambs and grown else band
+        if any(other.jambs and _overlap(other.band, settled) > 0.5 for other in holes.values()):
+            continue
+        holes[order] = _Hole(settled, det.label, det.confidence, jambs, jambs and near == 2)
+    return [part for order in sorted(holes) for part in _split_pair(holes[order], reader)]
+
+
+def _split_pair(hole: _Hole, reader: _Reader) -> list[_Hole]:
+    """Hai bộ cửa hai cánh liền nhau trong một khe (`_Reader.twin`) → hai ô, cách nhau một đố."""
+    if hole.label == "window" or not reader.twin(hole.band):
+        return [hole]
+    return [replace(hole, band=half) for half in hole.band.halves(_MULLION_MM / reader.mm_per_px)]
+
+
+def _backed(gap: _Band, tip: float, walls: Sequence[_Band], reader: _Reader) -> bool:
+    """Má khe ở `tip` là tường mô hình đã thấy: ngay sau má có tim tường nào đó đi qua (cách ≤ nửa bề dày nó)."""
+    step = _JAMB_MIN_MM / reader.mm_per_px
+    point = gap.at(tip - step if tip <= gap.low else tip + step)
+    return any(_away(wall, *point) <= 1 for wall in walls)
+
+
+def _missed_label(gap: _Band, kind: str | None, tagged: bool, walls: Sequence[_Band], reader: _Reader) -> str | None:
+    """Loại của khe mô hình bỏ sót: chữ cạnh khe `kind`, hai tấm lùa so le, hay nét kính suốt khe; không rõ → `None`.
+
+    Hai má phải là tường mô hình đã thấy; có nhãn cửa cạnh khe thì một má là đủ. Trang gắn nhãn đòi `_GLASS_RAILS` nét
+    kính: ở đó khe hai nét không nhãn là lan can.
+    """
+    backed = sum(_backed(gap, tip, walls, reader) for tip in (gap.low, gap.high))
+    if kind in ("door", "window") and backed and gap.length * reader.mm_per_px <= _HINGED_MAX_MM:
+        return kind
+    if backed < 2:
+        return None
+    if reader.sliding(gap) or reader.twin(gap):
+        return "door"
+    return "window" if reader.rails(gap) >= (_GLASS_RAILS if tagged else 2) else None
+
+
+def _missed(
+    walls: Sequence[_Band], holes: Sequence[_Hole], notes: Sequence[_Note], tagged: bool, reader: _Reader
+) -> list[_Hole]:
+    """Khe giữa hai má tường trên đường của một tường mà mô hình không cho hộp nào, có nét liền vẽ suốt khe
+    hay hai bộ cửa hai cánh.
+
+    Không có nét, hay không đọc ra loại (`_missed_label`) → để khe như cũ (ô thông phòng, sân trong).
+    """
+    found: list[_Hole] = []
+    reach = _GAP_MAX_MM / reader.mm_per_px
+    for wall in walls:
+        for low, high, thick in reader.runs(wall, wall.low - reach, wall.high + reach)[1:-1]:
+            gap = replace(wall, low=low, high=high)
+            if thick or not _GAP_MIN_MM <= gap.length * reader.mm_per_px <= _GAP_MAX_MM:
+                continue
+            taken = any(_overlap(gap, other.band) > 0.2 for other in (*holes, *found))
+            if taken or not (reader.rails(gap) or reader.twin(gap)) or reader.hatched(gap):
+                continue
+            hole = _Hole(gap, "window", _NEW_CONFIDENCE, True)
+            kind = _claims([hole, *holes], notes, reader.mm_per_px).get(0) if tagged else None
+            if (label := _missed_label(gap, kind, tagged, walls, reader)) is not None:
+                found += _split_pair(replace(hole, label=label), reader)
+    return found
+
+
+def _wall_px(band: _Band, thickness_px: float) -> WallPx:
+    """Tường mới chạy hết chiều dài dải."""
+    (x0, y0), (x1, y1) = band.at(band.low), band.at(band.high)
+    start, end = PointPx(x=x0, y=y0), PointPx(x=x1, y=y1)
+    return WallPx(start=start, end=end, thickness_px=thickness_px, confidence=_NEW_CONFIDENCE)
+
+
+def _stubs(holes: Sequence[_Hole], walls: list[_Band], reader: _Reader) -> list[WallPx]:
+    """Mẩu tường đậm sát hai má khe mà mô hình tường bỏ sót: mỗi mẩu một tường dọc theo khe."""
+    added: list[WallPx] = []
+    known = list(walls)
+    reach = _GAP_MAX_MM / reader.mm_per_px
+    for hole in holes:
+        if not hole.jambs:
+            continue
+        band = hole.band
+        for low, high, thick in reader.runs(band, band.low - reach, band.high + reach):
+            if not thick or min(abs(high - band.low), abs(low - band.high)) > 2:
+                continue
+            stub = _Band(band.axis, band.across, band.half, low, high)
+            middle = stub.at((low + high) / 2)
+            if any(_away(wall, *middle) <= wall.half for wall in known):
+                continue
+            rows = np.flatnonzero(_strip(reader.solid, stub, low, high, 1.5).any(axis=1))
+            added.append(_wall_px(stub, float(rows[-1] - rows[0] + 1)))
+            known.append(stub)
+    return added
+
+
+def _clear_gap(walls: Sequence[WallPx], hole: _Hole) -> list[WallPx]:
+    """Tường mô hình đứt giữa khe (nét kính vector hoá thành vụn) → bỏ vụn trong khe, rút đầu tường về má.
+
+    Đứt giữa khe thì ô mở bị kẹp vào nửa khe ở bước gắn; hai má trống thì bước 3b/3c nối một tường qua cả khe. Tường
+    chạy suốt khe (mặt nạ mô hình gồm cả cửa sổ) không có đầu nào trong khe nên giữ nguyên.
+    """
+    band = hole.band
+    edge = min(band.half, band.length / 4)
+
+    def inside(point: PointPx, slack: float) -> bool:
+        """Điểm nằm trong khe, cách mỗi má hơn `slack` px (âm: tính cả điểm ngay trên má)."""
+        along, across = (point.x, point.y) if band.axis == 0 else (point.y, point.x)
+        return band.low + slack < along < band.high - slack and abs(across - band.across) <= band.half + 1
+
+    if not hole.jambs or not any(inside(tip, edge) for wall in walls for tip in (wall.start, wall.end)):
+        return list(walls)
+    kept: list[WallPx] = []
+    for wall in walls:
+        start, end = inside(wall.start, -1), inside(wall.end, -1)
+        if start and end:
+            continue
+        line = _wall_band(wall)
+        if start != end and line is not None and _same_line(line, band):
+            low = min(wall.start.x, wall.end.x) if band.axis == 0 else min(wall.start.y, wall.end.y)
+            x, y = _Band(band.axis, line.across, 0.0, band.low, band.high).at(band.low if low < band.low else band.high)
+            wall = wall.model_copy(update={"start" if start else "end": PointPx(x=x, y=y)})
+        kept.append(wall)
+    return kept
+
+
+def _bridge_gap(walls: list[WallPx], hole: _Hole, mm_per_px: float) -> list[WallPx]:
+    """Khe hai má rộng hơn tầm nối của bước 3b mà không tường nào chạy qua → thêm một tường cho ô mở gắn vào.
+
+    Bước 3b chỉ nối khe ≤ `OPENING_GAP_MAX_MM`; cửa lùa 5 m vì thế từng bị gắn sang lan can ban
+    công song song cách hơn một mét.
+    """
+    lines = [line for wall in walls if (line := _wall_band(wall)) is not None and _same_line(line, hole.band)]
+    wide = hole.jambs and hole.band.length * mm_per_px > OPENING_GAP_MAX_MM
+    if not wide or any(_overlap(line, hole.band) > 0.5 and line.length > hole.band.length / 2 for line in lines):
+        return walls
+    return [*walls, _wall_px(hole.band, 2 * hole.band.half)]
+
+
+def _is_wall(band: _Band | None, holes: Sequence[_Hole], reader: _Reader) -> bool:
+    """Tường mô hình có mực đậm hay gạch chéo đỡ; phần nằm trong khe đã biết không tính. Tường chéo/cong luôn giữ."""
+    if band is None:
+        return True
+    strip = _strip(reader.solid, band, band.low, band.high, 1.0)
+    columns = strip.any(axis=0)
+    if not columns.size:
+        return True
+    outside = np.ones(len(columns), dtype=np.bool_)
+    start = max(0, round(band.low))
+    for hole in holes:
+        if _same_line(hole.band, band):
+            outside[max(0, round(hole.band.low) - start) : max(0, round(hole.band.high) - start + 1)] = False
+    if outside.sum() < 0.3 * len(columns):
+        return True
+    return float(columns[outside].mean()) > _WALL_THIN_MAX or reader.hatched(band)
+
+
+def _bare_square(det: DetectionPx, notes: Sequence[_Note], reader: _Reader) -> bool:
+    """Hộp ô mở gần vuông, kém tin, không nhãn nào quanh nó: trên trang gắn nhãn là góc cột, bàn ghế."""
+    if det.label not in _OPENING_LABELS or det.confidence >= _SQUARE_MIN:
+        return False
+    box, reach = det.box, _TAG_REACH_MM / reader.mm_per_px
+    band = _Band(0, (box.y_min + box.y_max) / 2, (box.y_max - box.y_min) / 2, box.x_min, box.x_max)
+    return all(kind == "none" or _away(band, x, y) > reach for kind, x, y in notes)
+
+
+def _door_inside(hole: _Hole, det: DetectionPx) -> bool:
+    """Hộp cửa gần vuông (ôm cả cung mở) đủ tin, đứng trên tim ô `hole` và nằm trong khe của nó."""
+    if det.label not in ("door", "double_door") or det.confidence < _SQUARE_MIN or _box_band(det.box) is not None:
+        return False
+    box, band = det.box, hole.band
+    along, across = ((box.x_min, box.x_max), (box.y_min, box.y_max))[:: 1 if band.axis == 0 else -1]
+    inside = min(along[1], band.high) - max(along[0], band.low)
+    return across[0] <= band.across <= across[1] and inside >= _DOOR_INSIDE * (along[1] - along[0])
+
+
+def settle_openings(
+    walls: tuple[WallPx, ...],
+    detections: tuple[DetectionPx, ...],
+    texts: Sequence[TextPx],
+    page: PageRaster | None,
+    mm_per_px: float,
+) -> tuple[tuple[WallPx, ...], tuple[DetectionPx, ...], PageRaster | None]:
+    """Tường và hộp đã đối chiếu với mực đậm của trang (docstring module); trang không đọc được → trả nguyên đầu vào.
+
+    Hộp không phải ô mở, hộp gần vuông, tường chéo và tường cong đi qua không đổi. Thứ tự: hộp → khe giữa hai má, khe bị
+    bỏ sót, nhãn cửa, rồi mới xét tường (tường chỉ gồm một vách kính có hai má thì giữ). Kèm trang cho các bước dựng đọc
+    nét: chỉ còn mực đen, vì đường trục và gạch lát nhạt từng bị đếm thành nét kính của khe.
+    """
+    if page is None or page.gray.shape != page.walls.shape or not mm_per_px > 0:
+        return walls, detections, page
+    boxes = [(band, det) for det in detections if det.label in _OPENING_LABELS and (band := _box_band(det.box))]
+    bands = [_wall_band(wall) for wall in walls]
+    straight = [band for band in bands if band is not None]
+    solid = _solid_ink(page, straight, [band for band, _ in boxes])
+    if solid is None:
+        return walls, detections, page
+    dark = page.gray < _DARK_GRAY
+    lines = PageRaster(gray=np.where(dark, 0, 255).astype(np.uint8), walls=page.walls)
+    reader = _Reader(lines, dark, page.gray < _FAINT_GRAY, solid, mm_per_px)
+    holes = _settle_boxes(boxes, reader)
+    # Bộ cửa chính có ô kính hai bên: hộp kính nới ra cả khe, hộp cửa ở giữa mới nói đúng loại của khe.
+    leaves = [next((det for det in detections if _door_inside(hole, det)), None) for hole in holes]
+    holes = [
+        hole if leaf is None or hole.label != "window" else replace(hole, label=leaf.label, confidence=leaf.confidence)
+        for hole, leaf in zip(holes, leaves, strict=True)
+    ]
+    kept = [band for band in straight if _is_wall(band, holes, reader)]
+    notes = _notes(texts)
+    tagged = _tagged_page(holes, notes, mm_per_px)
+    holes = _follow_tags([*holes, *_missed(kept, holes, notes, tagged, reader)], notes, tagged, reader)
+    settled = [wall for wall, band in zip(walls, bands, strict=True) if _is_wall(band, holes, reader)]
+    for hole in holes:
+        settled = _bridge_gap(_clear_gap(settled, hole), hole, mm_per_px)
+    read = {id(det) for _, det in boxes}
+    others = [det for det in detections if id(det) not in read and not (tagged and _bare_square(det, notes, reader))]
+    found = (*(hole.detection() for hole in holes), *others)
+    return (*settled, *_stubs(holes, kept, reader)), found, lines

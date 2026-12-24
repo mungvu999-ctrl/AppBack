@@ -41,6 +41,10 @@ _OVERHANG_MM: Final = (100, 2500)
 _DRAIN_ROLES: Final = frozenset({"parapet", "gutter"})
 _DRAIN_FALL: Final = math.tan(math.radians(5))
 """Dốc tới 5° là dốc thoát nước (`i = 2%`) hay mái gần bằng: chỉ dùng khi nguồn không ghi độ dốc mái nào lớn hơn."""
+_SLAB: Final = re.compile(r"\s*(?:SAN )?MAI (?:BTCT|BANG)\b")
+_CANOPY: Final = 0.15
+"""Tờ mái ghi "MÁI BTCT", "MÁI BẰNG" thì dốc tới 15 %, ghi không nhiều hơn số nhãn ấy cùng dốc thoát nước, là của mái
+nhựa, mái tôn che sân phơi, không phải của mái chính."""
 _MAX_PITCH: Final = math.tan(math.radians(60))
 """Dốc trên 60° là mặt dưới của mái Mansard (72°), không phải độ dốc của mái hai hay bốn dốc."""
 _STEEP_DEG: Final = (60.0, 85.0)  # sườn Mansard: trên `_MAX_PITCH`, dưới trần độ dốc của Pascal (trên đó là nét đứng)
@@ -147,6 +151,14 @@ def _overhang(folded: str) -> int | None:
     return mm if mm is not None and _OVERHANG_MM[0] <= mm <= _OVERHANG_MM[1] else None
 
 
+def _of_slab(reads: list[PitchRead], labels: int) -> list[PitchRead]:
+    """Nguồn có `labels` nhãn mái bằng bê tông mà dốc còn lại chỉ là mái che nhẹ (`_CANOPY`) → chỉ các dốc thoát nước;
+    không thì giữ nguyên."""
+    drains = [read for read in reads if read.slope.rise_over_run <= _DRAIN_FALL]
+    steepest = max((read.slope.rise_over_run for read in reads), default=0.0)
+    return drains if steepest <= _CANOPY and 0 < labels >= len(reads) - 2 * len(drains) else reads
+
+
 def read_roof(
     roof_views: Mapping[str, Sequence[OcrText]],
     sections: Sequence[SectionView],
@@ -170,6 +182,7 @@ def read_roof(
     mansard: tuple[RoofSource, tuple[str, ...]] | None = None
     steep: list[tuple[float, RoofSource, tuple[str, ...]]] = []  # nhãn sườn méo (`_STEEP_MARK`), rồi dốc đọc được
     drains = False
+    slabs: Counter[RoofSource] = Counter()  # số nhãn mái bằng bê tông của mỗi nguồn
     for source, view_ids, texts in pages:
         ground = max((mark.y for mark in levels_from_texts(texts)), default=math.inf)
         for item in texts:
@@ -190,6 +203,7 @@ def read_roof(
                 mansard = source, view_ids
             if slope is None and (mark := _STEEP_MARK.fullmatch(folded.strip())) is not None:
                 steep.append((float(mark[1]), source, view_ids))
+            slabs[source] += _SLAB.match(folded) is not None
             drains = drains or level_role(item.text) in _DRAIN_ROLES or _DRAIN.search(folded) is not None
     for view_id, texts in (sheets or {}).items():
         folded_sheet = [fold(item.text) for item in texts]
@@ -198,6 +212,7 @@ def read_roof(
             overhang = OverhangRead(sheet_mm, "roofPlan", (view_id,))
         if mansard is None and any(_MANSARD.search(folded) is not None for folded in folded_sheet):
             mansard = "roofPlan", (view_id,)
+    found = {source: _of_slab(reads, slabs[source]) for source, reads in found.items()}
     pitches = tuple(main for source in _SOURCES if (main := _main_slope(found[source])) is not None)
     steep += [(_degrees(read.slope), read.source, read.view_ids) for reads in found.values() for read in reads]
     best = max(

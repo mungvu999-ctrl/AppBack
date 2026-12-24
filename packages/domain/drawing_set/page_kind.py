@@ -10,8 +10,8 @@ Khác kernel có chủ ý:
    dễ bị coi là mặt cắt.
  * Cầu thang/cửa/cửa sổ/phòng/tường đến từ bộ dò của pipeline (`PageGeometry`), không phải nhãn đáp án như kernel.
    Cầu thang riêng lẻ chỉ là dấu hiệu yếu vì mặt cắt cũng có cầu thang.
- * Thêm loại `cover` (bìa, mục lục, danh mục bản vẽ), nhận từ chữ khi trang ngắn và tên chưa được khung tên
-   xác nhận; `site` giữ nguyên là khu đất (kernel ép bản Việt về mặt bằng để khớp đáp án thử).
+ * Thêm loại `cover` (bìa, mục lục, danh mục bản vẽ), nhận từ bảng liệt kê số tờ hoặc từ chữ khi trang ngắn, và tên
+   chưa được khung tên xác nhận; `site` giữ nguyên là khu đất (kernel ép bản Việt về mặt bằng để khớp đáp án thử).
  * Ảnh không nét theo trục (phối cảnh) mà không có tên hình: `other`.
 """
 
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from packages.domain.drawing_set.levels import level_groups, levels_from_texts
-from packages.domain.drawing_set.titles import OcrText, PickedTitle, fold, parse_title, pick_title
+from packages.domain.drawing_set.titles import OcrText, PickedTitle, fold, is_heading, parse_title, pick_title
 
 PageKind = Literal["plan", "section", "elevation", "roof", "site", "detail", "cover", "other"]
 
@@ -49,7 +49,9 @@ MANY_TEXTS: Final = 20
 MIN_AXIS_SHARE: Final = 0.65  # gương `apps/worker/pipeline_quality/checks.py`: dưới mức này trông như phối cảnh
 CONF_TITLE_UNDER_ONLY: Final = 0.8  # độ tin của `pick_title` khi chỉ có tên dưới hình (không cần khung tên xác nhận)
 CONF_TITLE_CONFIRMED: Final = 0.9  # độ tin của `pick_title` khi tên dưới hình và khung tên khớp nhau
-COVER_MAX_TEXTS: Final = 60  # bìa/mục lục ít chữ hơn một mặt bằng thật; nhiều hơn thì không phải bìa
+COVER_MAX_TEXTS: Final = 60  # bìa/mục lục ít chữ hơn một mặt bằng thật; nhiều hơn thì phải có bảng danh mục
+SCHEDULE_MIN_SIZES: Final = 4  # số ô "rộng x cao" (mm) để một trang không chuỗi kích thước là bảng thống kê cửa
+COVER_MIN_SHEETS: Final = 6  # số tờ khác nhau trong bảng danh mục; đo 772 trang: bảng danh mục >= 9, hình khác <= 3
 _MIN_BUBBLES_ROW: Final = 2
 
 _COVER: Final = re.compile(
@@ -57,6 +59,11 @@ _COVER: Final = re.compile(
     r"|\bCOVER (?:SHEET|PAGE)\b|\bINDEX OF DRAWINGS\b|\bLIST OF DRAWINGS\b|\bDRAWING (?:LIST|INDEX)\b|\bTITLE SHEET\b"
 )
 _COVER_LINE: Final = re.compile(r"^(?:BIA|COVER)$")  # cả dòng chỉ là "BÌA"
+_SHEET_NO: Final = re.compile(r"\b(?:KT|KC)[-. ]?(\d{2})\b")  # không nhận "D01", "S01": ký hiệu cửa
+
+_SCHEDULE: Final = re.compile(r"\bBANG THONG KE\b|\b(?:DOOR|WINDOW)S? SCHEDULE\b")
+_OPENING_SIZE: Final = re.compile(r"\b\d{3,4} ?[X\u00d7] ?\d{3,4}\b")
+_DIMENSION: Final = re.compile(r"\d{3,5}")  # cả dòng là một số: chữ kích thước của bản vẽ
 
 _Vec = tuple[float, float]
 
@@ -190,11 +197,40 @@ def _overridden(title: PickedTitle, geo: PageGeometry) -> PageKindResult:
     )
 
 
-def _is_cover(texts: Sequence[OcrText]) -> bool:
-    """Chữ cả trang nói đây là bìa/mục lục/danh mục bản vẽ, và trang không đông chữ như một bản vẽ thật."""
-    if len(texts) > COVER_MAX_TEXTS:
+def _index_table(texts: Sequence[OcrText]) -> bool:
+    """Trang có bảng danh mục bản vẽ: nhiều số tờ khác nhau đứng thẳng một cột.
+
+    Mạnh hơn cả tên đã xác nhận, vì đầu cột "TÊN BẢN VẼ" của bảng bị đọc như nhãn khung tên rồi tự xác nhận tên hình
+    đầu bảng (căn anh04, anh10: bìa thành mặt bằng tầng 1). Mặt bằng thật cũng dẫn nhiều số tờ chi tiết (DM-447: 7 số)
+    nhưng rải khắp hình."""
+    cells = [(t.box[0], t.box[3] - t.box[1], m[1]) for t in texts if (m := _SHEET_NO.match(fold(t.text)))]
+    return any(len({no for x, _, no in cells if abs(x - left) <= high}) >= COVER_MIN_SHEETS for left, high, _ in cells)
+
+
+def _is_schedule(title: PickedTitle, texts: Sequence[OcrText]) -> bool:
+    """Trang chỉ là bảng thống kê cửa: tên không có từ loại hình (đầu cột "T3 | TUM | SL" từng thành "mặt bằng tum"),
+    có chữ bảng thống kê, nhiều ô kích thước cửa và gần như không có số kích thước đứng riêng như mọi mặt bằng."""
+    if is_heading(title.text):
         return False
     folded = [fold(t.text) for t in texts]
+    sizes = sum(_OPENING_SIZE.search(t.text.upper()) is not None for t in texts)
+    return (
+        sizes >= SCHEDULE_MIN_SIZES
+        and any(_SCHEDULE.search(f) for f in folded)
+        and sum(_DIMENSION.fullmatch(f) is not None for f in folded) < SCHEDULE_MIN_SIZES
+    )
+
+
+def _is_cover(texts: Sequence[OcrText]) -> bool:
+    """Bảng danh mục liệt kê nhiều số tờ (bao nhiêu chữ cũng được), hoặc trang ngắn có chữ bìa/mục lục/danh mục.
+
+    Bìa thật có bảng danh mục dài 70-112 dòng, đông hơn `COVER_MAX_TEXTS`; tên các hình trong bảng từng bị chọn làm
+    tên trang và chiếm chỗ mặt bằng thật (NO-1015)."""
+    folded = [fold(t.text) for t in texts]
+    if len({no for f in folded for no in _SHEET_NO.findall(f)}) >= COVER_MIN_SHEETS:
+        return True
+    if len(texts) > COVER_MAX_TEXTS:
+        return False
     return any(_COVER_LINE.match(f) for f in folded) or _COVER.search(" | ".join(folded)) is not None
 
 
@@ -234,9 +270,11 @@ def classify_page(
     if stacked and info is not None and info.kind == "roof" and not _height_ordered(texts):
         stacked = False  # cốt nóc, cốt mép mái của mặt bằng mái: không phải dấu hiệu hình đứng, không đè tên
     cue = _content_cue(texts, size, geo, stacked)
-    # tên chưa được khung tên xác nhận mà trang ngắn nói "bìa/mục lục": "TRANG BÌA" bị `pick_title` sửa gần thành "TẦNG"
-    if info is None or (title.confidence < CONF_TITLE_CONFIRMED and _is_cover(texts)):
+    # tên chưa được khung tên xác nhận mà trang là bìa/mục lục: "TRANG BÌA" bị `pick_title` sửa gần thành "TẦNG"
+    if info is None or _index_table(texts) or (title.confidence < CONF_TITLE_CONFIRMED and _is_cover(texts)):
         return _content_only(texts, geo, cue)
+    if _is_schedule(title, texts):
+        return PageKindResult("other", CONF_TITLE_ONLY, "SCHEDULE_TABLE", ("TEXT:schedule",))
     if stacked and info.kind in ("plan", "roof") and title.confidence < CONF_TITLE_CONFIRMED:
         return _overridden(title, geo)
     return _with_title(info.kind, title, cue)

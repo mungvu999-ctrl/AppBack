@@ -836,6 +836,7 @@ def _door_page(width_px: int, *, arc: bool) -> PageRaster:
     ("width_px", "arc", "swing"),
     [
         pytest.param(160, False, "sliding", id="wide-no-arc"),
+        pytest.param(160, True, "sliding", id="wide-with-lone-leaf"),
         pytest.param(140, True, "double", id="1.4m-with-arc"),
         pytest.param(140, False, "left", id="1.4m-no-arc"),
         pytest.param(90, True, "left", id="single-leaf"),
@@ -844,7 +845,10 @@ def _door_page(width_px: int, *, arc: bool) -> PageRaster:
 def test_build_walls__door_swing_from_width_and_arc(
     width_px: int, arc: bool, swing: str, fake_clock: FakeClock
 ) -> None:
-    """C3: cửa đi không cung mà rộng ≥ 1,5 m → lùa; có cung mà rộng > 1,2 m → hai cánh; còn lại cánh đơn."""
+    """C3: cửa đi không cung mà rộng ≥ 1,5 m → lùa; có cung mà rộng > 1,2 m → hai cánh; còn lại cánh đơn.
+
+    CUA-01: khe ≥ 1,5 m mà chỉ thấy một cánh là nét đồ đạc trong phòng → vẫn là cửa lùa.
+    """
     result = build_walls(
         [wall_px(0, 100, 400, 100, thickness_px=10)],
         [det("door", 130, 90, 130 + width_px, 110)],
@@ -930,6 +934,12 @@ def test_gap_door__reads_kind(kind: str, swing: str, leaf: tuple[float, float] |
     assert got[0] == swing
     assert got[1] == 0.5
     assert got[2] == leaf
+
+
+def test_gap_door__wide_gap_with_lone_leaf_is_sliding() -> None:
+    """CUA-01: cửa đoán trên khe (C5) cũng theo luật đó."""
+    got = _gap_door(Point(x=1300, y=1000), Point(x=2900, y=1000), 100, _door_page(160, arc=True), Scaling(10.0, 10.0))
+    assert got == ("sliding", 0.5, None)
 
 
 def test_build_walls__wide_door_without_page_is_sliding(fake_clock: FakeClock) -> None:

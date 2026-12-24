@@ -68,6 +68,22 @@ def test_roof_slope_beats_repeated_drain_falls() -> None:
     assert pitch.slope.text == "i=45%"
 
 
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (("MÁI BTCT", "i = 2%", "i = 10%"), "i = 2%"),  # 10 % là mái nhựa che sân phơi
+        (("MAI BTCT", "MAI BTCT", "i = 10%"), None),  # dốc thoát nước OCR sót: mái bằng theo mặc định
+        (("MÁI BTCT", "i = 10%", "i = 10%"), "i = 10%"),  # hai mặt mái tôn cạnh một ô văng bê tông
+        (("MÁI BTCT", "i = 2%", "i = 30°"), "i = 30°"),  # mái ngói cạnh mái bằng
+        (("i = 2%", "i = 10%"), "i = 10%"),
+    ],
+)
+def test_light_canopy_does_not_pitch_a_concrete_roof(lines: tuple[str, ...], expected: str | None) -> None:
+    """Tờ mái ghi mái chính là mái bê tông: dốc nhẹ của mái che không thành độ dốc nhà."""
+    pitches = read_roof({"r0": _texts(*lines)}, []).pitches
+    assert [pitch.slope.text for pitch in pitches] == ([] if expected is None else [expected])
+
+
 def test_roof_note_carries_the_pitch() -> None:
     """Ghi chú có từ mái kèm số độ là độ dốc mái (OCR sót nhãn `i = 25°`); nhiều trị số thì lấy cái dốc nhất."""
     (pitch,) = read_roof({"r0": _texts("MAI HIEN NGOI TRUOC, DOC 25°")}, []).pitches

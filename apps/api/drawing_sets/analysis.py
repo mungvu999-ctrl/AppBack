@@ -2,7 +2,7 @@
 
 Đọc `PageReadingDoc` worker `ml` ghi cho từng trang (có trần byte, kiểm hợp đồng — worker `ml` không được tin),
 gọi `packages.domain.drawing_set.set_analysis.solve_set` (loại K-14, tên, tầng của cả bộ, khung tên K-65), thêm
-nét mái đọc trên ảnh trang cho hình mái (NHA-13, `machine.roofLines`), rồi dưới khoá dòng bộ thay mọi
+nét và khối mái đọc trên ảnh trang cho hình mái (NHA-13, MAI-01, `machine.roofLines`), rồi dưới khoá dòng bộ thay mọi
 hình bằng hình máy đề xuất và chuyển bộ sang `review`. Trang thiếu/hỏng kết quả → một hình cả trang `other` +
 `NO_TEXT` (như bản tạm PR(2)): lỗi một trang không làm hỏng cả bộ.
 
@@ -14,7 +14,7 @@ Worker nhập module này qua `jobs.py`, nên chỉ nhập `packages.*` (không 
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Final, NamedTuple
 
@@ -34,6 +34,8 @@ from packages.storage.keys import drawing_set_page, drawing_set_reading
 from packages.storage.port import ObjectStorage, read_all_capped
 from packages.vision.preprocess import VisionError
 from packages.vision.roofs.lines import raster_roof_lines
+from packages.vision.roofs.marks import NO_MARKS, HouseMarks, house_marks
+from packages.vision.roofs.sheet import decode_page, grid_lines, roof_sheet
 
 _log: Final = logging.getLogger(__name__)
 
@@ -118,28 +120,133 @@ async def _guarded[**P, T](
         return None
 
 
+type _Page = tuple[str, int]
+
+_SIDES: Final = frozenset({"elevation", "section"})
+
+
+class ViewSpot(NamedTuple):
+    """Một hình của bộ: loại, trang `(tệp, số trang)` và khung theo tỉ lệ trang."""
+
+    kind: str
+    page: _Page
+    crop: tuple[float, float, float, float]
+
+
+class PlanPage(NamedTuple):
+    """Một hình mặt bằng tầng của bộ: trang và khung, nơi đọc lưới trục để đặt khối mái lên tầng (MAI-01)."""
+
+    file_id: str
+    page_index: int
+    crop: tuple[float, float, float, float]
+
+
+def side_marks(views: Iterable[ViewSpot], readings: Mapping[_Page, PageReading]) -> HouseMarks:
+    """Cốt và độ dốc ghi trên các trang có mặt đứng, mặt cắt, để đối chiếu với số đọc trên tờ mái (MAI-02).
+
+    Lấy chữ cả trang vì cốt thường ghi ở lề ngoài khung hình; chữ nằm trong một hình mái cùng trang thì bỏ, để số trên
+    tờ mái không tự xác nhận chính nó.
+    """
+    spots = list(views)
+    pages = dict.fromkeys(spot.page for spot in spots if spot.kind in _SIDES)
+    roofs = [spot for spot in spots if spot.kind == "roof"]
+    texts: list[str] = []
+    for page in pages:
+        reading = readings.get(page, UNREAD_PAGE)
+        width, height = reading.size
+        for text in reading.texts:
+            x, y = (text.box[0] + text.box[2]) / 2 / width, (text.box[1] + text.box[3]) / 2 / height
+            if not any(roof.page == page and _within(x, y, roof.crop) for roof in roofs):
+                texts.append(text.text)
+    return house_marks(texts)
+
+
+def _within(x: float, y: float, crop: tuple[float, float, float, float]) -> bool:
+    """Điểm (tỉ lệ trang) nằm trong khung hình."""
+    return crop[0] <= x <= crop[0] + crop[2] and crop[1] <= y <= crop[1] + crop[3]
+
+
+def _sheet(
+    png: bytes, crop: tuple[float, float, float, float], reading: PageReading, marks: HouseMarks
+) -> dict[str, Any]:
+    """Khối mái của hình mái `crop` trên ảnh trang (`roof_sheet`), với chữ OCR của trang đưa về tỉ lệ trang."""
+    width, height = reading.size
+    texts = [
+        (
+            text.text,
+            (text.box[0] / width, text.box[1] / height, text.box[2] / width, text.box[3] / height),
+            text.confidence,
+        )
+        for text in reading.texts
+    ]
+    return roof_sheet(decode_page(png)[0], crop, texts, marks)
+
+
+def _plan_axes(png: bytes, crop: tuple[float, float, float, float]) -> dict[str, Any]:
+    """Lưới trục của một hình mặt bằng trên ảnh trang, kèm khổ ảnh."""
+    image, size = decode_page(png)
+    return {"size": [*size], **grid_lines(image, crop)}
+
+
 class _RoofReader:
     """Đọc `roofLines` từng hình mái trên ảnh trang tác vụ phân tích đã dựng (`drawing_set_page`), mọi loại tệp như
     nhau: nét vector của PDF không được đọc. Giữ **một** ảnh trang trong bộ nhớ mỗi lúc: đề xuất theo thứ tự trang nên
     mỗi trang tải một lần dù có nhiều hình mái; trang vắng cũng được nhớ.
+
+    Hình mái đọc ra khối (`roofLines.sheet`, MAI-01) thì đọc thêm lưới trục của các mặt bằng `plans`, mỗi hình một lần.
     """
 
-    def __init__(self, storage: ObjectStorage, project_id: str, set_id: str) -> None:
-        """Bộ đọc rỗng cho bộ `set_id` trong dự án `project_id`."""
+    def __init__(
+        self,
+        storage: ObjectStorage,
+        project_id: str,
+        set_id: str,
+        plans: Sequence[PlanPage] = (),
+        marks: HouseMarks = NO_MARKS,
+    ) -> None:
+        """Bộ đọc rỗng cho bộ `set_id` trong dự án `project_id`; `marks` là số ghi ở mặt đứng, mặt cắt của bộ."""
         self._storage, self._project_id, self._set_id = storage, project_id, set_id
         self._png: tuple[tuple[str, int], bytes | None] = (("", -1), None)
+        self._plans, self._marks = plans, marks
+        self._axes: list[dict[str, Any]] | None = None
 
-    async def doc(self, file_id: str, page_index: int, crop: tuple[float, float, float, float]) -> dict[str, Any]:
-        """`machine.roofLines` của một hình: kết quả đọc (`ok`/`degenerate`) hay lý do không đọc (ảnh trang vắng →
-        `missing`, hỏng → `error`)."""
+    async def _page(self, file_id: str, page_index: int) -> bytes | None:
+        """Ảnh trang, nhớ trang gần nhất."""
         if self._png[0] != (file_id, page_index):
             key = drawing_set_page(self._project_id, self._set_id, file_id, page_index)
             self._png = ((file_id, page_index), await _page_png(self._storage, key))
-        png = self._png[1]
+        return self._png[1]
+
+    async def doc(
+        self, file_id: str, page_index: int, crop: tuple[float, float, float, float], reading: PageReading = UNREAD_PAGE
+    ) -> dict[str, Any]:
+        """`machine.roofLines` của một hình: kết quả đọc (`ok`/`degenerate`) hay lý do không đọc (ảnh trang vắng →
+        `missing`, hỏng → `error`). Trang đã đọc chữ thì kèm `sheet`: khối mái và lưới trục các mặt bằng."""
+        png = await self._page(file_id, page_index)
         if png is None:
             return {"status": "missing"}
         found = await _guarded(file_id, page_index, raster_roof_lines, png, crop)
-        return {"status": "error"} if found is None else found
+        if found is None:
+            return {"status": "error"}
+        if not reading.texts:
+            return found
+        sheet = await _guarded(file_id, page_index, _sheet, png, crop, reading, self._marks)
+        if sheet is None:
+            return found
+        return found | {"sheet": sheet | ({"plans": await self._grids()} if sheet["status"] == "ok" else {})}
+
+    async def _grids(self) -> list[dict[str, Any]]:
+        """Lưới trục (tỉ lệ trang) của mọi mặt bằng; trang vắng hay không đọc nổi thì bỏ."""
+        if self._axes is None:
+            self._axes = []
+            for plan in self._plans:
+                png = await self._page(plan.file_id, plan.page_index)
+                axes = (
+                    None if png is None else await _guarded(plan.file_id, plan.page_index, _plan_axes, png, plan.crop)
+                )
+                if axes is not None:
+                    self._axes.append({"fileId": plan.file_id, "page": plan.page_index, "crop": [*plan.crop], **axes})
+        return self._axes
 
 
 async def with_roof_lines(
@@ -147,16 +254,21 @@ async def with_roof_lines(
     guesses: Sequence[ViewGuess],
     pages: Sequence[tuple[str, int]],
     set_ref: tuple[str, str],
+    readings: Sequence[PageReading] = (),
 ) -> list[ViewGuess]:
     """Thêm `machine.roofLines` (NHA-13) cho mọi hình máy xếp `roof` của bộ `set_ref` (`project_id`, `set_id`), đọc
-    trên ảnh trang. Luôn có `status`; lỗi kho tạm thời lan ra (hàng đợi thử lại cả lượt publish). Đọc tuần tự trong
-    việc nền, không phải N+1 của request (R-20).
+    trên ảnh trang; `readings` là chữ từng trang, cho khối mái (MAI-01). Luôn có `status`; lỗi kho tạm thời lan ra (hàng
+    đợi thử lại cả lượt publish). Đọc tuần tự trong việc nền, không phải N+1 của request (R-20).
     """
-    reader = _RoofReader(storage, *set_ref)
+    plans = [PlanPage(*pages[guess.page], guess.crop) for guess in guesses if guess.kind == "plan"]
+    spots = [ViewSpot(guess.kind, pages[guess.page], guess.crop) for guess in guesses]
+    marks = side_marks(spots, dict(zip(pages, readings, strict=False)))
+    reader = _RoofReader(storage, *set_ref, plans, marks)
     out = list(guesses)
     for index, guess in enumerate(guesses):
         if guess.kind == "roof":
-            doc = await reader.doc(*pages[guess.page], guess.crop)
+            reading = readings[guess.page] if readings else UNREAD_PAGE
+            doc = await reader.doc(*pages[guess.page], guess.crop, reading)
             out[index] = replace(guess, machine=guess.machine | {"roofLines": doc})
     return out
 
@@ -173,15 +285,22 @@ class _PendingRoof(NamedTuple):
 _FULL_CROP: Final = {"x_ratio": 0.0, "y_ratio": 0.0, "width_ratio": 1.0, "height_ratio": 1.0}
 
 
+def _box(crop: dict[str, float]) -> tuple[float, float, float, float]:
+    """Khung dạng cột → (x, y, rộng, cao) theo tỉ lệ trang."""
+    return crop["x_ratio"], crop["y_ratio"], crop["width_ratio"], crop["height_ratio"]
+
+
 def has_roof_lines(machine: object) -> bool:
     """`machine` của hình đã có `roofLines` (đọc rồi, bất kể kết quả); vắng = chờ việc nền `drawing_set.roof_lines`."""
     return isinstance(machine, dict) and "roofLines" in machine
 
 
-async def _pending_roofs(sessionmaker: async_sessionmaker[AsyncSession], set_id: str) -> tuple[str, list[_PendingRoof]]:
-    """Dự án của bộ và hình mái chưa có `roofLines` của bộ chưa xoá, theo tệp rồi trang
-    (mỗi trang tải một lần, `_RoofReader`). Session ngắn, trả kết nối trước khi chạm kho (K36); bộ không còn → không
-    hình nào (dự án rỗng)."""
+async def _pending_roofs(
+    sessionmaker: async_sessionmaker[AsyncSession], set_id: str
+) -> tuple[str, list[_PendingRoof], list[ViewSpot]]:
+    """Dự án của bộ, hình mái chưa có `roofLines` của bộ chưa xoá, theo tệp rồi trang (mỗi trang tải một lần,
+    `_RoofReader`), và mọi hình mặt bằng, mái, mặt đứng, mặt cắt. Session ngắn, trả kết nối trước khi chạm
+    kho (K36); bộ không còn → không hình nào (dự án rỗng)."""
     async with sessionmaker() as db:
         views = (
             await db.execute(
@@ -191,12 +310,13 @@ async def _pending_roofs(sessionmaker: async_sessionmaker[AsyncSession], set_id:
                     DrawingSetViewRow.page_index,
                     DrawingSetViewRow.crop,
                     DrawingSetViewRow.machine,
+                    DrawingSetViewRow.kind,
                     DrawingSetRow.project_id,
                 )
                 .join(DrawingSetRow, DrawingSetRow.id == DrawingSetViewRow.set_id)
                 .where(
                     DrawingSetViewRow.set_id == set_id,
-                    DrawingSetViewRow.kind == "roof",
+                    DrawingSetViewRow.kind.in_(("roof", "plan", *_SIDES)),
                     DrawingSetRow.deleted_at.is_(None),
                 )
                 .order_by(DrawingSetViewRow.file_id, DrawingSetViewRow.page_index)
@@ -205,9 +325,10 @@ async def _pending_roofs(sessionmaker: async_sessionmaker[AsyncSession], set_id:
     pending = [
         _PendingRoof(view.id, view.file_id, view.page_index, view.crop or _FULL_CROP)
         for view in views
-        if not has_roof_lines(view.machine)
+        if view.kind == "roof" and not has_roof_lines(view.machine)
     ]
-    return (views[0].project_id if views else ""), pending
+    spots = [ViewSpot(v.kind, (v.file_id, v.page_index), _box(v.crop or _FULL_CROP)) for v in views]
+    return (views[0].project_id if views else ""), pending, spots
 
 
 async def _store_roof_lines(
@@ -248,14 +369,18 @@ async def read_pending_roof_lines(
     kết nối DB hay khoá dòng nào. Cùng bộ đọc và kết quả với publish (`_RoofReader`); lỗi kho tạm thời lan ra để hàng
     đợi thử lại (J02). Hình chờ đọc chỉ thiếu `roofLines` trên dây, như hình đọc hỏng trước đây.
     """
-    project_id, pending = await _pending_roofs(sessionmaker, set_id)
+    project_id, pending, spots = await _pending_roofs(sessionmaker, set_id)
     if not pending:
         return 0
-    reader = _RoofReader(storage, project_id, set_id)
+    wanted = [*(spot.page for spot in spots if spot.kind in _SIDES), *((v.file_id, v.page_index) for v in pending)]
+    pages = list(dict.fromkeys(wanted))
+    readings = dict(zip(pages, await page_readings(storage, project_id, set_id, pages), strict=True))
+    plans = [PlanPage(*spot.page, spot.crop) for spot in spots if spot.kind == "plan"]
+    reader = _RoofReader(storage, project_id, set_id, plans, side_marks(spots, readings))
     read: list[tuple[_PendingRoof, dict[str, Any]]] = []
     for view in pending:
-        box = (view.crop["x_ratio"], view.crop["y_ratio"], view.crop["width_ratio"], view.crop["height_ratio"])
-        read.append((view, await reader.doc(view.file_id, view.page_index, box)))
+        page = view.file_id, view.page_index
+        read.append((view, await reader.doc(*page, _box(view.crop), readings[page])))
     return await _store_roof_lines(sessionmaker, set_id, read)
 
 
@@ -326,5 +451,5 @@ async def publish_set(
     đã sang `review`."""
     readings = await page_readings(storage, project_id, set_id, pages)
     guesses, _, units = await asyncio.to_thread(solve_set, readings)  # luật chữ thuần Python, vài giây/40 trang (R-23)
-    guesses = await with_roof_lines(storage, guesses, pages, (project_id, set_id))
+    guesses = await with_roof_lines(storage, guesses, pages, (project_id, set_id), readings)
     return await publish_views(sessionmaker, set_id, view_rows(set_id, pages, guesses, clock), units)

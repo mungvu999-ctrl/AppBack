@@ -288,6 +288,8 @@ services:
       S3_SECRET_KEY: ${S3_ML_SECRET_KEY}
       ML_DEVICE: ${ML_DEVICE:-auto}
       ML_INFER_CONCURRENCY: ${ML_INFER_CONCURRENCY:-3}
+      # NO-1150: mỗi luồng một vùng malloc riêng, glibc không trả RAM giữa các bước.
+      MALLOC_ARENA_MAX: "2"
     volumes:
       # Không tmpfs: /tmp cần ≥ 20 GiB đĩa trống (xuất ONNX, tệp tạm huấn luyện).
       - ml-tmp:/tmp

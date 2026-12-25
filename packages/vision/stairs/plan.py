@@ -195,10 +195,21 @@ def _with_landing(gray: NDArray[np.uint8], mm_per_px: float, well: Stairwell) ->
     return well
 
 
+def _climbs_on(band: NDArray[np.bool_]) -> bool:
+    """Trong dải còn ít nhất hai bậc chỉ có ở một vế: vế kia vẽ tới nét cắt nên `_rows` không đếm các bậc này."""
+    width = band.shape[1]
+    left, right = (
+        part.mean(axis=1) >= _FULL_COVER for part in (band[:, : int(0.35 * width)], band[:, int(0.65 * width) :])
+    )
+    lone = np.concatenate(([False], left ^ right))
+    return int(np.count_nonzero(lone[1:] & ~lone[:-1])) >= 2
+
+
 def _run(ink: NDArray[np.bool_], y0: int, y1: int, pitch_mm: float, mm_per_px: float) -> tuple[int, int] | None:
     """Đầu và cuối đường đi của thang hai vế đứng giữa hàng `y0` và `y1`, kể cả chiếu nghỉ; không có giếng → `None`.
 
     Chiếu nghỉ là dải trống tới mép kế tiếp, ở đầu có đường đi vòng; không thấy đường vòng thì phải chỉ một đầu có dải.
+    Vế kia còn bậc ở ngoài chỗ dừng thì giữ đầu cũ của ô.
     """
     margin, far = max(2, round(0.03 * ink.shape[1])), round((_LANDING_MM[1] + 2 * pitch_mm) / mm_per_px)
     band, middle = ink[:, margin : ink.shape[1] - margin], (y0 + y1) // 2
@@ -212,7 +223,12 @@ def _run(ink: NDArray[np.bool_], y0: int, y1: int, pitch_mm: float, mm_per_px: f
     reach = [ends[0][0], ends[1][0]]
     if len(turned) == 1:
         reach[turned[0]] = ends[turned[0]][1] or reach[turned[0]]
-    return middle - reach[0], middle + reach[1]
+    top, bottom = middle - reach[0], middle + reach[1]
+    if top > y0 and _climbs_on(band[max(0, y0) : max(0, top - 2)]):
+        top = y0
+    if bottom < y1 and _climbs_on(band[bottom + 3 : y1 + 1]):
+        bottom = y1
+    return top, bottom
 
 
 def _around_one_well(a: Stairwell, b: Stairwell, mm_per_px: float) -> bool:

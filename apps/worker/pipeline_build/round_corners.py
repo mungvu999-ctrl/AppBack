@@ -3,7 +3,8 @@
 Mô hình tường gần như chưa thấy tường cong nên ở ban công bo góc nó chỉ trả vài mảnh vụn dọc hai cạnh. Trên bản vẽ nét,
 góc ấy là **hai cung một phần tư đồng tâm nét đậm**, nối tiếp tuyến với hai cặp nét thẳng. Cung đậm kép không trùng thứ
 gì khác (cánh cửa, bàn tròn, bồn tắm vẽ một nét mảnh), nên nó làm mốc: tìm cung trước, rồi kéo thẳng ra hai phía tới chỗ
-hết cặp nét. Hàm thuần, đơn vị px trang.
+hết cặp nét. Trong mảng tô đen thì cung nào cũng đủ mực, nên giữa hai cung phải là giấy trắng; góc bị mép trang cắt mất
+tâm, hay không cạnh nào chạy về nhà thì bỏ. Hàm thuần, đơn vị px trang.
 """
 
 import itertools
@@ -31,6 +32,12 @@ _SLACK_PX: Final = 60
 """Nét thẳng "ăn" thêm vào cung tới khi cung lệch quá bề dày nét: bán kính thật dài hơn khoảng đo chừng này."""
 _ARC_MIN: Final = 0.93
 """Phần cung phải có mực đậm (đường trục, chữ cắt qua không làm mất mực; cung đứt là thứ khác)."""
+_HOLLOW_MAX: Final = 0.5
+"""Phần mực nhiều nhất của đường cong chạy giữa hai cung: nhiều hơn là mảng tô đặc."""
+_HOUSE_MM: Final = 1800.0
+"""Tường ngắn hơn không tính là nhà: mô hình có khi đọc một ô của thước tỉ lệ thành tường."""
+_HOME_MM: Final = 1000.0
+"""Ít nhất một đỉnh của góc bo cách khung các tường nhà không quá chừng này."""
 _NEAR_PX: Final = 2
 _SAMPLES: Final = 96
 _GAP_PX: Final = 4
@@ -85,13 +92,17 @@ def _corners(solid: Mask, near: Mask, mm_per_px: float) -> Iterator[_Corner]:
                 continue
             radius = sum(fits) / len(fits)  # nét dày vài px nên vài bán kính cùng khớp: lấy giữa
             x, y = col - right * radius, row - down * radius
+            if not (0 <= x < solid.shape[1] and 0 <= y < solid.shape[0]):  # mép trang cắt mất góc
+                continue
             inner = range(math.ceil(thick_px), math.floor(_THICK_MM[1] / mm_per_px) + 1)
             shares = [_share(near, x, y, right, down, radius - gap) for gap in inner]
             # Cung trong dày vài px: lấy mép xa nhất của vệt đầu tiên đủ mực, trừ đi phần `near` đã nới.
             full = [gap for gap, part in zip(inner, shares, strict=True) if part >= _ARC_MIN and gap > 2 * _NEAR_PX + 1]
             if full:
                 run = next((k for k in range(1, len(full)) if full[k] != full[k - 1] + 1), len(full))
-                yield _Corner(x, y, right, down, radius, sum(full[:run]) / run)
+                thick = sum(full[:run]) / run
+                if _share(solid, x, y, right, down, radius - thick / 2) <= _HOLLOW_MAX:
+                    yield _Corner(x, y, right, down, radius, thick)
 
 
 def _leg(near: Mask, outer: float, inner: float, start: float, step: int) -> float:
@@ -118,8 +129,13 @@ def _side(near: Mask, mid: float, start: float, thick: float, out: int, back: in
     return [(start, mid), (corner, mid), (corner, far)]
 
 
+def _on_page(point: _XY, page: Mask) -> PointPx:
+    """Điểm kẹp vào trong trang."""
+    return PointPx(x=min(max(point[0], 0.0), page.shape[1] - 1), y=min(max(point[1], 0.0), page.shape[0] - 1))
+
+
 def _walls(corner: _Corner, near: Mask, turn_px: float) -> list[WallPx]:
-    """Cung và hai cạnh của góc bo."""
+    """Cung và hai cạnh của góc bo; đỉnh nào tính ra ngoài trang thì kẹp về mép."""
     c, mid = corner, corner.middle
     line_y, line_x = c.y + c.down * mid, c.x + c.right * mid
     flat = _side(near, line_y, c.x, c.thick, c.down, -c.right, turn_px)
@@ -129,8 +145,8 @@ def _walls(corner: _Corner, near: Mask, turn_px: float) -> list[WallPx]:
     runs += [(flat[0], upright[0], sagitta), *((a, b, 0.0) for a, b in itertools.pairwise(upright))]
     return [
         WallPx(
-            start=PointPx(x=a[0], y=a[1]),
-            end=PointPx(x=b[0], y=b[1]),
+            start=_on_page(a, near),
+            end=_on_page(b, near),
             thickness_px=c.thick,
             confidence=_CONFIDENCE,
             sagitta_px=bow,
@@ -179,6 +195,20 @@ def _flipped(wall: WallPx) -> WallPx:
     return wall.model_copy(update=ends)
 
 
+def _house(walls: Sequence[WallPx], mm_per_px: float) -> tuple[float, float, float, float] | None:
+    """Khung các tường dài, nới `_HOME_MM`; không có tường dài nào → `None`."""
+    long_ = [
+        p
+        for w in walls
+        if math.dist((w.start.x, w.start.y), (w.end.x, w.end.y)) * mm_per_px >= _HOUSE_MM
+        for p in (w.start, w.end)
+    ]
+    if not long_:
+        return None
+    xs, ys, pad = [p.x for p in long_], [p.y for p in long_], _HOME_MM / mm_per_px
+    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+
+
 def round_corners(dark: Mask, walls: Sequence[WallPx], mm_per_px: float) -> tuple[list[WallPx], list[WallPx]]:
     """(`walls` trừ mảnh vụn mô hình nằm trong thân góc bo, các khúc của góc bo đọc từ mực `dark` của trang).
 
@@ -187,12 +217,19 @@ def round_corners(dark: Mask, walls: Sequence[WallPx], mm_per_px: float) -> tupl
     cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
     solid = np.asarray(cv2.morphologyEx(dark.astype(np.uint8), cv2.MORPH_OPEN, cross) > 0)
     near, legs = (np.asarray(cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) for ink in (solid, dark))
+    house = _house(walls, mm_per_px)
+    if house is None:
+        return list(walls), []
     found: list[WallPx] = []
     body: NDArray[np.uint8] = np.zeros(solid.shape, np.uint8)
     for corner in _corners(solid, near, mm_per_px):
         if body[int(np.clip(corner.y + corner.down * corner.middle, 0, solid.shape[0] - 1)), int(corner.x)]:
             continue
         added = _walls(corner, legs, _LEG_MM / mm_per_px)  # cạnh thẳng đã có cung làm mốc: mặt trong nét mảnh cũng nhận
+        if not any(
+            house[0] <= p.x <= house[2] and house[1] <= p.y <= house[3] for w in added for p in (w.start, w.end)
+        ):
+            continue
         found += added
         thick = math.ceil(corner.thick) + 2 * _NEAR_PX
         for wall in added:

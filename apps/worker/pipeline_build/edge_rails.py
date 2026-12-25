@@ -15,7 +15,7 @@ import numpy as np
 from apps.worker.pipeline_build.lost_walls import Mask, Stroke, band_wall, open_rows, open_strokes, wall_mask
 from packages.ml_contracts.artifacts import WallPx
 
-__all__ = ["edge_rails"]
+__all__ = ["REAL_WALL_MM", "edge_rails"]
 
 _RUN_MM: Final = 1100.0
 _THICK_MM: Final = (90.0, 250.0)
@@ -27,8 +27,8 @@ _ALONE_MM: Final = 250.0
 _CLEAR_MIN: Final = 0.95
 """Phần chiều dài mà phía ngoài không còn tường nào tới mép trang."""
 _HELD_MM: Final = 300.0
-_REAL_WALL_MM: Final = 100.0
-"""Tường mô hình mỏng hơn là mảnh vụn bám dọc nét, không tính là đã đọc."""
+REAL_WALL_MM: Final = 100.0
+"""Tường mô hình mỏng hơn là mảnh vụn bám dọc nét: không tính là đã đọc, lan can không nối vào nó."""
 _HOST_MM: Final = 1800.0
 
 type _Band = tuple[int, Stroke]
@@ -83,7 +83,7 @@ def edge_rails(dark: Mask, walls: Sequence[WallPx], mm_per_px: float) -> list[Wa
 
     Không nhận hộp ô mở: mô hình hay đọc chính lan can ấy thành cửa sổ, che theo hộp thì mất lan can.
     """
-    real = [wall for wall in walls if wall.thickness_px * mm_per_px >= _REAL_WALL_MM]
+    real = [wall for wall in walls if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
     long_ = [p for w in real if math.dist((w.start.x, w.start.y), (w.end.x, w.end.y)) * mm_per_px >= _HOST_MM
              for p in (w.start, w.end)]  # fmt: skip
     if not long_:

@@ -196,6 +196,24 @@ def test_plan_stairs__whole_stair_box_holds_the_landing(turn: bool, vertical: bo
     assert [x0, x1] == pytest.approx([FLIGHTS_X[0], FLIGHTS_X[3]], abs=3)
 
 
+@pytest.mark.parametrize("drawn", [4, 5, 7])
+@pytest.mark.parametrize("vertical", [False, True], ids=["bac_ngang", "bac_doc"])
+def test_plan_stairs__flight_drawn_to_the_cut_line_does_not_shrink_the_box(drawn: int, vertical: bool) -> None:
+    """Vế trái 12 bậc, vế phải chỉ vẽ `drawn` bậc phía chân: hộp không co lại còn mỗi khúc đủ hai vế."""
+    g = np.full((900, 700), 255, np.uint8)
+    a, b, c, d = FLIGHTS_X
+    for k in range(12):
+        y = 300 + k * PITCH_PX
+        cv2.line(g, (a, y), (b, y), 0, 1)
+        if k >= 12 - drawn:
+            cv2.line(g, (c, y), (d, y), 0, 1)
+    cv2.rectangle(g, (b, 300), (c, 300 + 11 * PITCH_PX), 0, 1)
+    boxes = [check.well.box for check in plan_stairs(np.ascontiguousarray(g.T) if vertical else g, MM)]
+    low, high = (0, 2) if vertical else (1, 3)
+    assert min(box[low] for box in boxes) <= 300 + 3
+    assert max(box[high] for box in boxes) >= 300 + 10 * PITCH_PX - 3
+
+
 def test_plan_stairs__floor_tiles_past_the_foot_are_not_treads() -> None:
     """Sàn lát gạch 300 mm trước chân thang, cả trên chiếu nghỉ: nét chạy suốt qua giếng nên không thành bậc."""
     g = _two_flights()

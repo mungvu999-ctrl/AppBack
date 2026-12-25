@@ -22,7 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
-from apps.worker.pipeline_build.edge_rails import edge_rails
+from apps.worker.pipeline_build.edge_rails import REAL_WALL_MM, edge_rails
 from apps.worker.pipeline_build.lost_walls import lost_walls, without_filled
 from apps.worker.pipeline_build.low_walls import is_ground
 from apps.worker.pipeline_build.residual import PageRaster
@@ -38,8 +38,6 @@ _DARK_GRAY: Final = 128
 """Điểm xám < 128 là mực đen; gạch lát, đường trục vẽ nhạt hơn."""
 _FAINT_GRAY: Final = 200
 """Nét gạch chéo mảnh bị khử răng cưa còn xám 130-200."""
-_REAL_WALL_MM: Final = 100.0
-"""Tường mô hình mỏng hơn là mảnh vụn bám dọc nét: lan can không nối vào nó."""
 _PEN_GRAY: Final = 160
 """Nét bút mảnh 1 px của lan can (`edge_rails`): bị khử răng cưa nên nhạt hơn mực đậm, vẫn đậm hơn gạch lát."""
 _STROKES_PX: Final = (3, 4, 5)
@@ -642,7 +640,7 @@ def _missed_walls(
     dark = page.gray < _DARK_GRAY
     kept, corners = round_corners(dark, walls, mm_per_px)
     rails = [] if is_ground(texts) else edge_rails(page.gray < _PEN_GRAY, (*kept, *corners), mm_per_px)
-    real = [wall for wall in kept if wall.thickness_px * mm_per_px >= _REAL_WALL_MM]
+    real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
     return (*kept, *tie_ends(rails, real), *tie_ends(corners, (*real, *rails)))
 
 

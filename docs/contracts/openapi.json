@@ -4109,7 +4109,8 @@
               "stair",
               "other",
               "washingMachine",
-              "shower"
+              "shower",
+              "column"
             ],
             "title": "Kind",
             "type": "string"
@@ -4231,7 +4232,8 @@
                   "lounger",
                   "planter",
                   "bamboo",
-                  "shrub"
+                  "shrub",
+                  "roundColumn"
                 ],
                 "type": "string"
               },
@@ -4298,7 +4300,8 @@
                   "stair",
                   "other",
                   "washingMachine",
-                  "shower"
+                  "shower",
+                  "column"
                 ],
                 "type": "string"
               },
@@ -4421,7 +4424,8 @@
               "stair",
               "other",
               "washingMachine",
-              "shower"
+              "shower",
+              "column"
             ],
             "title": "Kind",
             "type": "string"
@@ -4543,7 +4547,8 @@
                   "lounger",
                   "planter",
                   "bamboo",
-                  "shrub"
+                  "shrub",
+                  "roundColumn"
                 ],
                 "type": "string"
               },

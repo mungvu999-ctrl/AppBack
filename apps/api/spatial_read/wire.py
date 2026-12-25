@@ -155,6 +155,7 @@ class FurnitureOut(_ReviewedOut):
         "other",
         "washingMachine",
         "shower",
+        "column",
     ]
     centre: PointOut
     bounding_box: BoundingBoxOut

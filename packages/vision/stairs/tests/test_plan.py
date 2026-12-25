@@ -166,7 +166,7 @@ FLIGHTS_X: Final = (X0, X0 + 130, X0 + 144, X0 + 274)
 LANDING_PX: Final = int(1100 / MM)
 
 
-def _two_flights(turn: bool = True) -> NDArray[np.uint8]:
+def _two_flights(turn: bool = True, landing: int = LANDING_PX) -> NDArray[np.uint8]:
     """Thang hai vế 9 bậc, giếng khép miệng ở hai đầu, chiếu nghỉ phía trên tới mặt tường, có đường đi vòng."""
     g = np.full((900, 700), 255, np.uint8)
     a, b, c, d = FLIGHTS_X
@@ -176,9 +176,9 @@ def _two_flights(turn: bool = True) -> NDArray[np.uint8]:
         cv2.line(g, (a, y), (b, y), 0, 1)
         cv2.line(g, (c, y), (d, y), 0, 1)
     cv2.rectangle(g, (b, head), (c, foot), 0, 1)
-    cv2.rectangle(g, (a - 26, head - LANDING_PX - 26), (d + 26, head - LANDING_PX), 0, 4)
+    cv2.rectangle(g, (a - 26, head - landing - 26), (d + 26, head - landing), 0, 4)
     if turn:
-        middle = head - LANDING_PX // 2
+        middle = head - landing // 2
         cv2.polylines(g, [np.array([(265, foot - 20), (265, middle), (409, middle), (409, foot - 20)])], False, 0, 1)
     return g
 
@@ -288,3 +288,11 @@ def test_plan_stairs__top_storey_single_flight_and_whole_stairs() -> None:
         cv2.warpAffine(_stair(9), cv2.getRotationMatrix2D((350, 350), 45, 1), (700, 700), borderValue=255), np.uint8
     )
     assert plan_stairs(slanted, MM, top_storey=True) == plan_stairs(slanted, MM)
+
+
+@pytest.mark.parametrize("turn", [True, False], ids=["co_duong_vong", "khong_duong_vong"])
+def test_plan_stairs__deep_landing_needs_the_turning_line(turn: bool) -> None:
+    """Chiếu nghỉ sâu 1,87 m (tum can03) là của thang khi có đường vòng; không có thì có thể là sảnh trước thang."""
+    deep = round(1870 / MM)
+    (check,) = plan_stairs(_two_flights(turn, deep), MM)
+    assert check.well.box[1] == pytest.approx(300 - deep if turn else 300, abs=4)

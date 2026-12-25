@@ -42,7 +42,8 @@ _DASH_RUNS: Final = 4
 _DASH_GAP_PX: Final = 9
 """Cửa sổ nối vạch của nét đứt (khe 5 px)."""
 _DEEP_LANDING_MM: Final = 2200.0
-"""Thang nét đứt: khoảng từ bậc cuối tới tường đối diện, kể cả chỗ thừa sau chiếu nghỉ (can03 T2: 1,88 m)."""
+"""Từ bậc cuối tới tường đối diện, kể cả chỗ thừa sau chiếu nghỉ (can03: 1,88 m); chỉ cho thang nét đứt, hay thang có
+đường vòng."""
 _BESIDE: Final = 0.7
 """Phần bậc nét đứt của vế đi mà vế bên cũng phải có."""
 _INK: Final = 200
@@ -161,8 +162,10 @@ def _reach(ink: NDArray[np.bool_], pitch: float, mm_per_px: float) -> tuple[int,
     low, high = (v / mm_per_px for v in _LANDING_MM)
     past = [at for at in rows.at if at - last > 0.5 * pitch]
     edges = [at for at in past if low <= at - last <= high]
-    if not edges:
-        return last, None, False
+    if not edges:  # chiếu nghỉ sâu hơn thường lệ (tum can03: 1,87 m) phải thấy đường vòng mới tin
+        beyond = next((at for at in past if high < at - last <= _DEEP_LANDING_MM / mm_per_px), None)
+        turns = beyond is not None and _turns(ink[last + 3 : beyond - 2])
+        return last, beyond if turns else None, turns
     deep = min(ink.shape[1] / 2, _TILED_LANDING_MM / mm_per_px)
     edge = edges[0] if past[0] == edges[0] else min(edges, key=lambda at: abs(at - last - deep))
     return last, edge, _turns(ink[last + 3 : edge - 2])
@@ -218,7 +221,7 @@ def _run(ink: NDArray[np.bool_], y0: int, y1: int, pitch_mm: float, mm_per_px: f
     Chiếu nghỉ là dải trống tới mép kế tiếp, ở đầu có đường đi vòng; không thấy đường vòng thì phải chỉ một đầu có dải.
     Vế kia còn bậc ở ngoài chỗ dừng thì giữ đầu cũ của ô.
     """
-    margin, far = max(2, round(0.03 * ink.shape[1])), round((_LANDING_MM[1] + 2 * pitch_mm) / mm_per_px)
+    margin, far = max(2, round(0.03 * ink.shape[1])), round((_DEEP_LANDING_MM + 2 * pitch_mm) / mm_per_px)
     band, middle = ink[:, margin : ink.shape[1] - margin], (y0 + y1) // 2
     inside = _rows(band[max(0, y0) : y1 + 1]).through
     if sum(inside) > len(inside) / 2 or not inside:

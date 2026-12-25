@@ -131,12 +131,24 @@ def test_reversed_piece_moves_its_opening_and_flips_the_swing() -> None:
     assert [(o.wall_id, o.offset_mm, o.swing) for o in merged.openings] == [(long.id, 8600, "right")]
 
 
+def test_narrow_slit_beside_a_door_is_closed() -> None:
+    """Trụ cạnh cửa đo hụt 148 mm (can06): hai khúc thành một tường liền, cửa giữ nguyên chỗ trên bản vẽ."""
+    door = _door(1, "W-WALL0000000001", 0)
+    walls = (
+        _wall(0, (0, 0), (4880, 0), 220),
+        _wall(1, (5028, 0), (9000, 0), 220, opening_ids=(door.id,)),
+    )
+    merged, _ = merge_wall_runs(SpatialLayer(walls=walls, openings=(door,), rooms=(), furniture=()))
+    assert [(w.centreline.start.x, w.centreline.end.x) for w in merged.walls] == [(0, 9000)]
+    assert [(o.wall_id, o.offset_mm) for o in merged.openings] == [(walls[0].id, 5028)]
+
+
 def test_pieces_that_must_stay_apart() -> None:
-    """Không gộp: khác `kind` (tường bao 220 nối vách qua chữ T), khe 300 mm, khúc người vẽ, vuông góc, khúc cong."""
+    """Không gộp: khác `kind` (tường bao 220 nối vách qua chữ T), khe 500 mm, khúc người vẽ, vuông góc, khúc cong."""
     walls = (
         _wall(0, (0, 0), (3000, 0), 220, kind="envelope"),
         _wall(1, (3000, 0), (6000, 0), 100),
-        _wall(2, (6300, 0), (9000, 0), 100),
+        _wall(2, (6500, 0), (9000, 0), 100),
         _wall(3, (9000, 0), (12000, 0), 100, source="human"),
         _wall(4, (12000, 0), (12000, 3000), 100),
         _wall(5, (12000, 3000), (16000, 3000), 100, curve_offset_mm=300),

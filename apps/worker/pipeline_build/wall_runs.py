@@ -26,8 +26,9 @@ from packages.domain.spatial.thickness import snap_thickness
 
 __all__ = ["merge_wall_runs"]
 
-_TOUCH_MM: Final = 10
-"""Hai khúc cùng đường hở nhau ≤ ngần này (mm) là chạm nhau; khe cửa hẹp nhất 600 mm nên không bị lấp."""
+_TOUCH_MM: Final = 400
+"""Hai khúc cùng đường hở nhau ≤ ngần này (mm) là một tường: trụ cạnh cửa đo hụt (can06 148 mm, anh28 362 mm) để lại khe
+từ sàn tới trần. Khe cửa hẹp nhất 600 mm nên không bị lấp."""
 _ALIGN_SIN: Final = math.sin(math.radians(2.0))
 """Lệch hướng ≤ 2° là cùng hướng (như `geometry._aligned`)."""
 _SWAPPED: Final[Mapping[str, str]] = {"left": "right", "right": "left"}

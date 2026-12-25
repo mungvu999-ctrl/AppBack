@@ -505,9 +505,10 @@ def _roofs(
     """Mái đề xuất (thiết kế §2.C Câu 3 và Câu 6), mâu thuẫn độ dốc và vi phạm nhóm M kiểm lúc đề xuất.
 
     Tầng cao nhất có mái. Tầng cao nhất là tum/áp mái thì nó có mái riêng và tầng ngay dưới nhận một tấm phủ (M-06).
-    Khi đó chữ mà ghi mái dốc: áp mái nhận mái dốc ấy và không có tấm phủ; tum thì không đề xuất mái nào (mái dốc sẽ
-    xuyên qua tum) và M-06 ghi rõ `sloped`. Diềm nằm ở đỉnh tường của tầng (`_wall_top`). Dạng hay độ dốc là giả định
-    thì hỏi: M-18 khi bộ có hình mặt bằng mái, ngược lại T-07.
+    Khi đó chữ mà ghi mái dốc: áp mái nhận mái dốc ấy và không có tấm phủ; tum trên áp mái thì áp mái nhận mái dốc, tum
+    nhận mái bằng; tum trên tầng thường thì không đề xuất mái nào (mái dốc sẽ xuyên qua tum) và M-06 ghi rõ `sloped`.
+    Diềm nằm ở đỉnh tường của tầng (`_wall_top`). Dạng hay độ dốc là giả định thì hỏi: M-18 khi bộ có
+    hình mặt bằng mái, ngược lại T-07.
 
     `hip_views`: hình mái có nét hip → dạng `hip`, nguồn `roofPlan`, độ tin mức đoán (luật nét chưa có đáp án để đo).
     `edits`: hình → trường `RoofSpec` người duyệt đã nhập (thay giá trị máy, nguồn `reviewer`; nhập độ dốc thì mâu
@@ -519,7 +520,9 @@ def _roofs(
     if not covered:
         orphan = m18_roof_plan(reading.roof_view_ids, None)
         return [], [], [] if orphan is None else [orphan]
-    ref, label = covered[0].floor_id, covered[0].storey_label
+    label = covered[0].storey_label
+    over_attic = label == "tum" and [floor.storey_label for floor in covered[1:2]] == ["attic"]
+    ref = covered[over_attic].floor_id
     rooftop = label in TUM_LABELS
     read, conflict, hits = _pitch(ref, reading, picked.get(f"pitchDeg:{ref}"))
     hip = Measured(value="hip", confidence=_GUESS, source="roofPlan", view_ids=tuple(hip_views)) if hip_views else None
@@ -528,8 +531,8 @@ def _roofs(
     if "pitch_deg" in edits.get(ref, {}):
         conflict, hits, unclear = None, [], None
     flat = form.value == "flat"
-    pierced = label == "tum" and not flat
-    targets = [] if pierced else covered[:2] if rooftop and flat else covered[:1]
+    pierced = label == "tum" and not flat and not over_attic
+    targets = [] if pierced else covered[:2] if over_attic or (rooftop and flat) else covered[:1]
     tum = m06_rooftop([floor.floor_id for floor in covered[:2]], label, sloped=pierced)
     found = reading.material
     material = (
@@ -554,12 +557,18 @@ def _roofs(
             material=material,
             upper_pitch_deg=_upper(reading.mansard) if form.value == "mansard" else None,
         )
+        if over_attic and view != ref:  # tum đứng trên áp mái: mái dốc là của áp mái, tum chỉ có nắp bằng
+            level = Measured(value=0, confidence=_GUESS, source="convention")
+            capped = Measured(value="flat", confidence=_GUESS, source="convention")
+            machine = machine.model_copy(
+                update={"form": capped, "pitch_deg": level, "overhang_mm": level, "upper_pitch_deg": None}
+            )
         typed = {field: _reviewed(value, view) for field, value in edits.get(view, {}).items()}
         roofs.append(machine.model_copy(update=typed))
         asks += _roof_asks(roofs[-1], reading, levels.get(view))
     if targets and not roofs:  # người duyệt bỏ hết mái: không còn gì để hỏi hay để chọn nguồn
         return [], [], []
-    sources = [spec.form.source for spec in roofs]
+    sources = [spec.form.source for spec in roofs if spec.level_ref == ref or not over_attic]
     guessed = next((source for source in sources if source in ASSUMED_SOURCES), None)
     unsure = m18_roof_plan(reading.roof_view_ids, (guessed or sources[0]) if sources else None)
     asks.append(unsure)

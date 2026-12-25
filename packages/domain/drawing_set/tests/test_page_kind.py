@@ -298,6 +298,23 @@ def test_door_schedule_header_is_not_a_floor() -> None:
     assert classify_page(schedule(3), SIZE, picked=header).kind == "plan"
 
 
+def test_schedule_with_width_and_height_columns_is_not_a_floor() -> None:
+    """Dòng "Cửa sổ tum" của bảng có cột rộng, cột cao riêng từng thành tầng 5 trống trên mái (moi6)."""
+    row = PickedTitle("Cira so tum", "under_drawing", 0.8)
+    heads = [line("RONG (mm)", 700, 300, 800, 325), line("CAO (mm)", 900, 300, 1000, 325)]
+    cells = [line(str(700 + 100 * i), x, 340 + 40 * i, x + 60, 365 + 40 * i) for i in range(5) for x in (720, 920)]
+    table = [*schedule(0), *heads, *cells]
+    assert classify_page(table, SIZE, picked=row).reason == "SCHEDULE_TABLE"
+    note = PickedTitle("1. Số lượng đếm từ mặt bằng các tầng.", "under_drawing", 0.8)
+    assert classify_page(table, SIZE, picked=note).reason == "SCHEDULE_TABLE"
+    # bảng nằm cạnh mặt bằng: có tên hình, hay có chuỗi kích thước ngoài bảng; bảng thiếu một cột thì không đủ chứng cứ
+    plan = PickedTitle("MAT BANG TUM", "under_drawing", 0.8)
+    assert classify_page([*table, line("MAT BANG TUM")], SIZE, picked=plan).kind == "plan"
+    chain = [line("3600", 1200 + 90 * i, 900, 1260 + 90 * i, 925) for i in range(6)]
+    assert classify_page([*table, *chain], SIZE, picked=row).kind == "plan"
+    assert classify_page([*schedule(0), heads[0], *cells], SIZE, picked=row).kind == "plan"
+
+
 # ---------------------------------------------------------------- cốt không đủ làm dấu hiệu đứng
 def test_floor_plan_with_room_and_balcony_levels_keeps_its_title() -> None:
     """Cốt phòng, WC, ban công của một sàn cộng ±0.000 của bảng ký hiệu: hai sàn, vẫn là mặt bằng (KIEM-8-CAN căn 3)."""

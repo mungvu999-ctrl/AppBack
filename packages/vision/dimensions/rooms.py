@@ -228,8 +228,14 @@ _MISREAD_I: Final = re.compile(
     r"(?<=\b[pc]ho)[1l|]\b|(?<=\bg)[1l|](?=[aă]t\b)|(?<=\bgia)[1l|](?= tr)|(?<=\bma)[1l|]\b", re.IGNORECASE
 )
 """OCR đọc I thành 1/l: "SAN PHO1", "P. CHOl / GYM", "GlAT", "GIAl TRI", "MA1 KINH"."""
-_GLUED_WC: Final = re.compile(r"^wc(?=[a-z]{3})|^w[oq0]\b ?")
-"""Chữ dính sau WC ("WCKHACH"), C đọc thành O/Q ("WQ RIENG")."""
+_GLUED_WC: Final = re.compile(r"^(?:wc|w[gq](?=rieng|chung|khach))(?=[a-z]{3})|^(?:w[oqd0]|v[vw]c)\b ?")
+"""Chữ dính sau WC ("WCKHACH", "WGRIENG"), C đọc thành O/Q/D ("WQ RIENG", "WD"), W thành VV/VW ("VVC")."""
+_MISREAD_HEAD: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"^hep\Z"), "bep"),
+    (re.compile(r"^f (?=\w)"), "p "),
+    (re.compile(r"^[o0] (?=thong tang)"), ""),
+)
+"""Chữ đầu nhãn đọc sai hay thừa: nhãn một chữ "HẾP" là bếp, "F: LÀM VIỆC" là "P. LÀM VIỆC", "Ô THÔNG TẦNG"."""
 _DRYING_JOINT: Final = re.compile(r"\s*[+&,]\s*(?=ph[oơ]i\b)", re.IGNORECASE)
 """Dấu ghép trong "giặt, phơi", "giặt + phơi": một nhãn lô gia, không phải hai phòng."""
 _COMBINING_MARKS: Final = re.compile(f"[{chr(0x0300)}-{chr(0x036F)}]")  # U+0300-U+036F như FE (gateway.ts:995)
@@ -306,13 +312,15 @@ def _english_usage(key: str) -> RoomUsage | None:
 
 def _other_name(key: str) -> str | None:
     """Tên trong `_OTHER_NAMES` đứng đầu nhãn, sau tiền tố `phong`/`p`. Chỉ khớp nguyên từ, không gần đúng ("tho" gần
-    "tam"); tên một chữ bắt buộc có tiền tố ("xay tho", "tap ket" là ghi chú)."""
+    "tam"); tên một chữ bắt buộc có tiền tố ("xay tho", "tap ket" là ghi chú). Tên nhiều chữ OCR đọc dính liền
+    ("THONGTANG") phải khớp cả nhãn."""
     words = key.replace("'", "").split()  # OCR đọc dấu móc của ơ, ư thành nháy: "PHONG THO'"
     prefixed = bool(words) and words[0] in _PREFIXES
     rest = words[1:] if prefixed else words
     for name_key, name in _OTHER_NAMES.items():
         size = len(name_key.split())
-        if rest[:size] == name_key.split() and (prefixed or size > 1 or name_key in _BARE_NAMES):
+        glued = size > 1 and rest == [name_key.replace(" ", "")]
+        if glued or (rest[:size] == name_key.split() and (prefixed or size > 1 or name_key in _BARE_NAMES)):
             return name
     return None
 
@@ -383,6 +391,8 @@ def _part_label(part: str) -> RoomLabel | None:
     (`_fuzzy_usage`). Số thứ tự cuối giữ vào tên."""
     base, ordinal = _split_ordinal(_GLUED_NUMBER.sub(" ", _MISREAD_I.sub("i", part)))
     key = _GLUED_WC.sub("wc ", _key_of(base))
+    for pattern, right in _MISREAD_HEAD:
+        key = pattern.sub(right, key)
     words = key.split()
     if not key or key in _NOT_LABELS or len(words) - (words[0] in _PREFIXES) > _TITLE_MAX_WORDS:
         return None

@@ -10,6 +10,9 @@ Trang bản vẽ rộng hơn nhiều so với khổ bộ dò quen chạy, nên �
 `DET_TILE_PX` chồng `DET_OVERLAP_PX`: chữ nằm vắt mép **trong** của lát bị bỏ ở lát đó
 và được lát bên cạnh bắt trọn; phần chồng sinh tứ giác trùng, gộp theo IoU hộp bao.
 
+Trang được đọc hai lượt: nguyên bản, rồi bản chỉ còn mực đen (`_black_ink`). Lưới gạch lát và trục màu đè lên chữ làm bộ
+dò bỏ sót hay cắt cụt tên phòng ("BẾP", "WC 1"); lượt hai bù chữ thiếu và thay chữ lượt một đọc chưa chắc (`_fill`).
+
 Bộ dò luôn chạy CPU (`use_cuda: false`): đo PERF-20, bản CUDA lệch 10/557 tứ giác so với CPU và mỗi tiến trình
 cần thêm ~1,2 GB VRAM. Bộ nhận dạng chạy theo `ML_DEVICE` qua `load_onnx`, từng ô một: đọc theo mẻ trên CUDA nhanh
 ~3 lần nhưng đổi 1/9704 chuỗi so với CPU trên 97 trang (ô sát ranh giới argmax CTC, biên 1,6e-4), nên đã bỏ.
@@ -18,6 +21,7 @@ cần thêm ~1,2 GB VRAM. Bộ nhận dạng chạy theo `ML_DEVICE` qua `load_o
 import math
 import re
 import unicodedata
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final, Self
@@ -64,6 +68,23 @@ REC_WIDTH_STEP_PX: Final = 80
 REC_MIN_WIDTH_PX: Final = 320
 """Sàn của `W`, bằng khổ `rec_img_shape` 48x320 của PP-OCR: tensor hẹp hơn làm số 0 cuối chuỗi
 ngắn đọc thành 8 (`8.000` → `8.008`); đo seed 100-109: 105/122 → 114/122 chữ kích thước (NO-254)."""
+
+_INK_COLOUR: Final = 40
+"""Chênh kênh màu lớn nhất và nhỏ nhất quá mức này là nét màu (trục đỏ, kích thước xanh), không phải mực đen."""
+
+_INK_LIGHT: Final = 150
+"""Kênh tối nhất sáng hơn mức này là lưới gạch, nét gạch chìm hay giấy."""
+
+_TOUCH: Final = 0.2
+"""Hai hộp chữ chồng nhau ít hơn phần này của hộp nhỏ là hai dòng sát nhau, không phải một chữ."""
+
+_FILL_MARGIN: Final = 0.05
+"""Lượt mực đen phải tin cậy hơn chừng này mới thay chữ đã đọc: hơn sát nút thì hai lượt sai khác nhau, không rõ hơn."""
+
+_PAGE_LINES: Final = 8
+_PAGE_LINES_MIN: Final = 3
+_PAGE_GAIN: Final = 0.1
+"""Xét trang lộn ngược: đọc hai chiều chừng ấy dòng ngang dài nhất, chiều ngược phải hơn trung bình `_PAGE_GAIN`."""
 
 MAX_CHARACTERS: Final = 20_000
 """Trần dòng của metadata `character` ([7]): bảng ký tự là dữ liệu của model không tin."""
@@ -267,6 +288,63 @@ def _detect(detector: TextDetector, image: RgbImage) -> list[NDArray[np.float32]
     return _merge(quads, scores)
 
 
+def _black_ink(image: RgbImage) -> RgbImage:
+    """Trang chỉ còn mực đen: nét màu và nét nhạt thành giấy trắng."""
+    darkest, brightest = image.min(axis=2), image.max(axis=2)
+    out = image.copy()
+    out[(brightest - darkest > _INK_COLOUR) | (darkest > _INK_LIGHT)] = 255
+    return out
+
+
+def _bounds(items: Sequence[TextPx]) -> NDArray[np.float64]:
+    """Hộp `(N, 4)` của các mục chữ."""
+    boxes = [(i.box.x_min, i.box.y_min, i.box.x_max, i.box.y_max) for i in items]
+    return np.array(boxes, dtype=np.float64).reshape(-1, 4)
+
+
+def _letters(item: TextPx) -> str:
+    """Chữ cái và chữ số của mục, bỏ dấu câu và khoảng trắng."""
+    return "".join(char for char in item.text.casefold() if char.isalnum())
+
+
+def _clearer(new: TextPx, old: TextPx) -> bool:
+    """`old` chưa chắc mà `new` hơn hẳn và không cụt hơn ("KHO Do Tho" 0.69 → "KHO DO ThO" 0.80)."""
+    unsure = old.confidence < min(new.confidence - _FILL_MARGIN, UPRIGHT_SURE_CONFIDENCE)
+    return unsure and len(_letters(new)) >= len(_letters(old))
+
+
+def _numbered(new: TextPx, old: TextPx) -> bool:
+    """`new` là tên `old` đọc thêm được số thứ tự ("WC" → "WC 1", "P. NGU" → "P. NGU 4")."""
+    before = _letters(old)
+    return before.isalpha() and re.fullmatch(re.escape(before) + r"\d{1,2}", _letters(new)) is not None
+
+
+def _fill(items: Sequence[TextPx], extra: Sequence[TextPx]) -> list[TextPx]:
+    """Bù `extra` (lượt mực đen) vào `items`: chỗ chưa có chữ thì thêm, trùng chữ cũ thì thay khi rõ hơn (`_clearer`,
+    `_numbered`).
+
+    Trùng: phần chung ≥ `MERGE_IOU` hộp **lớn** hơn, nên nhãn cửa nằm trong một dòng dài không thay cả dòng; tên đọc
+    thêm số thì hộp dài ra, tính theo hộp nhỏ. Chữ mới đè dở dang lên chữ cũ (hai dòng dính nhau, mẩu cụt) thì bỏ.
+    """
+    out = list(items)
+    boxes = _bounds(items)
+    areas = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
+    for item, box in zip(extra, _bounds(extra), strict=True):
+        area = np.prod(box[2:] - box[:2])
+        shared = np.prod(
+            np.clip(np.minimum(box[2:], boxes[:, 2:]) - np.maximum(box[:2], boxes[:, :2]), 0.0, None), axis=1
+        )
+        if (shared < _TOUCH * np.minimum(areas, area)).all():
+            out.append(item)
+            continue
+        for at in np.flatnonzero(shared >= MERGE_IOU * np.minimum(areas, area)).tolist():
+            whole = shared[at] >= MERGE_IOU * max(areas[at], area)
+            if _numbered(item, out[at]) or (whole and _clearer(item, out[at])):
+                out[at] = item
+                break
+    return out
+
+
 def _otsu(crop: NDArray[np.uint8]) -> NDArray[np.uint8]:
     """Nhị phân hoá Otsu trên ảnh xám, đảo khi nền tối, trả 3 kênh chỉ có 0 và 255.
 
@@ -378,18 +456,23 @@ class RapidOcrReader:
         """Nhận dạng một ô đã biết là một dòng chữ nằm ngang, không qua bộ dò (`apps.ml.roofs`)."""
         return self._run(crop)
 
-    def _best(self, crop: NDArray[np.uint8]) -> tuple[str, float]:
+    def _best(self, crop: NDArray[np.uint8], *, level: bool = False) -> tuple[str, float]:
         """Đọc hướng 0°; dưới `UPRIGHT_SURE_CONFIDENCE` đọc thêm 180° và lấy lượt tin cậy hơn (hoà → 0°).
 
         Lượt 0° ra `UPSIDE_DOWN_SUSPECT` thì luôn đọc thêm 180°, kể cả khi tin cậy ≥ ngưỡng, và nhận lượt 180° khi nó
         đủ `TEXT_CONFIDENCE_MIN` và là `_PLAIN_NUMBER` cùng độ dài; còn lại vẫn theo tin cậy.
+        Dòng viết ngang (`level`) đọc thẳng đã đủ `TEXT_CONFIDENCE_MIN` thì nhận luôn: bản vẽ không viết ngang lộn
+        ngược, mà lượt 180° hay thắng sát nút (`KHO Do Tho` 0.69 → `QHI OG OHy` 0.71). Dòng viết dọc có chữ cái luôn
+        đọc cả hai chiều: `KHO` ngược thành `OHY` 0.95.
 
         Thay cho bộ phân loại góc của `RapidOCR()`: bộ ấy lật ngược chuỗi gần đối xứng và
         đo được 67/122 chữ kích thước đúng, tắt nó đo được 114/122 (NO-063).
         """
         upright = self._run(crop)
         suspect = UPSIDE_DOWN_SUSPECT.fullmatch(upright[0].strip()) is not None
-        if upright[1] >= UPRIGHT_SURE_CONFIDENCE and not suspect:
+        readable = level or not any(char.isalpha() for char in upright[0])
+        sure = TEXT_CONFIDENCE_MIN if level else UPRIGHT_SURE_CONFIDENCE
+        if upright[1] >= sure and readable and not suspect:
             return upright
         flipped = self._run(np.asarray(cv2.rotate(crop, cv2.ROTATE_180), dtype=np.uint8))
         turned = flipped[0].strip()
@@ -402,18 +485,36 @@ class RapidOcrReader:
             return flipped
         return upright if upright[1] >= flipped[1] else flipped
 
-    def read(self, image: RgbImage) -> tuple[TextPx, ...]:
-        """Chữ của cả trang, sắp theo `(y_min, x_min)`, tối đa `MAX_TEXT_ITEMS` mục."""
+    def _upside_down(self, lines: Sequence[NDArray[np.uint8]]) -> bool:
+        """Trang nộp lộn ngược 180°: `_PAGE_LINES` dòng ngang dài nhất cộng lại đọc ngược rõ hơn hẳn đọc thẳng.
+
+        Từng dòng một thì không đủ tin (`KHO Do Tho` 0,69 thua `QHI OG OHy` 0,71); quá ít dòng → `False`.
+        """
+        longest = sorted(lines, key=lambda crop: crop.shape[1], reverse=True)[:_PAGE_LINES]
+        if len(longest) < _PAGE_LINES_MIN:
+            return False
+        flipped = [np.asarray(cv2.rotate(crop, cv2.ROTATE_180), dtype=np.uint8) for crop in longest]
+        gain = sum(self._run(back)[1] - self._run(crop)[1] for back, crop in zip(flipped, longest, strict=True))
+        return gain >= _PAGE_GAIN * len(longest)
+
+    def _read_page(self, image: RgbImage) -> list[TextPx]:
+        """Một lượt dò và nhận dạng cả trang."""
         height, width = image.shape[:2]
         items: list[TextPx] = []
-        for quad in _detect(_detector(), image):
+        found = [(quad, crop) for quad in _detect(_detector(), image) if (crop := _crop(image, quad)).size]
+        level = [bool(np.diff(np.ptp(quad, axis=0))[0] < 0) for quad, _ in found]
+        turned = self._upside_down([crop for (_, crop), flat in zip(found, level, strict=True) if flat])
+        for (quad, crop), flat in zip(found, level, strict=True):
             checkpoint()  # K-24: thưa theo `CHECK_INTERVAL_S`, rẻ dù trang có hàng trăm dòng chữ
-            crop = _crop(image, quad)
-            if crop.size == 0:
-                continue
-            text, confidence = self._best(crop)
+            upright = np.asarray(cv2.rotate(crop, cv2.ROTATE_180), dtype=np.uint8) if flat and turned else crop
+            text, confidence = self._best(upright, level=flat)
             item = _item(text, confidence, quad, (width, height))
             if item is not None:
                 items.append(item)
+        return items
+
+    def read(self, image: RgbImage) -> tuple[TextPx, ...]:
+        """Chữ của cả trang, sắp theo `(y_min, x_min)`, tối đa `MAX_TEXT_ITEMS` mục."""
+        items = _fill(self._read_page(image), self._read_page(_black_ink(image)))
         items.sort(key=lambda item: (item.box.y_min, item.box.x_min))
         return tuple(items[:MAX_TEXT_ITEMS])

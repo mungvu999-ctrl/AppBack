@@ -60,6 +60,8 @@ class PageRaster:
 
     gray: NDArray[np.uint8]
     walls: NDArray[np.bool_]
+    raw: NDArray[np.uint8] | None = None
+    """Trang gốc còn nét xám, đã xoá đường trục (`without_axes`), khi `gray` chỉ giữ mực đen; `None`: chỉ có `gray`."""
 
 
 def decode_page_raster(page_png: bytes, walls_png: bytes, *, width_px: int, height_px: int) -> PageRaster:

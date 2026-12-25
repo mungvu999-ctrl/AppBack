@@ -78,6 +78,9 @@ def openings_plan(
         frame = _frame(o, wall)
         cutters.append(_cutter(o, wall, frame))
         problems = _overrun(o, wall, frame)
+        if kind == "door" and o.get("swing") == "fixed":  # lối thông: chỉ khoét tường, không khung không cánh
+            _record(book, level_id, kind, o["id"], problems)
+            continue
         frame["inside"] = _inside_sign(frame, wall["thicknessM"], room_polys)
         mat = materials.picker(level_id, o["id"], book)
         asm = _window(o, wall, frame, mat, level_id) if kind == "window" else _door(o, wall, frame, mat, level_id)
@@ -232,7 +235,7 @@ def _pivot(name: str, f: dict[str, Any], u: float, v: float, z: float, props: di
 
 
 def _operable(swing: Any) -> str:
-    """Kiểu chuyển động của cánh: `sliding` → `slide`, `fixed` → `fixed` (cửa đi lẫn cửa sổ), còn lại `hinge`."""
+    """Kiểu chuyển động của cánh: `sliding` → `slide`, `fixed` → `fixed` (cửa sổ cố định), còn lại `hinge`."""
     return {"sliding": "slide", "fixed": "fixed"}.get(str(swing), "hinge")
 
 

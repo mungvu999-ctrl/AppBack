@@ -24,11 +24,14 @@ from apps.ml.text.reader import (
     REC_HEIGHT_PX,
     REC_MAX_WIDTH_PX,
     REC_MIN_WIDTH_PX,
+    TEXT_CONFIDENCE_MIN,
     UPRIGHT_SURE_CONFIDENCE,
     RapidOcrReader,
+    _black_ink,
     _crop,
     _detect,
     _detector,
+    _fill,
     _item,
     _merge,
     _otsu,
@@ -41,7 +44,7 @@ from apps.ml.text.reader import (
 )
 from apps.ml.text.tests.helpers import CHARACTERS, rec_model
 from packages.messaging.tasks import PermanentError
-from packages.ml_contracts.artifacts import MAX_TEXTS
+from packages.ml_contracts.artifacts import MAX_TEXTS, BoxPx, TextPx
 
 PAGE = (400, 300)
 
@@ -197,7 +200,7 @@ class _UprightSure(RapidOcrReader):
 def test_best_skips_flip_when_upright_is_sure() -> None:
     """Hồi quy PERF-03 P19: lượt thẳng đủ chắc → chỉ một lượt rec, không xoay 180°."""
     reader = _UprightSure()
-    assert reader._best(_marked_crop()) == ("upright", UPRIGHT_SURE_CONFIDENCE)
+    assert reader._best(_marked_crop(), level=True) == ("upright", UPRIGHT_SURE_CONFIDENCE)
     assert reader.calls == 1
 
 
@@ -375,3 +378,66 @@ def test_best_falls_back_to_confidence_when_flip_also_has_leading_zero() -> None
     assert _Scripted(("0009", 0.99), ("6000", 0.3))._best(_marked_crop()) == ("0009", 0.99)
     assert _Scripted(("0009", 0.999), ("01", 0.51))._best(_marked_crop()) == ("0009", 0.999)
     assert _Scripted(("0009", 0.999), ("ROOM", 0.95))._best(_marked_crop()) == ("0009", 0.999)
+
+
+def test_best_level_line_is_never_flipped_once_readable() -> None:
+    """Dòng viết ngang không bao giờ in lộn ngược: `KHO Do Tho` 0.69 thắng lượt 180° `QHI OG OHy` 0.71."""
+    reader = _Scripted(("KHO Do Tho", 0.69), ("QHI OG OHy", 0.71))
+    assert reader._best(_marked_crop(), level=True) == ("KHO Do Tho", 0.69)
+    assert reader.calls == 1
+    faint = _Scripted(("KHO", TEXT_CONFIDENCE_MIN - 0.1), ("OHY", 0.8))
+    assert faint._best(_marked_crop(), level=True) == ("OHY", 0.8)
+
+
+@pytest.mark.parametrize(
+    ("upright", "flipped", "lines", "turned"),
+    [(0.55, 0.95, 5, True), (0.95, 0.55, 5, False), (0.69, 0.71, 5, False), (0.55, 0.95, 2, False)],
+    ids=["lon-nguoc", "dung", "sat-nut", "qua-it-dong"],
+)
+def test_page_direction_needs_several_clearly_better_lines(
+    upright: float, flipped: float, lines: int, turned: bool
+) -> None:
+    """Trang lộn ngược 180° chỉ nhận khi nhiều dòng dài cùng đọc ngược rõ hơn hẳn."""
+    reader = _Scripted(("NEYTH", upright), ("KHACH", flipped))
+    assert reader._upside_down([_marked_crop()] * lines) is turned
+
+
+def test_best_upright_line_with_letters_is_read_both_ways() -> None:
+    """Dòng viết dọc: `KHO` lộn ngược thành `OHY` 0.95 rất chắc → vẫn đọc lượt 180° và lấy lượt tin cậy hơn."""
+    reader = _Scripted(("OHY", 0.95), ("KHO", 0.99))
+    assert reader._best(_marked_crop()) == ("KHO", 0.99)
+    assert reader.calls == 2
+
+
+def test_black_ink_drops_colour_and_light_strokes() -> None:
+    """Trục đỏ, kích thước xanh, lưới gạch xám nhạt thành giấy trắng; mực đen giữ nguyên, ảnh gốc không bị sửa."""
+    page = np.array([[[20, 20, 20], [200, 40, 40], [40, 60, 160], [190, 190, 190], [90, 90, 100]]], dtype=np.uint8)
+    before = page.copy()
+    assert _black_ink(page)[0].tolist() == [[20] * 3, [255] * 3, [255] * 3, [255] * 3, [90, 90, 100]]
+    assert (page == before).all()
+
+
+def _said(text: str, confidence: float, x0: float = 0, x1: float = 100, y0: float = 0) -> TextPx:
+    """Mục chữ cao 20 px từ cột `x0` tới `x1`."""
+    return TextPx(text=text, box=BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y0 + 20), confidence=confidence)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "kept"),
+    [
+        pytest.param([_said("KHO", 0.9)], _said("BEP", 0.8, y0=40), ["KHO", "BEP"], id="cho-trong-thi-them"),
+        pytest.param([], _said("BEP", 0.8), ["BEP"], id="trang-chua-co-chu"),
+        pytest.param([_said("KHO Do Tho", 0.69)], _said("KHO DO THO", 0.8), ["KHO DO THO"], id="ro-hon"),
+        pytest.param([_said("KHO DO THO", 0.78)], _said("KHO D0 THO", 0.8), ["KHO DO THO"], id="hon-sat-nut"),
+        pytest.param([_said("WC", 0.95)], _said("WG", 1.0), ["WC"], id="chu-cu-da-chac"),
+        pytest.param([_said("WC", 0.6)], _said("W", 0.9), ["WC"], id="chu-moi-cut-hon"),
+        pytest.param([_said("WC", 0.99, 0, 40)], _said("WC 1", 0.8, 0, 65), ["WC 1"], id="them-so-thu-tu"),
+        pytest.param(
+            [_said("P. NGU 1", 0.6, 0, 100)], _said("D1", 0.99, 70, 100), ["P. NGU 1"], id="nhan-cua-trong-dong"
+        ),
+        pytest.param([_said("KHO", 0.5, 0, 100)], _said("KHO THO", 0.9, 70, 170), ["KHO"], id="de-do-dang"),
+    ],
+)
+def test_fill_adds_missing_text_and_replaces_only_clearer_text(old: list[TextPx], new: TextPx, kept: list[str]) -> None:
+    """Lượt mực đen bù chữ thiếu, thay chữ chưa chắc; không phá chữ đã đọc đúng."""
+    assert [item.text for item in _fill(old, [new])] == kept

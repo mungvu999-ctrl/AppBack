@@ -14,7 +14,9 @@ from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.jambs import settle_openings
 from apps.worker.pipeline_build.residual import PageRaster
+from apps.worker.pipeline_build.tests.helpers import build_wrapped
 from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
+from packages.testing.fixtures.clock import FakeClock
 
 SIZE = 700
 MM = 10.0
@@ -512,3 +514,54 @@ def test_settle__box_off_page_does_not_crash() -> None:
     plan = _plan()
     plan.box("door", 1400, 1500, 0.5, 900)
     assert _row(plan.settle()[1], 900) == []
+
+
+@pytest.mark.parametrize(("paper", "added"), [(255, 1), (200, 0)], ids=["net-tren-giay-trang", "anh-xam"])
+def test_settle__railing_is_read_on_a_page_without_openings(paper: int, added: int) -> None:
+    """Tờ sân thượng (moi1) không đủ ô mở để đo cỡ nét: vẫn đọc bù lan can hai nét; ảnh nền xám thì không."""
+    plan = Plan()
+    plan.gray[:] = paper
+    _sides(plan, 300, 300)
+    plan.walls += [_wall(40, 60, 40, 640), _wall(660, 60, 660, 640)]
+    plan.line(200, 500, -4, -3, -2, 2, 3, 4, y=500)
+    settled, _ = plan.settle()
+    assert len(settled) - len(plan.walls) == added
+
+
+def _built_swing(plan: Plan, clock: FakeClock) -> str:
+    """Kiểu mở của cửa duy nhất trên tường `ROW` sau cả bước dựng, tính trên trang gốc còn nét xám."""
+    page = PageRaster(gray=plan.gray, walls=plan.mask)
+    built = build_wrapped(
+        walls=plan.walls, detections=plan.boxes, width_px=SIZE, height_px=SIZE, clock=clock, page=page
+    )
+    (door,) = [opening for opening in built.layer.openings if opening.kind == "door"]
+    return door.swing
+
+
+def _door_gap(width: int) -> Plan:
+    """Tường `ROW` có khe rộng `width` px từ 300, hộp cửa khớp khe."""
+    plan = _plan()
+    plan.walls.append(_wall(40, ROW, 660, ROW))
+    plan.solid(40, 300)
+    plan.solid(300 + width, 660)
+    plan.box("door", 300, 300 + width, 0.9)
+    return plan
+
+
+@pytest.mark.parametrize("pen", [0, 76, 150, 192])
+def test_leaf_drawn_in_any_grey_survives_the_whole_build(pen: int, fake_clock: FakeClock) -> None:
+    """Cánh 0,9 m vẽ đen, đỏ, xanh lá, xám nhạt đều ra cửa một cánh; bước tách mực đen không được làm mất cánh."""
+    plan = _door_gap(90)
+    cv2.line(plan.gray, (300, ROW + HALF), (300, ROW + HALF + 90), pen, 2)
+    arc = [(300 + 90 * math.cos(q), ROW + HALF + 90 * math.sin(q)) for q in np.linspace(0, math.pi / 2, 60)]
+    cv2.polylines(plan.gray, [np.rint(arc).astype(np.int32)], False, pen, 1)
+    assert _built_swing(plan, fake_clock) in ("left", "right")
+
+
+def test_blank_gap_is_a_passage_but_a_dashed_line_is_a_roller_door(fake_clock: FakeClock) -> None:
+    """Khe 3 m trống là lối thông; có một nét đứt giữa bề dày tường (cửa cuốn) thì là cửa."""
+    plan = _door_gap(300)
+    assert _built_swing(plan, fake_clock) == "fixed"
+    for x in range(302, 598, 14):
+        plan.line(x, min(x + 8, 599), 0)
+    assert _built_swing(plan, fake_clock) == "sliding"

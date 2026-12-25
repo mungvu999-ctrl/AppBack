@@ -35,8 +35,9 @@ from apps.worker.pipeline_build.geometry import (
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.jambs import settle_openings
 from apps.worker.pipeline_build.low_walls import settle_low_walls
+from apps.worker.pipeline_build.planters import add_planters
 from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
-from apps.worker.pipeline_build.room_areas import grid_axes
+from apps.worker.pipeline_build.room_areas import grid_axes, without_axes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
 from apps.worker.pipeline_build.swing import settle_reversed
 from apps.worker.pipeline_build.wall_runs import merge_wall_runs
@@ -902,6 +903,8 @@ class _Attempt:
     """Dự án nhiều tầng (NHA-56): hộp `stair` thành đồ đạc kể cả khi `furniture=False` (thang là kết cấu, NO-871)."""
     axes: tuple[shapely.LineString, ...] = ()
     """Đường trục (px) của trang gốc: `page` ở trên chỉ còn mực đen, đã mất nét trục."""
+    scan: PageRaster | None = None
+    """Trang gốc còn nét xám: gạch chéo của bồn cây (`add_planters`)."""
 
 
 def _assembled(
@@ -972,6 +975,7 @@ def _attempt(
     layer, dimensions = merge_wall_runs(dedupe_furniture(apply_post_rules(layer)), dimensions)
     # RAO-01: lan can, tường rào hạ thấp sau khi gộp khúc (gộp sau đó sẽ nối lại nhà với rào).
     layer = settle_low_walls(layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock)
+    layer = add_planters(layer, context.scan, scaling=scaling, level_id=context.level_id, clock=clock)
     layer = settle_reversed(layer, wall_set.leaves)
     if has_critical(check_integrity(layer, level_id=context.level_id)):
         raise ValueError("lớp dựng ra có lỗi toàn vẹn critical")
@@ -1116,7 +1120,9 @@ def build_layer(
         first_of,
         furniture,
     )
-    context = replace(context, page=strokes, stairs=stairs, axes=grid_axes(page, _plan_frame(whole, build), build))
+    grid = grid_axes(page, _plan_frame(whole, build), build)
+    strokes = strokes and replace(strokes, raw=without_axes(page, grid))
+    context = replace(context, page=strokes, scan=page, stairs=stairs, axes=grid)
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)
     if build != final:

@@ -307,6 +307,12 @@ AD_PAGE = (435, 800)
         ),
         # Bản vẽ gọn nhưng quá nhỏ (0,28 cạnh trang, dưới sàn 0,3) → từ chối như bộ hiệu chỉnh.
         pytest.param(_segments(*_rect(10, 10, 60, 50), ((35, 10), (35, 50))), False, id="below-floor"),
+        # Tờ tum (can03): bốn tường khép phòng, cộng một ô thước tỉ lệ ở chân tờ đọc nhầm → vẫn nhận.
+        pytest.param(_segments(*_rect(350, 60, 420, 200), ((300, 400), (330, 400))), True, id="tum-with-scale-bar"),
+        # Cụm dính nhau nhưng ngắn (0,25 cạnh trang) giữa các nét rời → từ chối.
+        pytest.param(
+            _segments(*_rect(10, 10, 60, 60), ((300, 400), (360, 400)), ((700, 30), (760, 30))), False, id="tiny-box"
+        ),
         # Mặt bằng lấp trang: ≥ 1 cạnh trang → nhận như cũ.
         pytest.param(_segments(*_rect(20, 20, 780, 415)), True, id="full-page-plan"),
     ],

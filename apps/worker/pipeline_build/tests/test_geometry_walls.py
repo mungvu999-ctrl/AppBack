@@ -295,6 +295,30 @@ def test_build_walls__far_region_off_axis_dropped(second: list[WallPx], kept: bo
     assert (len(result.input_to_wall) == 4 + len(second)) is kept
 
 
+@pytest.mark.parametrize(
+    ("rail", "kept"),
+    [
+        pytest.param(wall_px(10200, 1000, 10200, 6100, 60), True, id="balcony-rail"),
+        pytest.param(wall_px(1000, 8200, 6000, 8200, 60), True, id="rail-below"),
+        pytest.param(wall_px(10200, 500, 10200, 2500, 60), False, id="too-short"),
+        pytest.param(wall_px(11500, 500, 11500, 5000, 60), False, id="too-far"),
+        pytest.param(wall_px(10200, 3000, 10200, 9000, 60), False, id="past-the-house"),
+        pytest.param(wall_px(10100, 500, 10500, 5000, 60), False, id="slanted"),
+    ],
+)
+def test_build_walls__lone_rail_in_front_of_the_house_is_kept(rail: WallPx, kept: bool, fake_clock: FakeClock) -> None:
+    """Lan can ban công vẽ rời hai đầu, cách tường nhà 2,2 m (anh12) được giữ; nét xa, ngắn, xiên thì bỏ."""
+    result = build_walls(
+        _room(0, 0, 8000, 6000) + _room(1000, 1000, 7000, 5000) + [rail],
+        [],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(1.0, 1.0),
+        clock=fake_clock,
+        dropped=Counter(),
+    )
+    assert (8 in result.input_to_wall) is kept
+
+
 @pytest.mark.parametrize(("gap", "joined"), [(2000, False), (1200, True)])
 def test_build_walls__no_join_across_paper_between_units(gap: int, joined: bool, fake_clock: FakeClock) -> None:
     """B4: hai căn thẳng hàng cách khe giấy > `FAR_CLUSTER_GAP_MM` là hai vùng → 3b không nối tường qua khe (dù khe

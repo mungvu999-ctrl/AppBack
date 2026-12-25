@@ -150,15 +150,21 @@ def _glass_page(kind: str) -> PageRaster:
 
 
 @pytest.mark.parametrize(
-    ("kind", "window"),
-    [pytest.param("glass", True, id="glazing"), pytest.param("solid", False, id="fill"), pytest.param("blank", False)],
+    ("kind", "window", "walls"),
+    [
+        pytest.param("glass", True, 5, id="glazing"),
+        pytest.param("solid", False, 5, id="fill"),
+        pytest.param("blank", False, 4, id="blank"),
+    ],
 )
-def test_close_envelope_gaps__glazing_strokes_make_a_window(kind: str, window: bool, fake_clock: FakeClock) -> None:
-    """Khe 1200 không hộp: ≥ 2 nét mảnh dọc khe → cửa sổ tin 0,3; khối mực liền hay trang trống → tường đặc."""
+def test_close_envelope_gaps__glazing_strokes_make_a_window(
+    kind: str, window: bool, walls: int, fake_clock: FakeClock
+) -> None:
+    """Khe 1200 không hộp: ≥ 2 nét mảnh dọc khe → cửa sổ tin 0,3; khối mực liền → tường đặc; giấy trắng → để hở."""
     result, _, _ = _envelope(
         _room_box(fake_clock, 5800), fake_clock, page=_glass_page(kind), scaling=Scaling(10.0, 10.0)
     )
-    assert len(result.walls) == 5
+    assert len(result.walls) == walls
     assert [(item.kind, item.confidence) for item in result.openings] == ([("window", 0.3)] if window else [])
 
 
@@ -171,10 +177,10 @@ def test_close_envelope_gaps__glazing_needs_a_page_matching_the_mask(fake_clock:
 
 
 def test_close_envelope_gaps__glazing_band_off_page_is_ignored(fake_clock: FakeClock) -> None:
-    """Dải bề dày tràn mép trang: hàng ra ngoài không tính là nét → tường đặc."""
+    """Dải bề dày tràn mép trang: hàng ra ngoài không tính là nét, hàng còn lại trắng → để hở."""
     tiny = PageRaster(gray=np.full((101, 720), 255, np.uint8), walls=np.zeros((101, 720), dtype=bool))
     result, _, _ = _envelope(_room_box(fake_clock, 5800), fake_clock, page=tiny, scaling=Scaling(10.0, 10.0))
-    assert len(result.walls) == 5
+    assert len(result.walls) == 4
     assert result.openings == ()
 
 

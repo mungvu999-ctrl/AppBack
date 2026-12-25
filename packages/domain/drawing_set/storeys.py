@@ -734,9 +734,10 @@ def _basement(norm: str) -> StoreyChoice:
     return StoreyChoice("basement", None, _UNSURE_BASEMENT, ("text",), None, ())
 
 
-def _word_choice(view: PlanView, top: int) -> StoreyChoice:
+def _word_choice(view: PlanView, top: int, *, attic: bool) -> StoreyChoice:
     """Hầm 0, -1 theo số hầm (0,8); lửng không số (0,6); tum/sân thượng = tầng cao nhất + 1, tối đa 0,7
-    (quy ước đáp án tính nó là tầng khi có phòng, tên không cho biết điều đó); còn lại không rõ."""
+    (quy ước đáp án tính nó là tầng khi có phòng, tên không cho biết điều đó); bộ có tầng áp mái (`attic`) thì tum nằm
+    trên áp mái nên thêm một; còn lại không rõ."""
     t = view.title
     if t is None:
         return _NONE
@@ -745,7 +746,8 @@ def _word_choice(view: PlanView, top: int) -> StoreyChoice:
     if t.storey == "mezzanine":
         return StoreyChoice("mezzanine", None, 0.6, ("text",), None, ())
     if t.storey in ("tum", "attic", "roof_terrace"):
-        return StoreyChoice(t.storey, top + 1, _ROOF_STOREY_CAP, ("text",), None, ())
+        number = top + 2 if t.storey == "tum" and attic else top + 1
+        return StoreyChoice(t.storey, number, _ROOF_STOREY_CAP, ("text",), None, ())
     return _NONE
 
 
@@ -886,11 +888,12 @@ def solve_storeys(views: Sequence[PlanView], order_known: bool = True) -> dict[s
         todo.append((v.view_id, {t: full[v.view_id][t]} if t else full[v.view_id]))  # tên cố định tầng
     best, run, gap = _choose(todo, by_id) if todo else ({}, None, 9.0)
     top = max((f for f in best.values() if f is not None), default=0)
+    attic = any(v.title is not None and v.title.storey == "attic" for v in ordered)
     out: dict[str, StoreyChoice] = {}
     for v in ordered:
         f = best.get(v.view_id)
         if f is None:
-            out[v.view_id] = _word_choice(v, top)
+            out[v.view_id] = _word_choice(v, top, attic=attic)
             continue
         close = run is not None and gap < _CLOSE and run.get(v.view_id) != f
         out[v.view_id] = _explain(v, full[v.view_id], f, close, anchored, conv)

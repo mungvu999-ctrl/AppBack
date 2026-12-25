@@ -11,7 +11,14 @@ import shapely
 
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import PageRaster
-from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, grid_axes, split_on_axes
+from apps.worker.pipeline_build.room_areas import (
+    PlanMarks,
+    RoomSeed,
+    fit_printed_areas,
+    grid_axes,
+    split_on_axes,
+    without_axes,
+)
 from packages.domain.spatial import Point, Segment, Wall
 from packages.testing.fixtures.clock import FakeClock
 
@@ -269,8 +276,8 @@ def test_grid_axes_cross_the_house_and_leave_on_both_sides() -> None:
     không; trang thiếu, khung thiếu → rỗng."""
     gray = np.full((800, 1000), 255, np.uint8)
     dash = np.arange(1000) % 5 < 4
-    gray[300, dash] = 0  # trục ngang
-    gray[dash[:800], 500] = 0  # trục dọc
+    gray[300, dash] = 120  # trục ngang
+    gray[dash[:800], 500] = 120  # trục dọc
     gray[400, :800] = 0  # nét gióng từ trái, dừng ở mép phải nhà
     gray[500, 200:800] = 0  # mép gạch lát trong nhà
     page = PageRaster(gray=gray, walls=np.zeros_like(gray, dtype=np.bool_))
@@ -279,6 +286,15 @@ def test_grid_axes_cross_the_house_and_leave_on_both_sides() -> None:
     assert grid_axes(None, frame, 10.0) == ()
     assert grid_axes(page, None, 10.0) == ()
     assert grid_axes(page, (0.0, 0.0, 999.0, 799.0), 10.0) == ()
+    # Xoá trục khỏi trang gốc: nét khác giữ nguyên, nét xám thành mực, nhiễu nền (> 225) thành giấy.
+    axes = grid_axes(page, frame, 10.0)
+    gray[600, 100:900], gray[700, 100:900], gray[300, 300:390] = 200, 240, 0
+    raw = without_axes(page, axes)
+    assert raw is not None
+    assert [row for row in range(800) if (raw[row] == 0).mean() > 0.5] == [400, 500, 600]
+    assert (np.flatnonzero(raw[300, 200:800] == 0) == np.arange(100, 190)).all()  # cánh cửa đen nằm đúng trên trục
+    assert (raw[151:390, 500] == 255).all()  # nét đen cắt trục (hàng 400, 500) thì giữ
+    assert without_axes(None, ()) is None
 
 
 def test_axis_and_stair_edge_back_an_exact_corner_room(fake_clock: FakeClock) -> None:

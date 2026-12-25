@@ -69,6 +69,13 @@ MAX_TRACK_BUSY: Final = 0.5
 """Khung khe có > 50 % điểm là mực (nới 1 px) — nền tô màu, hoa văn lát sàn — thì không thử ray: hàng nào cũng "phủ"
 (bench ch-11: lô gia lát gạch 0,86 bị đọc thành cửa lùa ở lần đo đầu)."""
 
+MIN_ROW_HIT: Final = 0.05
+"""Lối thông: hàng điểm ảnh nào trong bề dày tường cũng trống (≤ 5 % là nhiễu nén ảnh)."""
+
+PANEL_REACH: Final = 0.15
+MIN_PANEL_HIT: Final = 0.35
+"""Cửa lùa treo ngoài mặt tường: nét song song tường, cách mặt tường ≤ 0,15 bề rộng khe, phủ ≥ 35 % khe (tấm mở hé)."""
+
 LeafKind = Literal["single", "double", "sliding"]
 
 
@@ -213,6 +220,22 @@ def _passes(score: _Score) -> bool:
 
 
 def read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf | None:
+    """`_read_leaf` trên mực đen, không ra thì trên trang gốc: nhiều bản vẽ cánh cửa nét xám hay nét màu, hoặc cánh đen
+    mà cung mở xám.
+
+    Mực đen đã có nét ở khe thì chỉ nhận cửa một cánh: thêm nét xám (gạch lát, đồ đạc) từng biến cửa lùa thành cửa đôi.
+    """
+    leaf = _read_leaf(page, a, b, half_thickness)
+    if leaf is not None or page.raw is None:
+        return leaf
+    leaf = _read_leaf(PageRaster(gray=page.raw, walls=page.walls), a, b, half_thickness)
+    if leaf is None or leaf.kind == "single":
+        return leaf
+    ink = PageRaster(gray=np.maximum(page.gray, page.raw), walls=page.walls)  # mực đen trừ đường trục
+    return leaf if _is_blank(ink, a, b, half_thickness) else None
+
+
+def _read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf | None:
     """Đọc kiểu + bản lề + phía cánh của cửa đi có khe `a → b` (px, trên tim tường), tường dày `2·half_thickness` px.
 
     Giả thuyết một cánh: bản lề `h` (đầu `a` hay `b`) dời ra mặt tường `h + s·n·t`, cánh là đoạn vuông tường dài `w`
@@ -236,6 +259,44 @@ def read_leaf(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> Leaf |
     if _passes(best) and best[0] - runner[0] >= MIN_MARGIN:
         return best[3]
     return _track_leaf(page, gap, box) if DOOR_KIND_HYPOTHESES else None
+
+
+def is_passage(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
+    """Khe `a → b` là lối đi thông: bản vẽ không vẽ cánh, ray hay khung nào, kể cả bằng nét xám (`page.raw`).
+
+    Gọi khi `read_leaf` không đọc ra kiểu.
+    """
+    whole = page if page.raw is None else PageRaster(gray=page.raw, walls=page.walls)
+    return _is_blank(whole, a, b, half_thickness)
+
+
+def _is_blank(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
+    """Khe không có nét cửa nào trên `page.gray`.
+
+    Có nét cửa: nét cánh (≥ `MIN_LEAF_HIT`); nét gần cả hai má khe ở một phía tường (cánh ở má này, cung ở má kia: hộp
+    cửa hẹp hơn khe làm lệch cung mẫu); tấm lùa treo sát mặt tường (≥ `MIN_PANEL_HIT` bề rộng); nét trong bề dày tường.
+    """
+    framed = _frame(page, a, b, half_thickness)
+    if framed is None or page.gray.shape != page.walls.shape:
+        return False
+    gap, box = framed
+    ink, near = _ink(page, box, 1), np.linspace(-0.2, 0.25, 24) * gap.width
+    if any(score[1] >= MIN_LEAF_HIT for score in _single_scores(ink, gap)):
+        return False
+    for depth in (gap.half + 0.3 * gap.width, -gap.half - 0.3 * gap.width):
+        jambs = (near, gap.width - near)
+        if all(_hit(ink, gap.origin, np.array([gap.at(t, depth) for t in jamb])) > 0 for jamb in jambs):
+            return False
+    along = np.linspace(0.08, 0.92, max(16, round(gap.width))) * gap.width
+    for depth in np.arange(gap.half, gap.half + PANEL_REACH * gap.width):
+        faces = (np.array([gap.at(t, side * depth) for t in along]) for side in (1, -1))
+        if any(_hit(ink, gap.origin, face) >= MIN_PANEL_HIT for face in faces):
+            return False
+    x0, y0, x1, y1 = box
+    dark = np.asarray(page.gray[y0:y1, x0:x1] < INK_GRAY)
+    reach = math.floor(gap.half * 0.8)
+    across = range(-reach, reach + 1)
+    return all(_hit(dark, gap.origin, np.array([gap.at(t, k) for t in along])) <= MIN_ROW_HIT for k in across)
 
 
 def _inside(p: Vec, outline: Sequence[Point]) -> bool:

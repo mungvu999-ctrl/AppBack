@@ -1,7 +1,7 @@
-"""Cột đứng riêng ở hiên, sảnh xe, giữa nhà (COT-01): khối vuông, chữ nhật hay tròn tô đặc, không dính tường nào.
+"""Cột đứng riêng ở hiên, sảnh xe, giữa nhà (COT-01): khối vuông, chữ nhật hay tròn tô đặc, hay ô vuông viền đậm.
 
-Mô hình tường chỉ học tường nên bỏ các khối này, 3D thiếu cột đỡ ban công và sân thượng. Trên 43 căn đo, 29 căn có cột
-như vậy. Cột dính tường đã nằm trong thân tường nên không tính ở đây.
+Mô hình tường chỉ học tường nên bỏ các khối này, 3D thiếu cột đỡ ban công và sân thượng. Trên 46 căn đo, 33 căn có cột
+như vậy. Cột dính tường cao đã nằm trong thân tường nên không tính ở đây.
 """
 
 from collections.abc import Sequence
@@ -92,7 +92,7 @@ def add_columns(
 ) -> SpatialLayer:
     """Lớp thêm một món `column` cho mỗi cột đứng riêng gần nhà; không trang hay lớp chưa có tường → giữ nguyên.
 
-    shortcut: chỉ cột tô đặc, thẳng trục; cột vẽ nét bao rỗng hay gạch chéo chưa đọc, thêm khi có hồ sơ vẽ kiểu ấy.
+    shortcut: chỉ cột tô đặc hay ô viền đậm, thẳng trục; trụ gạch chéo liền tường (anh26) chưa đọc.
     """
     if page is None or not any(wall.height_mm > FENCE_MM for wall in layer.walls):
         return layer

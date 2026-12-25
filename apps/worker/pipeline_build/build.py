@@ -901,6 +901,8 @@ class _Attempt:
     """Trang + mặt nạ tường: đọc chiều mở cửa từ nét vẽ (QT-SWING)."""
     stairs: bool = False
     """Dự án nhiều tầng (NHA-56): hộp `stair` thành đồ đạc kể cả khi `furniture=False` (thang là kết cấu, NO-871)."""
+    ground: bool = False
+    """Tầng thấp nhất từ cốt 0 của dự án (`build_layer.ground_storey`)."""
     axes: tuple[shapely.LineString, ...] = ()
     """Đường trục (px) của trang gốc: `page` ở trên chỉ còn mực đen, đã mất nét trục."""
     scan: PageRaster | None = None
@@ -974,7 +976,9 @@ def _attempt(
     # trên phòng sau luật hậu xử lý (QT-SWING, `swing.py`).
     layer, dimensions = merge_wall_runs(dedupe_furniture(apply_post_rules(layer)), dimensions)
     # RAO-01: lan can, tường rào hạ thấp sau khi gộp khúc (gộp sau đó sẽ nối lại nhà với rào).
-    layer = settle_low_walls(layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock)
+    layer = settle_low_walls(
+        layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock, ground=context.ground
+    )
     layer = add_planters(layer, context.scan, scaling=scaling, level_id=context.level_id, clock=clock)
     layer = settle_reversed(layer, wall_set.leaves)
     if has_critical(check_integrity(layer, level_id=context.level_id)):
@@ -987,7 +991,9 @@ def _corners(box: BoxPx) -> tuple[float, float, float, float]:
     return (box.x_min, box.y_min, box.x_max, box.y_max)
 
 
-def _stairs(page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float | None) -> tuple[DetectionPx, ...]:
+def _stairs(
+    page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float | None, *, top_storey: bool
+) -> tuple[DetectionPx, ...]:
     """Hộp `stair` từ bộ dò thang hình học (NHA-56, NO-869, luật R1 của `packages.vision.stairs.plan`).
 
     Không có trang hay tỉ lệ còn đoán (`None`) → `()`: ngưỡng bậc/bước thang tính bằng mm, tỉ lệ sai thì dò sai.
@@ -995,7 +1001,8 @@ def _stairs(page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float |
     """
     if page is None or mm_per_px is None:
         return ()
-    found = plan_stairs(page.gray, mm_per_px, [TextBox(t.text, _corners(t.box)) for t in texts])
+    boxes = [TextBox(t.text, _corners(t.box)) for t in texts]
+    found = plan_stairs(page.gray, mm_per_px, boxes, top_storey=top_storey)
     out: list[DetectionPx] = []
     for check in found:
         x0, y0, x1, y1 = check.well.box
@@ -1048,6 +1055,8 @@ def build_layer(
     vector_page: bool = True,
     furniture: bool = True,
     stairs: bool = False,
+    ground_storey: bool = False,
+    top_storey: bool = False,
 ) -> BuiltLayer:
     """Ba artifact ML (px) → lớp không gian (mm) theo B5-05 [6]; không sửa đối số, không I/O.
 
@@ -1061,7 +1070,8 @@ def build_layer(
     chuỗi là trung bình nhân hai trục. `furniture=False` (cài đặt dự án `detectFurniture` tắt):
     không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng. `stairs=True` (dự án
     nhiều tầng, NHA-56): thêm hộp `stair` của bộ dò hình học trước khi tìm mực dư, thành đồ đạc `kind="stair"` kể
-    cả khi `furniture=False` (NO-871).
+    cả khi `furniture=False` (NO-871). `ground_storey`/`top_storey`: chỗ của tầng trong dự án; tầng trệt có rào sân dù
+    không đọc được cốt ±0.000 (NO-1153), tầng trên cùng thì hộp thang ôm cả phần vẽ nét đứt (NO-1147).
     """
     if width_px < 1 or height_px < 1:
         raise ValueError(f"ảnh {width_px}x{height_px} px không hợp lệ")
@@ -1098,11 +1108,11 @@ def build_layer(
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
     # CUA-01: tường và hộp ô mở đối chiếu với nét đậm của trang; sau bước tỉ lệ vì ngưỡng tính bằng mm.
-    whole, detections, strokes = settle_openings(whole, detections, texts, page, build)
+    whole, detections, strokes = settle_openings(whole, detections, texts, page, build, ground=ground_storey)
     walls_px, arc_of = explode_arcs(whole)
     first_of = tuple(k for k, arc in enumerate(arc_of) if arc is None or k == 0 or arc_of[k - 1] != arc)
     if stairs:
-        detections = (*detections, *_stairs(page, texts, final if trusted else None))
+        detections = (*detections, *_stairs(page, texts, final if trusted else None, top_storey=top_storey))
     suggestions = _suggestions(page, walls_px, detections, texts, final if trusted else None) if furniture else ()
     # Tỉ lệ ước từ tường chỉ đúng tầm ±30 %: không dựng `Dimension` từ mẫu "khớp" nó (bước 7).
     attempt_source = source if trusted else "estimate"
@@ -1122,7 +1132,7 @@ def build_layer(
     )
     grid = grid_axes(page, _plan_frame(whole, build), build)
     strokes = strokes and replace(strokes, raw=without_axes(page, grid))
-    context = replace(context, page=strokes, scan=page, stairs=stairs, axes=grid)
+    context = replace(context, page=strokes, scan=page, stairs=stairs, axes=grid, ground=ground_storey)
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)
     if build != final:

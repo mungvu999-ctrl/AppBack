@@ -90,9 +90,11 @@ _SKY: Final = re.compile(
 )
 _DRYING: Final = re.compile(r"\bsan\W*ph[o0]\W?[i1l!]?(?!\w)")
 """Sân phơi: lộ trời ở nhà có tầng, nhưng ở căn hộ là lô gia xây kín (`_is_house`)."""
-_PORCH: Final = re.compile(r"\bban c[o0]ng|\bl[o0] ?gia|\bhien\b")
+_PORCH: Final = re.compile(r"\bban c[o0]ng|\bl[o0] ?gia|\bhien\b|^rao\b")
+"""Chữ mở đầu bằng "rào" ghi trong dải hẹp giữa nhà và rào: dải ấy là sân dù máy khép thành phòng (anh14)."""
 _INDOOR: Final = re.compile(r"\bgiat\W*ph[o0]|\bgara|\bnha xe")
 """Giặt phơi, nhà xe là phòng trong nhà dù máy đặt công năng lô gia."""
+_SHAFT: Final = re.compile(r"\bky thuat\b")
 _COVERED: Final = re.compile(r"\bmai che")
 _ROOFLIGHT: Final = re.compile(r"\bma[i1l] kinh")
 """Gờ hộp mái kính trên sân thượng: khoảng nằm trong gờ không phải phòng, dù máy khép thành phòng và đặt tên."""
@@ -295,7 +297,9 @@ def _zone_of(room: Room, words: Sequence[str], open_share: float, *, house: bool
         return "porch"
     if any(_ROOFLIGHT.search(word) for word in words):
         return "vague"
-    if room.usage == "loggia":
+    # Hộp kỹ thuật máy tự đặt tên cho khoang hẹp không chữ: có thể là bồn cây trước cửa sổ.
+    shaft = _SHAFT.search(room_label_key(room.name)) and not any(_SHAFT.search(word) for word in words)
+    if room.usage == "loggia" or (shaft and house):
         return "vague"
     if room.name.startswith(ROOM_USAGE_NAMES["other"]):
         return "vague" if house else "unnamed"
@@ -340,7 +344,8 @@ class _Site:
             for start, end in np.flatnonzero(np.diff(found, prepend=False, append=False)).reshape(-1, 2).tolist():
                 picked = slice(start, end)
                 door = any(near < along[end - 1] and far > along[start] for near, far, _ in self.spans)
-                drawn = self.thin_pen(picked, style) if proof else (self.pen(picked, style) or 0) < _PEN_HEAVY
+                glass = _measured(self.wall) <= _GLASS_MM  # mảnh hơn mọi vách xây: hai nét dính nhau, không đo được bút
+                drawn = glass or self.thin_pen(picked, style) if proof else (self.pen(picked, style) or 0) < _PEN_HEAVY
                 if not door and drawn:
                     low[picked] = True
         return low
@@ -379,7 +384,13 @@ class _Site:
 
 
 def _house_style(
-    sites: Sequence[_Site], zones: Sequence[_Zone], texts: Sequence[TextPx], notes: Sequence[_Note], mm_per_px: float
+    sites: Sequence[_Site],
+    zones: Sequence[_Zone],
+    texts: Sequence[TextPx],
+    notes: Sequence[_Note],
+    mm_per_px: float,
+    *,
+    ground: bool,
 ) -> _Style | None:
     """Trung vị bề dày, mực và nét bao của tường mặt ngoài nhà; không có mặt ngoài nào → `None` (không có gì để so)."""
     thickness: list[float] = []
@@ -395,13 +406,12 @@ def _house_style(
     ink, pen = np.concatenate(inks), np.concatenate(pens)
     pen_px, wall_mm = float(np.median(pen)) if pen.size else 0.0, float(np.median(thickness))
     words = [room_label_key(text.text) for text in texts]
-    ground = is_ground(texts)
     return _Style(
         thickness_mm=wall_mm,
         ink=float(ink.mean()) if ink.size and ink.mean() >= _FILLED else None,
         pen_px=pen_px if 0 < pen_px * mm_per_px <= _PEN_OUTLINE * wall_mm else None,
         mm_per_px=mm_per_px,
-        house=_is_house(texts),
+        house=ground or _is_house(texts),
         ground=ground,
         outdoors=ground
         or bool(notes)
@@ -446,11 +456,15 @@ def _is_low(site: _Site, picked: slice, zones: frozenset[_Zone], style: _Style, 
     railing = thin and (drawn or style.ink is None)
     if not (style.house or noted) and (zones == {"none"} or "window" in kinds or not railing):
         return False
-    if "none" not in zones:  # vách giữa hai lô gia thường xây cao hết tầng; vùng chưa rõ thì chờ `_promote`
-        return "vague" not in zones and unlike and thin
+    # Vách giữa hai lô gia thường xây cao hết tầng, trừ khi vẽ bằng nét bút lan can; không có nét ấy thì vùng chưa rõ
+    # phải chờ `_promote`.
+    if "none" not in zones:
+        return pen or (unlike and thin and "vague" not in zones)
     if "door" in kinds and not (noted or style.ground):  # cổng chỉ có ở rào sân; lan can trên cao không có cửa
         return False
-    if zones == {"none"} and not (noted or (style.outdoors and _length(site.wall) >= _MIN_RUN_MM)):
+    # Khúc ngắn đứng ngoài mọi phòng có thể là mẩu tường: phải có nét bút lan can, hay mảnh hơn mọi vách xây.
+    rail = pen or _measured(site.wall) <= _GLASS_MM or _length(site.wall) >= _MIN_RUN_MM
+    if zones == {"none"} and not (noted or (style.outdoors and rail)):
         return False
     if "vague" not in zones:
         return noted or unlike or (thin and "window" not in kinds)
@@ -571,13 +585,15 @@ class _Heights:
     ground: bool
 
     def of(self, line: shapely.LineString, rooms: set[int], zones: Sequence[_Zone]) -> _Note:
-        """Ghi chú trong phòng kề, rồi ghi chú gần `_NOTE_REACH_MM`; không có thì rào ở sân tầng trệt, chỗ khác 1100."""
+        """Ghi chú trong phòng kề, rồi ghi chú gần `_NOTE_REACH_MM`; không có thì rào ở sân tầng trệt, chỗ khác và mẩu
+        ngắn (đầu lan can hiên cạnh cột) 1100."""
         inside = [note for note, room in zip(self.notes, self.note_rooms, strict=True) if room >= 0 and room in rooms]
         near = inside or [note for note in self.notes if line.distance(note.at) <= _NOTE_REACH_MM]
         if near:
             return min(near, key=lambda note: line.distance(note.at))
         porch = any(zones[room] == "porch" for room in rooms)
-        return _Note(line.centroid, FENCE_MM if self.ground and not porch else RAILING_MM)
+        fence = self.ground and not porch and line.length >= _MIN_RUN_MM
+        return _Note(line.centroid, FENCE_MM if fence else RAILING_MM)
 
 
 def _is_stray(site: _Site, plan: _Plan, marks: Sequence[shapely.Point]) -> bool:
@@ -689,10 +705,12 @@ def _voids(layer: SpatialLayer, plan: _Plan, words: Sequence[Sequence[str]]) -> 
     return _Voids(void, galleries - void, well | stairs | marked - void, galleries - void - well)
 
 
-def _zones(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], words: Sequence[Sequence[str]]) -> list[_Zone]:
+def _zones(
+    layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], words: Sequence[Sequence[str]], *, ground: bool
+) -> list[_Zone]:
     """Vùng của từng phòng, thêm `none` ở cuối để chỉ số -1 (không phòng nào) tra được."""
     shares = _open_shares(plan, layer)
-    house = _is_house(texts)
+    house = ground or _is_house(texts)
     named = [
         _zone_of(room, said, share, house=house) for room, said, share in zip(layer.rooms, words, shares, strict=True)
     ]
@@ -700,12 +718,18 @@ def _zones(layer: SpatialLayer, plan: _Plan, texts: Sequence[TextPx], words: Seq
 
 
 def settle_low_walls(
-    layer: SpatialLayer, *, texts: Sequence[TextPx], page: PageRaster | None, scaling: Scaling, clock: Clock
+    layer: SpatialLayer,
+    *,
+    texts: Sequence[TextPx],
+    page: PageRaster | None,
+    scaling: Scaling,
+    clock: Clock,
+    ground: bool = False,
 ) -> SpatialLayer:
     """Lớp với lan can, tường rào đã hạ thấp và tường mặt ngoài nhà là `envelope` (docstring module).
 
     Chạy sau `merge_wall_runs`: gộp khúc sau bước này sẽ nối lại nhà với rào. Lớp không phòng nào đi ra nguyên vẹn:
-    không biết đâu là nhà thì không hạ tường nào.
+    không biết đâu là nhà thì không hạ tường nào. `ground`: dự án đã biết đây là tầng trệt, khỏi cần chữ ±0.000.
     """
     if not layer.rooms or not layer.walls:
         return layer
@@ -713,15 +737,16 @@ def settle_low_walls(
     centres = [scaling.point((t.box.x_min + t.box.x_max) / 2, (t.box.y_min + t.box.y_max) / 2) for t in texts]
     points = np.array([(p.x, p.y) for p in centres], dtype=float).reshape(-1, 2)
     words = _words(layer, plan, texts, points)
-    zones, voids = _zones(layer, plan, texts, words), _voids(layer, plan, words)
+    ground = ground or is_ground(texts)
+    zones, voids = _zones(layer, plan, texts, words, ground=ground), _voids(layer, plan, words)
     sites = _sites(layer, plan)
     notes = _notes(texts, [shapely.Point(p.x, p.y) for p in centres])
     note_rooms = [int(plan.rooms_at(np.array([[note.at.x, note.at.y]]))[0]) for note in notes]
     near = _note_walls(sites, zones, notes, note_rooms)
-    _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build), voids)
+    _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build, ground=ground), voids)
     if _promote(sites, zones):
-        _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build), voids)
-    heights = _Heights(notes, note_rooms, is_ground(texts))
+        _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build, ground=ground), voids)
+    heights = _Heights(notes, note_rooms, ground)
     hosted: dict[str, list[Opening]] = {}
     for item in layer.openings:
         hosted.setdefault(item.wall_id, []).append(item)

@@ -26,6 +26,12 @@ _MIN_RUN_MM: Final = 900.0
 """Nét đậm ngắn hơn là má cửa, cột, ký hiệu mặt cắt."""
 _REST_RUN_MM: Final = 750.0
 """Khúc còn lại của một nét ≥ `_MIN_RUN_MM` sau khi trừ phần đã có tường: ban công nông có lan can hông 0,8 m."""
+_RETURN_RUN_MM: Final = 350.0
+"""Khúc lan can hông của ban công nông, sau khi trừ thân tường nhà và lan can trước."""
+_RETURN_TIP_MM: Final = 80.0
+"""Đầu khúc ngắn phải chạm tường đã biết trong tầm này."""
+_RAIL_MM: Final = 170.0
+"""Tường mỏng hơn là lan can hay vách; khúc ngắn giữa hai tường nhà là mẩu tường, tủ, hộp kỹ thuật."""
 _KNOWN_PAD_PX: Final = 3
 """Nới thân tường đã biết khi trừ mực: tim đo lệch vài px thì mép nét vẫn còn sót lại thành một nét giả."""
 _THICK_MM: Final = (45.0, 260.0)
@@ -160,6 +166,32 @@ def _is_hollow(wall: WallPx, solid: Mask) -> bool:
     return bool(body.any()) and float(solid[body].mean()) < _SOLID_BODY
 
 
+def _short_returns(
+    ink: Mask, solid: Mask, walls: Sequence[WallPx], boxes: Sequence[BoxPx], mm_per_px: float
+) -> list[WallPx]:
+    """Khúc lan can ngắn quay về nhà: cặp nét ngắn hơn `_MIN_RUN_MM` nhưng cả hai đầu đều tựa vào tường đã biết, ít nhất
+    một đầu tựa vào lan can. `ink` gồm cả nét mảnh, `solid` là mực đậm.
+    """
+    run_px, reach = max(3, round(_RETURN_RUN_MM / mm_per_px)), max(2, round(_RETURN_TIP_MM / mm_per_px))
+    known, bodies = wall_mask(solid.shape, walls, boxes), wall_mask(solid.shape, walls, ())
+    rails = wall_mask(solid.shape, [w for w in walls if w.thickness_px * mm_per_px <= _RAIL_MM], ())
+    none = np.zeros(solid.shape, np.bool_)
+    found: list[WallPx] = []
+    for axis, thin, heavy, taken, body, rail in (
+        (0, ink, solid, known, bodies, rails),
+        (1, ink.T, solid.T, known.T, bodies.T, rails.T),
+    ):
+        fresh = (open_rows(thin, run_px) > 0) & ~taken
+        for band in _bands(fresh, heavy, none, run_px, mm_per_px):
+            rows = slice(band.top, band.bottom)
+            tips = (slice(max(0, band.left - reach), band.left), slice(band.right, band.right + reach))
+            if (band.right - band.left) * mm_per_px >= _MIN_RUN_MM:
+                continue
+            if all(body[rows, tip].any() for tip in tips) and any(rail[rows, tip].any() for tip in tips):
+                found.append(band_wall(band, axis))
+    return found
+
+
 def lost_walls(
     solid: Mask, fine: Mask, walls: Sequence[WallPx], boxes: Sequence[BoxPx], mm_per_px: float
 ) -> list[WallPx]:
@@ -197,6 +229,7 @@ def lost_walls(
         ]
         covered |= wall_mask(solid.shape, fresh, ())
         found += fresh
+    found += _short_returns(solid | fine, solid, (*walls, *found), boxes, mm_per_px)
     mids = [np.array([(w.start.x + w.end.x) / 2, (w.start.y + w.end.y) / 2]) for w in found]
     return [w for w, mid in zip(found, mids, strict=True) if bool(((mid >= low) & (mid <= high)).all())]
 

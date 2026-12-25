@@ -245,3 +245,46 @@ def test_with_landing__treads_across_both_flights_keep_their_box() -> None:
     well = Stairwell(box, 9, 270.0, 0.0, 0.5, 2, "stair")
     assert plan._with_landing(_stair(9), MM, well) == well
     assert plan._with_landing(np.full((700, 700), 255, np.uint8), MM, well) == well
+
+
+def _cut_stair(*, beside: bool = True, landing: bool = True) -> NDArray[np.uint8]:
+    """Vế đi 5 bậc nét liền rồi 6 bậc nét đứt; `beside`: vế về nét đứt cách 170 mm; `landing`: tường cuối chiếu nghỉ."""
+    g = _stair(5)
+    _dashed(g, 5, 6)
+    left = X0 + TREAD_PX + 20
+    if beside:
+        for k in range(11):
+            y = Y0 + k * PITCH_PX
+            for x in range(left, left + TREAD_PX, 14):
+                cv2.line(g, (x, y), (min(x + 8, left + TREAD_PX), y), 120, 1)
+        cv2.line(g, (left + TREAD_PX + 2, Y0 - 40), (left + TREAD_PX + 2, 690), 0, 8)
+    if landing:
+        cv2.line(g, (X0 - 4, 650), (690, 650), 0, 6)
+    return g
+
+
+@pytest.mark.parametrize("vertical", [False, True], ids=["bac_ngang", "bac_doc"])
+def test_plan_stairs__top_storey_box_holds_the_dashed_rest(vertical: bool) -> None:
+    """Tầng trên cùng cũng chỉ vẽ tới nét cắt (can03): hộp ôm cả vế về và chiếu nghỉ; tầng khác giữ vế đi."""
+    g = _cut_stair()
+    g = np.ascontiguousarray(g.T) if vertical else g
+    turn = (1, 0, 3, 2) if vertical else (0, 1, 2, 3)
+    (low,) = plan_stairs(g, MM)
+    (top,) = plan_stairs(g, MM, top_storey=True)
+    assert [low.well.box[k] for k in turn] == pytest.approx([X0, Y0, X0 + TREAD_PX, Y0 + 4 * PITCH_PX], abs=4)
+    assert [top.well.box[k] for k in turn] == pytest.approx([X0, Y0, X0 + 2 * TREAD_PX + 20, 647], abs=8)
+    assert top.well.n_flights == 2
+
+
+def test_plan_stairs__top_storey_single_flight_and_whole_stairs() -> None:
+    """Không có vế về hay tường chiếu nghỉ thì hộp dừng ở bậc nét đứt cuối; thang vẽ trọn thì không đổi."""
+    (alone,) = plan_stairs(_cut_stair(beside=False, landing=False), MM, top_storey=True)
+    assert alone.well.n_flights == 1
+    assert alone.well.box[3] == pytest.approx(Y0 + 10 * PITCH_PX, abs=3)
+    (open_end,) = plan_stairs(_cut_stair(landing=False), MM, top_storey=True)
+    assert open_end.well.box[3] == pytest.approx(Y0 + 10 * PITCH_PX, abs=3)
+    assert plan_stairs(_stair(9), MM, top_storey=True) == plan_stairs(_stair(9), MM)
+    slanted = np.asarray(
+        cv2.warpAffine(_stair(9), cv2.getRotationMatrix2D((350, 350), 45, 1), (700, 700), borderValue=255), np.uint8
+    )
+    assert plan_stairs(slanted, MM, top_storey=True) == plan_stairs(slanted, MM)

@@ -121,6 +121,7 @@ async def test_orchestrate_pipeline_step_done__J01(
     builds = queued_payloads(clean_queues, CPU_QUEUE)
     assert [m["run_id"] for m in builds] == [arranged.run_id], builds
     assert (Decimal(str(builds[0]["fallback_mm_per_px"])), builds[0]["width_px"]) == (scale, arranged.width_px)
+    assert (builds[0]["ground_storey"], builds[0]["top_storey"]) == (False, False)
 
     clean_queues.delete(CPU_QUEUE)
     built = step_result(arranged, BUILD_STEP, artifact_keys=(layer_key(arranged.run_prefix),))

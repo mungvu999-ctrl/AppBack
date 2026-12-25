@@ -1601,7 +1601,7 @@
       },
       "DesignConcept": {
         "additionalProperties": false,
-        "description": "Một concept: `styleId` vắng khi lượt AI-tự-chọn chưa chọn xong; `result` chỉ khi `done`.",
+        "description": "Một concept: `styleId` vắng khi lượt AI-tự-chọn chưa chọn xong; `result` chỉ khi `done`.\n\n`result.look` (tuỳ chọn, vắng ở concept cũ) là màu mặt ngoài, đúng tên trường của `documentLook` (N5).",
         "properties": {
           "createdAt": {
             "format": "date-time",
@@ -1688,7 +1688,7 @@
       },
       "DesignConceptState": {
         "additionalProperties": false,
-        "description": "N47: công tắc, kiểu AI đề xuất mới nhất, concept đang chọn.",
+        "description": "N47: công tắc, kiểu AI đề xuất mới nhất, concept đang chọn; `photoEnabled` = tạo ảnh đẹp dùng được.",
         "properties": {
           "active": {
             "anyOf": [
@@ -1704,6 +1704,10 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "photoEnabled": {
+            "title": "Photoenabled",
+            "type": "boolean"
+          },
           "suggestedStyleId": {
             "anyOf": [
               {
@@ -1716,7 +1720,8 @@
           }
         },
         "required": [
-          "enabled"
+          "enabled",
+          "photoEnabled"
         ],
         "title": "DesignConceptState",
         "type": "object"
@@ -7760,6 +7765,30 @@
           "heightRatio"
         ],
         "title": "RegionOut",
+        "type": "object"
+      },
+      "RenderPhotoIn": {
+        "additionalProperties": false,
+        "description": "Thân `scene-photo`: `image` là base64 (không tiền tố `data:`) của PNG/JPEG ≤ 6 MB, `prompt` là câu mô tả.",
+        "properties": {
+          "image": {
+            "maxLength": 8000000,
+            "minLength": 1,
+            "title": "Image",
+            "type": "string"
+          },
+          "prompt": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image",
+          "prompt"
+        ],
+        "title": "RenderPhotoIn",
         "type": "object"
       },
       "ReplaceAvatarBody": {
@@ -16060,6 +16089,66 @@
         "summary": "Rules Replace Config",
         "tags": [
           "rules"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/scene-photo": {
+      "post": {
+        "description": "Ảnh chụp cảnh 3D + câu mô tả → byte ảnh AI vẽ lại; không lưu gì. 503 tắt/hỏng/từ chối, 429 hết hạn mức.",
+        "operationId": "design_director_render_photo_api_projects__project_id__scene_photo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderPhotoIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Byte ảnh"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Design Director Render Photo",
+        "tags": [
+          "design_director"
         ]
       }
     },

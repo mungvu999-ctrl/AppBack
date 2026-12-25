@@ -1,4 +1,5 @@
-"""Điều phối một lượt AID-01: (chọn kiểu) → concept → kiểm (thử lại 1 lần) → bổ sung đồ → đặt bằng mã.
+"""Điều phối một lượt AID-01: (chọn kiểu) → concept → kiểm (thử lại 1 lần) → bổ sung đồ → đặt bằng mã →
+phối mặt ngoài.
 
 Gemini chỉ thấy số ô + số đo (`packages.domain.design_director.prompts`), mã ở đây đổi số → id thật
 (`answer.to_result`) và tự đặt đồ (`fill.place_additions`). Cổng `GenAI` nhận qua tham số để test
@@ -27,7 +28,7 @@ from apps.api.design_director.state import (
 from apps.worker.design_director.fill import ADD, edge_summary, edges_of, label_rooms, place_additions, schematic
 from apps.worker.design_director.sheets import contact_sheet
 from packages.db.engine import session_scope
-from packages.domain.design_director.answer import to_result
+from packages.domain.design_director.answer import look_fields, to_look, to_result
 from packages.domain.design_director.materials import SET_NAMES, material_sets, sheet_jpeg
 from packages.domain.design_director.profiles import Profile
 from packages.domain.design_director.prompts import (
@@ -35,6 +36,8 @@ from packages.domain.design_director.prompts import (
     concept_schema,
     fill_prompt,
     fill_schema,
+    look_prompt,
+    look_schema,
     pick_style_prompt,
     pick_style_schema,
 )
@@ -90,6 +93,11 @@ class DesignInputs:
     levels: tuple[LevelInput, ...]
     profiles: tuple[Profile, ...] = ()
     previews: Mapping[str, bytes] = field(default_factory=dict)
+    document_look: Mapping[str, Any] = field(default_factory=dict)
+    """Màu nhà theo hồ sơ (`drawing_sets.appearance`); rỗng = hồ sơ không cho biết."""
+    cover_photo: bytes | None = None
+    """Ảnh phối cảnh ở bìa hồ sơ."""
+    house_type: str | None = None
 
 
 class RunOutput(NamedTuple):
@@ -125,7 +133,7 @@ class _Caller:
         try:
             res = self.genai.generate_json(parts, schema, thinking="low")
         except GenAIError as exc:
-            _log.warning("design_director_ai_error", extra={"code": exc.code})
+            _log.warning("design_director_ai_error", extra={"code": exc.code, "error": str(exc)})
             raise DesignDirectorError(DESIGN_DIRECTOR_FAILED) from None
         self.usage["calls"] += 1
         self.usage["inputTokens"] += res.input_tokens
@@ -209,10 +217,26 @@ def _additions(call: _Caller, inputs: DesignInputs, result: Json) -> list[dict[s
     return place_additions(rooms, [f for lv in inputs.levels for f in lv.layer.furniture], answers)
 
 
+def _look(call: _Caller, inputs: DesignInputs, style_id: str) -> dict[str, Any] | None:
+    """Lượt phối mặt ngoài: hồ sơ ghi gì thì giữ nấy, AI chọn phần còn lại; đáp án thiếu trường → `None`."""
+    known = look_fields(inputs.document_look)
+    segments = [node for lv in inputs.levels for roof in lv.layer.roofs for node in roof.nodes]
+    pitched = any(node.get("roofType", "flat") != "flat" for node in segments)
+    cover = to_jpeg(inputs.cover_photo) if inputs.cover_photo else None
+    prompt = look_prompt(
+        style_id, known=known, house_type=inputs.house_type, pitched_roof=pitched, has_cover=cover is not None
+    )
+    parts: list[Part] = [TextPart(prompt)]
+    if cover is not None:
+        parts.append(ImagePart(cover, "image/jpeg"))
+    return to_look(call(parts, look_schema()), known, pitched_roof=pitched)
+
+
 def run_concept(inputs: DesignInputs, genai: GenAI) -> RunOutput:
     """Một lượt đầy đủ (chặn, gọi trong luồng phụ); hỏng → `DesignDirectorError` có mã.
 
-    Đáp án concept sai → gọi lại một lần kèm danh sách lỗi; lượt bổ sung đồ hỏng chỉ bỏ `additions`.
+    Đáp án concept sai → gọi lại một lần kèm danh sách lỗi; lượt bổ sung đồ hỏng chỉ bỏ `additions`,
+    lượt phối mặt ngoài hỏng chỉ vắng `look`.
     """
     call = _Caller(genai)
     pages = _page_parts(inputs)
@@ -240,6 +264,14 @@ def run_concept(inputs: DesignInputs, genai: GenAI) -> RunOutput:
     except DesignDirectorError:
         _log.warning("design_director_fill_failed", extra={"project_id": inputs.project_id})
         result["additions"] = []
+    try:
+        look = _look(call, inputs, style_id)
+    except DesignDirectorError:
+        look = None
+    if look is None:
+        _log.warning("design_director_look_failed", extra={"project_id": inputs.project_id})
+    else:
+        result["look"] = look
     return RunOutput(result, call.usage, style_id)
 
 

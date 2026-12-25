@@ -114,11 +114,11 @@ async def test_design_director_read_state__C08(db_session: AsyncSession, api_cli
 
 
 async def test_design_director_read_state__C17(db_session: AsyncSession, api_client: AsyncClient) -> None:
-    """Chưa có concept, tính năng tắt → chỉ `enabled: false`; `suggestedStyleId`, `active` vắng khoá."""
+    """Chưa có concept, tính năng tắt → hai cờ `false`; `suggestedStyleId`, `active` vắng khoá."""
     owner, project, _ = await _project(db_session)
     response = await api_client.get(_path(project.id), headers=headers_of(owner))
     assert response.status_code == 200
-    assert response.json() == {"enabled": False}
+    assert response.json() == {"enabled": False, "photoEnabled": False}
 
 
 async def test_design_director_select_concept__C01(
@@ -303,4 +303,7 @@ async def test_select_concept_refuses_when_disabled(
 
     assert response.status_code == 503
     assert response.json()["code"] == "DESIGN_DIRECTOR_DISABLED"
-    assert (await api_client.get(_path(project.id), headers=headers_of(owner))).json() == {"enabled": False}
+    assert (await api_client.get(_path(project.id), headers=headers_of(owner))).json() == {
+        "enabled": False,
+        "photoEnabled": False,
+    }

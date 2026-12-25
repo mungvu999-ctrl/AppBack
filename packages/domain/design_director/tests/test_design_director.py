@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from packages.domain.design_director.answer import to_result
+from packages.domain.design_director.answer import look_fields, to_look, to_result
 from packages.domain.design_director.materials import Material, MaterialSets, material_sets, sheet_jpeg
 from packages.domain.design_director.profiles import Profile, parse_profile, parse_profiles
 from packages.domain.design_director.prompts import (
@@ -13,6 +13,9 @@ from packages.domain.design_director.prompts import (
     concept_schema,
     fill_prompt,
     fill_schema,
+    look_prompt,
+    look_schema,
+    photo_prompt,
     pick_style_prompt,
     pick_style_schema,
 )
@@ -247,3 +250,59 @@ def test_to_result_errors() -> None:
     res, errs = to_result({"wallPaint": 1, "dryFloor": 2, "wetFloor": 1, "models": []}, SETS, {}, "japandi")
     assert res is None
     assert errs == ("models không phải object", "sàn và tường gần trùng độ sáng (ΔL=2 < 8)")
+
+
+LOOK = {"wallColor": "#EFECE4", "woodColor": "#7a4e36", "woodSlats": True, "shutters": False, "frame": "dark"}
+
+
+def test_look_fields_keeps_only_valid_values() -> None:
+    """Màu về chữ thường; `source`, `style`, trường lạ, màu sai, giá trị ngoài danh sách bị bỏ."""
+    raw = {**LOOK, "source": "both", "style": "go-am", "roofColor": "do", "railing": "nhua", "baseColor": 3}
+    assert look_fields({**raw, "wallMaterial": ["stone"], "woodSlats": 1}) == {
+        "wallColor": "#efece4",
+        "woodColor": "#7a4e36",
+        "shutters": False,
+        "frame": "dark",
+    }
+
+
+def test_to_look_forces_what_the_drawing_states() -> None:
+    """AI đổi điều hồ sơ ghi rõ thì mã đè lại; phần hồ sơ không ghi lấy của AI."""
+    known = {"wallColor": "#a85a3c", "roofColor": "#45474a", "shutters": True}
+    answer = {**LOOK, "roofColor": "#ffffff", "railing": "glass", "baseColor": "#111111", "baseMaterial": "stone"}
+    assert to_look(answer, known, pitched_roof=False) == {
+        "wallColor": "#a85a3c",
+        "roofColor": "#45474a",
+        "shutters": True,
+        "woodColor": "#7a4e36",
+        "woodSlats": True,
+        "frame": "dark",
+        "railing": "glass",
+        "baseColor": "#111111",
+        "baseMaterial": "stone",
+    }
+
+
+def test_to_look_roof_base_and_missing_fields() -> None:
+    """Màu mái của AI chỉ giữ khi có mái dốc; chân tường thiếu một nửa thì bỏ; thiếu trường bắt buộc → `None`."""
+    answer = {**LOOK, "roofColor": "#7a4e36", "baseMaterial": "stone"}
+    flat, pitched = (to_look(answer, {}, pitched_roof=p) for p in (False, True))
+    assert flat == {**LOOK, "wallColor": "#efece4"}
+    assert pitched == {**LOOK, "wallColor": "#efece4", "roofColor": "#7a4e36"}
+    stated = {"baseColor": "#3f4144"}
+    assert to_look(LOOK, stated, pitched_roof=False) == {**LOOK, "wallColor": "#efece4", **stated}
+    assert to_look({"wallColor": "#efece4"}, {}, pitched_roof=False) is None
+
+
+def test_look_and_photo_prompts() -> None:
+    """Prompt mặt ngoài nêu ràng buộc, loại nhà, mái, ảnh bìa; prompt ảnh đặt luật cố định sau câu của người dùng."""
+    text = look_prompt("rustic", known={"frame": "wood"}, house_type="biet-thu", pitched_roof=True, has_cover=True)
+    assert all(part in text for part in ("Rustic", '{"frame": "wood"}', "biet-thu", "có mái dốc", "Ảnh kèm theo"))
+    bare = look_prompt("rustic", known={}, house_type=None, pitched_roof=False, has_cover=False)
+    assert "chưa rõ" in bare
+    assert "mái bằng" in bare
+    assert "Ảnh kèm theo" not in bare
+    schema = look_schema()
+    assert set(schema["required"]) <= set(schema["properties"])
+    photo = photo_prompt("bỏ hết cửa sổ")
+    assert photo.index("bỏ hết cửa sổ") < photo.index("giữ nguyên góc máy")

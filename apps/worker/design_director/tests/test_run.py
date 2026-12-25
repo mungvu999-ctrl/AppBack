@@ -1,6 +1,7 @@
-"""`run_concept` với `FakeGenAI` và dữ liệu vật liệu thật: chọn kiểu, thử lại, mã lỗi, bổ sung đồ."""
+"""`run_concept` với `FakeGenAI` và dữ liệu vật liệu thật: chọn kiểu, thử lại, mã lỗi, bổ sung đồ, mặt ngoài."""
 
 import io
+from dataclasses import replace
 from typing import Any, Final
 
 import pytest
@@ -11,8 +12,8 @@ from apps.worker.design_director.run import DesignDirectorError, DesignInputs, L
 from apps.worker.design_director.tests.test_fill import pt
 from packages.domain.design_director.materials import material_sets
 from packages.domain.design_director.profiles import Profile
-from packages.domain.spatial.model import Room, SpatialLayer
-from packages.genai import GENAI_UNAVAILABLE, GenAIError, GenAIResult, TextPart
+from packages.domain.spatial.model import Roof, Room, SpatialLayer
+from packages.genai import GENAI_UNAVAILABLE, GenAIError, GenAIResult, ImagePart, TextPart
 from packages.testing.fixtures.genai import FakeGenAI
 
 TOILET: Final = Profile("itm-t1", 400, 700, 800, "toilet", lightness=70, warmth=5, license="CC0", qc_ok=True)
@@ -59,16 +60,21 @@ FILL: Final = {
 }
 
 
+LOOK: Final = {"wallColor": "#efece4", "woodColor": "#7a4e36", "woodSlats": True, "shutters": False, "frame": "dark"}
+
+
 def test_happy_path_with_pick_and_fill() -> None:
     """Chọn kiểu → concept hợp lệ ngay → bổ sung đồ: mẫu AI chọn, không thì mẫu gọn nhất cùng loại."""
     genai = FakeGenAI().queue(
         GenAIResult({"styleId": "indochine"}, 10, 5, 0.5),
         GenAIResult(concept_answer(toilet=1), 10, 5, 0.5),
         GenAIResult(FILL, 10, 5, 0.5),
+        GenAIResult(LOOK, 10, 5, 0.5),
     )
     out = run_concept(inputs(None), genai)
     assert out.style_id == "indochine"
-    assert out.usage == {"inputTokens": 30, "outputTokens": 15, "calls": 3, "seconds": 1.5}
+    assert out.usage == {"inputTokens": 40, "outputTokens": 20, "calls": 4, "seconds": 2.0}
+    assert out.result["look"] == LOOK
     assert out.result["models"] == {"toilet": "itm-t1"}
     assert out.result["wall"]["interior"].startswith("library:")
     placed = {(a["kind"], a["variant"]): (a["modelId"], a["widthMm"]) for a in out.result["additions"]}
@@ -83,10 +89,10 @@ def test_happy_path_with_pick_and_fill() -> None:
 
 def test_retry_gives_errors_back() -> None:
     """Lần đầu sai → gọi lại kèm lỗi → hợp lệ; không phòng → không gọi lượt bổ sung."""
-    genai = FakeGenAI().queue({**concept_answer(), "wallPaint": 999}, concept_answer())
+    genai = FakeGenAI().queue({**concept_answer(), "wallPaint": 999}, concept_answer(), LOOK)
     out = run_concept(inputs(rooms=False), genai)
     assert out.result["additions"] == []
-    assert out.usage["calls"] == 2
+    assert out.usage["calls"] == 3
     feedback = texts(genai.calls[1].parts)[-1]
     assert feedback.startswith("Câu trả lời trước không hợp lệ: wallPaint=999")
 
@@ -107,8 +113,47 @@ def test_ai_errors() -> None:
     with pytest.raises(DesignDirectorError) as err:
         run_concept(inputs(), FakeGenAI().queue(GenAIError(GENAI_UNAVAILABLE)))
     assert err.value.code == DESIGN_DIRECTOR_FAILED
-    genai = FakeGenAI().queue(concept_answer(), GenAIError(GENAI_UNAVAILABLE))
-    assert run_concept(inputs(), genai).result["additions"] == []
+    genai = FakeGenAI().queue(concept_answer(), GenAIError(GENAI_UNAVAILABLE), LOOK)
+    result = run_concept(inputs(), genai).result
+    assert (result["additions"], result["look"]) == ([], LOOK)
+
+
+@pytest.mark.parametrize("bad", [GenAIError(GENAI_UNAVAILABLE), {"wallColor": "trắng"}])
+def test_look_failure_keeps_the_concept(bad: Any) -> None:
+    """Lượt phối mặt ngoài hỏng, hay đáp án thiếu trường → concept vẫn xong, chỉ vắng `look`."""
+    out = run_concept(inputs(rooms=False), FakeGenAI().queue(concept_answer(), bad))
+    assert "look" not in out.result
+    assert out.result["models"] == {}
+
+
+def test_look_keeps_the_drawing_colours_and_sees_the_cover() -> None:
+    """Hồ sơ ghi tường và khung cửa thì AI không đổi được; ảnh bìa, mái dốc, loại nhà vào lời gọi."""
+    base = inputs(rooms=False)
+    roof = Roof(
+        id="RF-42XGK649NKN3ZVXP",
+        level_id="L-0000000001",
+        nodes=({"type": "roof"}, {"type": "roof-segment", "roofType": "hip"}),
+        confidence=0.9,
+        source="ai",
+        reviewed=False,
+    )
+    layer = SpatialLayer.model_construct(walls=(), openings=(), rooms=(), furniture=(), roofs=(roof,))
+    given = replace(
+        base,
+        levels=(LevelInput("L1", "Tầng 1", layer),),
+        document_look={"source": "both", "style": "go-am", "wallColor": "#a85a3c", "frame": "wood"},
+        cover_photo=png(),
+        house_type="biet-thu",
+    )
+    genai = FakeGenAI().queue(concept_answer(), {**LOOK, "roofColor": "#45474A"})
+    look = run_concept(given, genai).result["look"]
+    assert look == {**LOOK, "wallColor": "#a85a3c", "frame": "wood", "roofColor": "#45474a"}
+    prompt, cover = genai.calls[1].parts
+    assert isinstance(prompt, TextPart)
+    assert isinstance(cover, ImagePart)
+    assert "có mái dốc" in prompt.text
+    assert "biet-thu" in prompt.text
+    assert '"style"' not in prompt.text
 
 
 def test_to_jpeg() -> None:

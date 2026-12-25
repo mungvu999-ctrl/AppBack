@@ -1,11 +1,12 @@
 """Cấu hình cổng mô hình sinh (AID-01), chỉ đọc biến môi trường.
 
 Đọc **lười** qua `get_genai_settings()` như các gói khác (nạp module không đọc settings).
-Thiếu `DESIGN_DIRECTOR_VERTEX_SA_JSON` là trạng thái hợp lệ: `create_genai` trả `None`
-và tính năng tự tắt.
+Có `DESIGN_DIRECTOR_GEMINI_API_KEY` thì dùng Gemini API, không thì khoá Vertex; thiếu cả hai là trạng thái
+hợp lệ: `create_genai` trả `None` và tính năng tự tắt.
 """
 
 import json
+import re
 from functools import cache
 
 from pydantic import SecretStr, model_validator
@@ -13,21 +14,40 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class GenAISettings(BaseSettings):
-    """Khoá service account (nội dung JSON), dự án GCP và tên mô hình Vertex."""
+    """Khoá Gemini API thường, khoá service account (nội dung JSON), dự án GCP và tên hai mô hình.
 
-    model_config = SettingsConfigDict(extra="ignore", env_file=None)
+    `hide_input_in_errors`: lỗi kiểm của pydantic in cả giá trị đầu vào thô, tức là in khoá.
+    """
 
+    model_config = SettingsConfigDict(extra="ignore", env_file=None, hide_input_in_errors=True)
+
+    design_director_gemini_api_key: SecretStr | None = None
     design_director_vertex_sa_json: SecretStr | None = None
     design_director_vertex_project: str | None = None
     design_director_model: str = "gemini-3.8-flash"
+    design_director_photo_model: str = "gemini-nano-banana-3"
 
     @model_validator(mode="after")
     def _validate_key(self) -> "GenAISettings":
-        """Khoá có mặt thì phải là đối tượng JSON; thiếu dự án ở cả setting lẫn khoá → lỗi lúc nạp."""
+        """Khoá sẽ dùng phải đúng dạng; khoá Vertex mà thiếu dự án ở cả setting lẫn khoá → lỗi lúc nạp."""
+        if self.api_key():
+            return self
         info = self.service_account_info()
         if info is not None and not self.project():
             raise ValueError("Cần DESIGN_DIRECTOR_VERTEX_PROJECT hoặc project_id trong khoá service account")
         return self
+
+    def api_key(self) -> str | None:
+        """Khoá Gemini API đã cắt khoảng trắng; rỗng → `None`.
+
+        Khoá đi vào header HTTP: ký tự lạ (dán thừa dòng, dấu cách) thì `http.client` ném lỗi **có in khoá**, nên chặn
+        ở đây bằng lỗi không nêu giá trị.
+        """
+        secret = self.design_director_gemini_api_key
+        key = secret.get_secret_value().strip() if secret else ""
+        if not re.fullmatch(r"[!-~]*", key):
+            raise ValueError("DESIGN_DIRECTOR_GEMINI_API_KEY chứa ký tự không hợp lệ")
+        return key or None
 
     def service_account_info(self) -> dict[str, object] | None:
         """Nội dung khoá đã giải JSON; `None` khi chưa cấu hình (chuỗi rỗng coi như thiếu)."""

@@ -15,6 +15,7 @@ import pytest
 
 from deploy.tests.nginx_reader import Node, direct_includes, find_directive, parse_nginx, resolve_includes, walk
 from deploy.tests.support import REPO_ROOT, require_path
+from packages.genai.vertex import IMAGE_BUDGET_S
 
 NGINX_ROOT = REPO_ROOT / "deploy" / "nginx"
 _MINIO_VHOST_SUFFIX = "templates/prod/minio.conf.template"
@@ -760,3 +761,14 @@ def test_nginx_security_headers_permissions_policy__bug41() -> None:
     assert policies[0][-1] == "always", policies
     for feature in ("camera=()", "microphone=()", "geolocation=()"):
         assert feature in policies[0][1], feature
+
+
+def test_nginx_scene_photo_waits_longer_than_the_ai_call() -> None:
+    """`scene-photo` trả lời sau khi AI vẽ xong: trần đọc của nginx phải dài hơn trần gọi AI (`IMAGE_BUDGET_S`)."""
+    matches = _locations_matching(
+        _all_nginx_files(), lambda loc: loc.args == ["~", "^/api/projects/[^/]+/scene-photo$"]
+    )
+    assert matches, "không tìm thấy location scene-photo"
+    for path, loc in matches:
+        [[timeout]] = [n.args for n in loc.children if n.directive == "proxy_read_timeout"]
+        assert int(timeout.removesuffix("s")) > IMAGE_BUDGET_S, path

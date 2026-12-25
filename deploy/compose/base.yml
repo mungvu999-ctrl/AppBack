@@ -180,6 +180,16 @@ services:
       SMTP_TIMEOUT_S: ${SMTP_TIMEOUT_S:-10}
       # Bộ hồ sơ (apps/api/drawing_sets): trước đây chỉ tới container qua env_file của prod, stack dev/ci không bật được.
       DRAWING_SET_ENABLED: ${DRAWING_SET_ENABLED:-false}
+      # AI phong cách và tạo ảnh đẹp (apps/api/design_director, packages/genai); ý nghĩa từng biến ở env.example.
+      DESIGN_DIRECTOR_ENABLED: ${DESIGN_DIRECTOR_ENABLED:-false}
+      DESIGN_DIRECTOR_DISCLOSURE_ACK: ${DESIGN_DIRECTOR_DISCLOSURE_ACK:-false}
+      DESIGN_DIRECTOR_GEMINI_API_KEY: ${DESIGN_DIRECTOR_GEMINI_API_KEY:-}
+      DESIGN_DIRECTOR_VERTEX_SA_JSON: ${DESIGN_DIRECTOR_VERTEX_SA_JSON:-}
+      DESIGN_DIRECTOR_VERTEX_PROJECT: ${DESIGN_DIRECTOR_VERTEX_PROJECT:-}
+      DESIGN_DIRECTOR_MODEL: ${DESIGN_DIRECTOR_MODEL:-gemini-3.8-flash}
+      DESIGN_DIRECTOR_DAILY_QUOTA: ${DESIGN_DIRECTOR_DAILY_QUOTA:-30}
+      DESIGN_DIRECTOR_PHOTO_MODEL: ${DESIGN_DIRECTOR_PHOTO_MODEL:-gemini-nano-banana-3}
+      DESIGN_DIRECTOR_PHOTO_DAILY_QUOTA: ${DESIGN_DIRECTOR_PHOTO_DAILY_QUOTA:-20}
     networks:
       - appback
     healthcheck:

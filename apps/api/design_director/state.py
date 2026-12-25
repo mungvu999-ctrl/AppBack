@@ -7,6 +7,7 @@ trạng thái nguồn, nên tin nhắn lặp hay chuyển muộn là no-op và t
 
 import hashlib
 import importlib
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
 from typing import Any, Final
@@ -16,6 +17,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.design_director.settings import DesignDirectorSettings, get_design_director_settings
+from apps.api.project_settings.read import document_look, read_settings
 from packages.core.clock import Clock, SystemClock
 from packages.core.ids import new_id
 from packages.db.hooks import on_after_commit
@@ -135,7 +137,8 @@ def _versions() -> tuple[str, str]:
 
 
 async def compute_input_key(db: AsyncSession, project_id: str, style_id: str | None) -> str:
-    """sha256 của: kiểu (hoặc `auto`), revision mọi tầng còn sống, phiên bản thư viện, vật liệu, prompt.
+    """sha256 của: kiểu (hoặc `auto`), revision mọi tầng còn sống, phiên bản thư viện, vật liệu, prompt, màu nhà theo
+    hồ sơ và loại nhà (hai đầu vào của lượt phối mặt ngoài).
 
     Tầng chưa có tài liệu tính revision `-1`. Phiên bản thư viện = số mẫu đã công bố chưa gỡ + `max(published_at)`.
     """
@@ -143,7 +146,9 @@ async def compute_input_key(db: AsyncSession, project_id: str, style_id: str | N
     count, latest = (await db.execute(_LIBRARY)).one()
     prompt_version, materials_version = _versions()
     library = f"{count}:{latest.isoformat() if latest is not None else '-'}"
-    parts = [style_id or AUTO_KEY, ",".join(floors), library, materials_version, prompt_version]
+    look = json.dumps(await document_look(db, project_id), sort_keys=True)
+    house_type = (await read_settings(db, project_id)).house_type or "-"
+    parts = [style_id or AUTO_KEY, ",".join(floors), library, materials_version, prompt_version, look, house_type]
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 

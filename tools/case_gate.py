@@ -30,9 +30,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # junit bước 5 (addopts) và bước 5b; file nào có thì đọc
 JUNIT_PATHS = (Path("/tmp/junit.xml"), Path("/tmp/junit-perf.xml"))
 # route hạ tầng/tệp nhị phân (= H1_EXEMPT): miễn cảnh báo "đã mount nhưng không có dòng";
-# N44, N64 có dòng hợp đồng nên vẫn đòi case
+# N44, N64, scene-photo có dòng hợp đồng nên vẫn đòi case
 INFRA_OPS = frozenset(
-    {"files_read_object", "health_live", "health_ready", "lighting_bake_download_file", "model_export_download_file"}
+    {
+        "design_director_render_photo",
+        "files_read_object",
+        "health_live",
+        "health_ready",
+        "lighting_bake_download_file",
+        "model_export_download_file",
+    }
 )
 
 # ---------------------------------------------------------------------------

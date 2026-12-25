@@ -20,7 +20,7 @@ from numpy.typing import NDArray
 
 from packages.vision.preprocess import VisionError
 
-__all__ = ["PhotoColours", "find_photo", "house_colours", "page_colours"]
+__all__ = ["PhotoColours", "find_photo", "house_colours", "page_colours", "photo_jpeg"]
 
 type WallKind = Literal["plaster", "stone", "concrete"]
 type _Floats = NDArray[np.float32]
@@ -220,8 +220,8 @@ def house_colours(photo: _Bgr) -> PhotoColours | None:
     )
 
 
-def page_colours(png: bytes) -> PhotoColours | None:
-    """Màu ngôi nhà từ ảnh trang `png` đã dựng của bộ hồ sơ; trang không có ảnh màu → `None`.
+def _page_photo(png: bytes) -> _Bgr | None:
+    """Ảnh màu cắt từ ảnh trang `png` đã dựng của bộ hồ sơ; trang không có ảnh màu → `None`.
 
     PNG hỏng → `VisionError("FILE_CORRUPT")` như các bộ đọc ảnh khác của gói."""
     decoded = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
@@ -232,4 +232,18 @@ def page_colours(png: bytes) -> PhotoColours | None:
     if found is None:
         return None
     x, y, width, height = found
-    return house_colours(page[y : y + height, x : x + width])
+    return page[y : y + height, x : x + width]
+
+
+def page_colours(png: bytes) -> PhotoColours | None:
+    """Màu ngôi nhà trên trang `png`; trang không có ảnh, hay ảnh không đọc được màu nhà → `None`."""
+    photo = _page_photo(png)
+    return None if photo is None else house_colours(photo)
+
+
+def photo_jpeg(png: bytes) -> bytes | None:
+    """JPEG của đúng tấm ảnh mà `page_colours` đọc được màu trên trang `png`; không có → `None`."""
+    photo = _page_photo(png)
+    if photo is None or house_colours(photo) is None:
+        return None
+    return bytes(cv2.imencode(".jpg", photo)[1].tobytes())

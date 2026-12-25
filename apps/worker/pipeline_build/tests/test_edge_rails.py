@@ -1,0 +1,82 @@
+"""Lan can nét mảnh ở mép ngoài tầng trên (`edge_rails`, KHUNG-02): đọc được; cặp nét mảnh không phải lan can thì bỏ."""
+
+from typing import Final
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from apps.worker.pipeline_build.edge_rails import edge_rails
+from packages.ml_contracts.artifacts import PointPx, WallPx
+
+MM: Final = 12.7
+
+
+def _wall(x0: float, y0: float, x1: float, y1: float, thick: float = 17) -> WallPx:
+    return WallPx(start=PointPx(x=x0, y=y0), end=PointPx(x=x1, y=y1), thickness_px=thick, confidence=1.0)
+
+
+HOUSE: Final = (
+    _wall(100, 100, 700, 100),
+    _wall(100, 100, 100, 600),
+    _wall(700, 100, 700, 600),
+    _wall(100, 500, 700, 500),
+)
+"""Nhà 7,6 x 5 m; hai tường bên chạy quá tường trước 1,27 m, giữa chúng là ban công."""
+
+
+def _rail(ink: NDArray[np.bool_], y: int, x0: int, x1: int, thick: int = 9) -> None:
+    ink[y, x0:x1] = ink[y + thick - 1, x0:x1] = True
+
+
+@pytest.mark.parametrize("vertical", [False, True], ids=["ngang", "doc"])
+def test_thin_rail_between_two_side_walls_is_read(vertical: bool) -> None:
+    """Cặp nét 1 px, phía ngoài trống, hai đầu chạm tường bên → một tường 114 mm."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 595, 110, 690)
+    walls: tuple[WallPx, ...] = HOUSE
+    if vertical:
+        ink = np.ascontiguousarray(ink.T)
+        walls = tuple(_wall(w.start.y, w.start.x, w.end.y, w.end.x) for w in HOUSE)
+    (rail,) = edge_rails(ink, walls, MM)
+    ends = (rail.start.x, rail.start.y, rail.end.x, rail.end.y)
+    assert ends == pytest.approx((599.5, 110, 599.5, 690) if vertical else (110, 599.5, 690, 599.5), abs=4)
+    assert rail.thickness_px == 9
+
+
+def test_rails_may_hold_each_other_up() -> None:
+    """Ban công chìa ra: mặt trước chỉ tựa vào hai lan can hông, hai lan can hông tựa vào nhà."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 640, 250, 520)
+    for x in (250, 511):
+        _rail(ink.T, x, 510, 649)
+    house = (*HOUSE[:1], _wall(100, 100, 100, 500), _wall(700, 100, 700, 500), HOUSE[3])
+    assert len(edge_rails(ink, house, MM)) == 3
+    ink.T[511:520, 510:700] = False
+    assert edge_rails(ink, house, MM) == []
+
+
+@pytest.mark.parametrize(
+    ("rails", "why"),
+    [
+        (((300, 110, 690, 9),), "giữa nhà, hai phía đều có tường"),
+        (((595, 250, 500, 9),), "hai đầu không tựa vào đâu"),
+        (((595, 110, 170, 9),), "ngắn hơn 1,1 m"),
+        (((595, 110, 690, 5),), "mỏng hơn 90 mm: kính"),
+        (((595, 110, 690, 25),), "dày hơn 250 mm: bậc tam cấp"),
+        (((595, 110, 690, 9), (607, 110, 690, 9)), "nhiều nét song song sát nhau: khung kính, bậc"),
+        (((880, 110, 690, 9),), "ngoài khung nhà: thước tỉ lệ"),
+    ],
+)
+def test_pairs_that_are_not_edge_rails(rails: tuple[tuple[int, int, int, int], ...], why: str) -> None:
+    ink = np.zeros((900, 900), np.bool_)
+    for y, x0, x1, thick in rails:
+        _rail(ink, y, x0, x1, thick)
+    assert edge_rails(ink, HOUSE, MM) == [], why
+
+
+def test_pages_without_a_long_wall_give_nothing() -> None:
+    """Không tường nào đủ dài để làm khung nhà → không đoán."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 595, 110, 690)
+    assert edge_rails(ink, (_wall(100, 100, 180, 100),), MM) == []

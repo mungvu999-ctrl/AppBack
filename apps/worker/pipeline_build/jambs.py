@@ -22,8 +22,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
-from apps.worker.pipeline_build.lost_walls import lost_walls
+from apps.worker.pipeline_build.edge_rails import REAL_WALL_MM, edge_rails
+from apps.worker.pipeline_build.lost_walls import lost_walls, without_filled
+from apps.worker.pipeline_build.low_walls import is_ground
 from apps.worker.pipeline_build.residual import PageRaster
+from apps.worker.pipeline_build.round_corners import round_corners, tie_ends
 from apps.worker.pipeline_build.swing import read_leaf
 from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
 
@@ -35,6 +38,8 @@ _DARK_GRAY: Final = 128
 """Điểm xám < 128 là mực đen; gạch lát, đường trục vẽ nhạt hơn."""
 _FAINT_GRAY: Final = 200
 """Nét gạch chéo mảnh bị khử răng cưa còn xám 130-200."""
+_PEN_GRAY: Final = 160
+"""Nét bút mảnh 1 px của lan can (`edge_rails`): bị khử răng cưa nên nhạt hơn mực đậm, vẫn đậm hơn gạch lát."""
 _STROKES_PX: Final = (3, 4, 5)
 """Cỡ nét đậm thử lần lượt: nét mảnh hơn bị phép mở xoá. Lấy cỡ đầu tiên tách được tường với ô mở."""
 _FINE_PX: Final = 2
@@ -621,6 +626,24 @@ def _door_inside(hole: _Hole, det: DetectionPx) -> bool:
     return across[0] <= band.across <= across[1] and inside >= _DOOR_INSIDE * (along[1] - along[0])
 
 
+def _missed_walls(
+    walls: tuple[WallPx, ...],
+    solid: Mask,
+    page: PageRaster,
+    boxes: Sequence[BoxPx],
+    texts: Sequence[TextPx],
+    mm_per_px: float,
+) -> tuple[WallPx, ...]:
+    """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo, lan can nét mảnh ở mép tầng trên."""
+    found = lost_walls(solid, pen_ink(page, _FINE_PX), walls, boxes, mm_per_px)
+    walls = (*without_filled(walls, found, mm_per_px), *found)
+    dark = page.gray < _DARK_GRAY
+    kept, corners = round_corners(dark, walls, mm_per_px)
+    rails = [] if is_ground(texts) else edge_rails(page.gray < _PEN_GRAY, (*kept, *corners), mm_per_px)
+    real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
+    return (*kept, *tie_ends(rails, real), *tie_ends(corners, (*real, *rails)))
+
+
 def settle_openings(
     walls: tuple[WallPx, ...],
     detections: tuple[DetectionPx, ...],
@@ -631,7 +654,7 @@ def settle_openings(
     """Tường và hộp đã đối chiếu với mực đậm của trang (docstring module); trang không đọc được → trả nguyên đầu vào.
 
     Hộp không phải ô mở, hộp gần vuông, tường chéo và tường cong đi qua không đổi. Thứ tự: hộp → khe giữa hai má, khe bị
-    bỏ sót, nhãn cửa, rồi mới xét tường, kể cả tường đọc bù `lost_walls` (tường chỉ gồm một vách kính có hai má thì
+    bỏ sót, nhãn cửa, rồi mới xét tường, kể cả tường đọc bù `_missed_walls` (tường chỉ gồm một vách kính có hai má thì
     giữ). Kèm trang cho các bước dựng đọc nét: chỉ còn mực đen, vì đường trục và gạch lát nhạt từng bị đếm thành nét
     kính của khe.
     """
@@ -640,12 +663,11 @@ def settle_openings(
     boxes = [(band, det) for det in detections if det.label in _OPENING_LABELS and (band := _box_band(det.box))]
     drawn = [b for w in walls if (b := _wall_band(w))]
     solid = _solid_ink(page, drawn, [band for band, _ in boxes])
-    fine = pen_ink(page, _FINE_PX)
     if solid is None:
         if drawn and _line_drawing(page, drawn):  # sân thượng: mọi tường vẽ nhạt nên không cỡ nét nào tách được
-            walls = (*walls, *lost_walls(pen_ink(page), fine, walls, [det.box for _, det in boxes], mm_per_px))
+            walls = _missed_walls(walls, pen_ink(page), page, [det.box for _, det in boxes], texts, mm_per_px)
         return walls, detections, page
-    walls = (*walls, *lost_walls(solid, fine, walls, [det.box for _, det in boxes], mm_per_px))
+    walls = _missed_walls(walls, solid, page, [det.box for _, det in boxes], texts, mm_per_px)
     bands = [_wall_band(wall) for wall in walls]
     straight = [band for band in bands if band is not None]
     dark = page.gray < _DARK_GRAY

@@ -200,6 +200,28 @@ def test_close_envelope_gaps__shared_edge_between_rooms_stays_open(usage: str, f
     assert result.walls == tuple(walls)
 
 
+@pytest.mark.parametrize(
+    ("gap", "thick", "closed"),
+    [(57, 220, True), (400, 220, False), (57, 100, False)],
+    ids=["khe_57", "loi_400", "lan_can_manh"],
+)
+def test_close_envelope_gaps__hairline_between_two_rooms_is_closed(
+    gap: int, thick: int, closed: bool, fake_clock: FakeClock
+) -> None:
+    """Vách giữa hai phòng đứt 57 mm → kéo liền (không lối đi nào hẹp thế); đứt 400 mm, hay khúc mảnh, thì giữ hở."""
+    whole = [*_room_box(fake_clock, 7000), _wall(fake_clock, (4000, 1000), (4000, 5000))]
+    shared: dict[str, Any] = {"level_id": LEVEL_ID, "scaling": Scaling(1.0, 1.0), "clock": fake_clock}
+    rooms = build_rooms(whole, (), (), dropped=Counter(), closers_out=[], **shared)
+    assert len(rooms) == 2
+    ends = Point(x=4000, y=3000), Point(x=4000, y=3000 + gap)
+    halves = [_wall(fake_clock, (4000, 1000), (4000, 3000)), _wall(fake_clock, (4000, 3000 + gap), (4000, 5000))]
+    halves = [wall.model_copy(update={"thickness_mm": thick}) for wall in halves]
+    wall_set = WallSet(walls=(*whole[:4], *halves), openings=(), input_to_wall={}, bridges=(ends,))
+    result = close_envelope_gaps(wall_set, rooms, **shared)
+    lengths = [abs(w.centreline.end.y - w.centreline.start.y) for w in result.walls[4:]]
+    assert sum(lengths) == (4000 if closed else 4000 - gap)
+
+
 def test_close_envelope_gaps__courtyard_between_rooms_not_sealed(fake_clock: FakeClock) -> None:
     """Sân trong/giếng trời giữa hai phòng: đoạn qua miệng sân không bên nào là phòng → không bịt.
 

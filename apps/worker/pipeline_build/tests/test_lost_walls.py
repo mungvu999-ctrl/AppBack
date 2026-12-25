@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from apps.worker.pipeline_build.lost_walls import lost_walls
+from apps.worker.pipeline_build.lost_walls import lost_walls, without_filled
 from packages.ml_contracts.artifacts import BoxPx, PointPx, WallPx
 
 MM: Final = 12.7
@@ -136,3 +136,32 @@ def test_one_long_outer_face_serves_two_railing_runs() -> None:
     ink[506:509, 420:650] = True
     found = lost_walls(ink, ink, HOUSE, (), MM)
     assert sorted((wall.start.x, wall.end.x) for wall in found) == [(150, 350), (420, 650)]
+
+
+def test_planter_the_model_filled_in_becomes_its_two_rims() -> None:
+    """Bồn cây bị mô hình tô đặc thành tường 560 mm: hai thành thật được đọc, mảng dày bị bỏ; một thành thì giữ mảng."""
+    ink = _page()
+    _pair(ink, 500, 150, 400)
+    _pair(ink, 536, 150, 400)
+    filled = _wall(150, 522, 400, 522, 44)
+    found = lost_walls(ink, ink, (*HOUSE, filled), (), MM)
+    assert [w.start.y for w in found] == [504.5, 540.5]
+    assert without_filled((*HOUSE, filled), found, MM) == list(HOUSE)
+    assert without_filled((*HOUSE, filled), found[:1], MM) == [*HOUSE, filled]
+
+
+def test_only_straight_filled_blocks_are_dropped() -> None:
+    """Tường mảnh, tường chéo không phải mảng tô đặc."""
+    slanted = _wall(150, 500, 400, 560, 44)
+    rims = [_wall(150, 504, 400, 504, 9), _wall(150, 540, 400, 540, 9)]
+    assert without_filled((slanted, rims[0]), (*rims, slanted), MM) == [slanted, rims[0]]
+
+
+def test_solid_pier_stays_a_wall_already_read() -> None:
+    """Trụ đen 560 mm (can04 T1) là tường thật: lan can nối vào nó dừng ở mặt trụ, không chạy xuyên qua."""
+    ink = _page()
+    _pair(ink, 518, 150, 400)
+    pier = _wall(300, 522, 400, 522, 44)
+    ink[500:544, 300:401] = True
+    (rail,) = lost_walls(ink, ink, (*HOUSE, pier), (), MM)
+    assert rail.end.x <= 302

@@ -1531,6 +1531,11 @@ _PIECE_MIN_MM: Final = 100
 """Phần hở tối thiểu của đoạn khép sau khi trừ tường song song đã phủ (`_uncovered`); ngắn hơn là mẩu vụn."""
 
 
+_HAIRLINE_HOST_MM: Final = 150
+"""Khe li ti giữa hai phòng chỉ khép khi cả hai khúc dày từ đây: mảnh hơn hay là lan can đứng cạnh cọc, chiều cao khác
+nhau (biet-thu-nhiet-doi T2)."""
+
+
 def _uncovered(
     start: Point, end: Point, label: str | None, walls: Sequence[Wall]
 ) -> list[tuple[Point, Point, str | None, list[Wall]]]:
@@ -1603,7 +1608,9 @@ def close_envelope_gaps(
     đầu tới từng mảnh thẳng hàng phía bên kia), bỏ qua — chỉ phủ phần hở, không vẽ đè (W4). Đoạn khép chồng song
     song một phần tường qua khe 3c (`build_rooms` không thấy tường đó) chỉ dựng phần còn hở (`_uncovered`).
 
-    - Khe < `_ENVELOPE_DOOR_MIN_MM` có tường chủ thẳng hàng (`_bridge_hosts`): kéo tường chủ (`_extend_host`).
+    - Khe < `_ENVELOPE_DOOR_MIN_MM` có tường chủ thẳng hàng (`_bridge_hosts`): kéo tường chủ (`_extend_host`). Khe
+      < `_PIECE_MIN_MM` thì kéo cả khi hai bên đều là phòng: không lối mở nào hẹp thế (can05 T2), trừ khúc mảnh
+      hơn `_HAIRLINE_HOST_MM`.
     - `bridges` dài hơn: tường mang cửa đi phủ cả khe (cánh đọc từ nét vẽ, ≥ 1,5 m không cánh → lùa, còn lại
       cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2').
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
@@ -1653,10 +1660,12 @@ def close_envelope_gaps(
             continue
         wall = _gap_wall(owners[0].id, (start, end), thickness, min(host.confidence for host in owners), level_id)
         room = _inner_room(wall, rooms)
-        if room is None:
-            continue
-        if span < _ENVELOPE_DOOR_MIN_MM and hosts:
+        inside = room is None and all(host.thickness_mm >= _HAIRLINE_HOST_MM for host in hosts)
+        limit = _ENVELOPE_DOOR_MIN_MM if room is not None else _PIECE_MIN_MM if inside else 0
+        if span < limit and hosts:
             _extend_host(walls, openings, lines, hosts, (start, end))
+            continue
+        if room is None:
             continue
         if (box := _BOX_TARGETS.get(label or "")) and _opening_near(walls, openings, (start, end), box.domain_kind):
             continue

@@ -602,3 +602,13 @@ def test_upper_floor_that_mentions_the_ground_level_is_not_the_ground_floor() ->
         _text("+3.600", (500, 500)),
     ]
     assert _heights(_settle(layer, texts))["DUOI"] == DEFAULT_WALL_HEIGHT_MM
+
+
+@pytest.mark.parametrize("ground", [True, False], ids=["cong_lua_tang_tret", "san_thuong"])
+def test_sliding_door_on_a_parapet_is_a_gate_only_on_the_ground_floor(ground: bool) -> None:
+    """Hai nét lan can sân thượng bị đọc thành cửa lùa → bỏ cửa, giữ lan can; tầng ±0.000 thì là cổng lùa."""
+    gate = _opening("CONG", "DUOI", 2000).model_copy(update={"swing": "sliding"})
+    texts = [_text("SÂN THƯỢNG", (3000, 5500)), *([_text("+-0.000", (3000, 2000))] if ground else [])]
+    built = _settle(_layer(_yard("sân thượng"), openings=[gate]), texts, _page(_HOUSE[:2]))
+    assert _heights(built)["DUOI"] < 2000
+    assert [item.id for item in built.openings] == ([gate.id] if ground else [])

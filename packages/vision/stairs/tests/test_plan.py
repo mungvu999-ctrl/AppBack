@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from packages.vision.stairs import TextBox, erase_texts, plan_stairs
+from packages.vision.stairs import Stairwell, TextBox, erase_texts, plan, plan_stairs
 
 MM: Final = 8.4667
 """mm/px của bản render 300 dpi ở tỉ lệ 1:100."""
@@ -159,3 +159,71 @@ def test_plan_stairs__second_flight_like_the_numbered_one_is_kept() -> None:
     at = [Y0 + k * PITCH_PX for k in (1, 2, 3, 4)]
     marks = [TextBox(str(k + 1), (X0 + 5.0, y - 14.0, X0 + 25.0, y - 4.0)) for k, y in enumerate(at)]
     assert [check.well.n_treads for check in plan_stairs(g, MM, marks)] == [9, 9]
+
+
+FLIGHTS_X: Final = (X0, X0 + 130, X0 + 144, X0 + 274)
+"""Mép hai vế rộng 1,1 m và giếng 120 mm giữa chúng."""
+LANDING_PX: Final = int(1100 / MM)
+
+
+def _two_flights(turn: bool = True) -> NDArray[np.uint8]:
+    """Thang hai vế 9 bậc, giếng khép miệng ở hai đầu, chiếu nghỉ phía trên tới mặt tường, có đường đi vòng."""
+    g = np.full((900, 700), 255, np.uint8)
+    a, b, c, d = FLIGHTS_X
+    foot, head = 300 + 8 * PITCH_PX, 300
+    for k in range(9):
+        y = head + k * PITCH_PX
+        cv2.line(g, (a, y), (b, y), 0, 1)
+        cv2.line(g, (c, y), (d, y), 0, 1)
+    cv2.rectangle(g, (b, head), (c, foot), 0, 1)
+    cv2.rectangle(g, (a - 26, head - LANDING_PX - 26), (d + 26, head - LANDING_PX), 0, 4)
+    if turn:
+        middle = head - LANDING_PX // 2
+        cv2.polylines(g, [np.array([(265, foot - 20), (265, middle), (409, middle), (409, foot - 20)])], False, 0, 1)
+    return g
+
+
+@pytest.mark.parametrize("vertical", [False, True], ids=["bac_ngang", "bac_doc"])
+@pytest.mark.parametrize("turn", [True, False], ids=["co_duong_vong", "khong_duong_vong"])
+def test_plan_stairs__whole_stair_box_holds_the_landing(turn: bool, vertical: bool) -> None:
+    """Hộp thang hai vế tới hết chiếu nghỉ, nên cạnh dài là hướng đi (trước đây chỉ ôm bậc, gần vuông)."""
+    g = _two_flights(turn)
+    (check,) = plan_stairs(np.ascontiguousarray(g.T) if vertical else g, MM)
+    x0, y0, x1, y1 = check.well.box
+    if vertical:
+        x0, y0, x1, y1 = y0, x0, y1, x1
+    assert [y0, y1] == pytest.approx([300 - LANDING_PX, 300 + 8 * PITCH_PX], abs=4)
+    assert [x0, x1] == pytest.approx([FLIGHTS_X[0], FLIGHTS_X[3]], abs=3)
+
+
+def test_plan_stairs__floor_tiles_past_the_foot_are_not_treads() -> None:
+    """Sàn lát gạch 300 mm trước chân thang, cả trên chiếu nghỉ: nét chạy suốt qua giếng nên không thành bậc."""
+    g = _two_flights()
+    foot = 300 + 8 * PITCH_PX
+    for y in (*range(foot + PITCH_PX, foot + 6 * PITCH_PX, PITCH_PX), *range(300 - LANDING_PX, 300, PITCH_PX)):
+        cv2.line(g, (FLIGHTS_X[0] - 20, y), (FLIGHTS_X[3] + 20, y), 0, 1)
+    (check,) = plan_stairs(g, MM)
+    assert check.well.box[1] == pytest.approx(300 - LANDING_PX, abs=6)
+    assert check.well.box[3] <= foot + PITCH_PX + 3
+
+
+def test_plan_stairs__tiles_of_the_room_behind_the_wall_are_cut_off() -> None:
+    """Gạch lát WC ngay sau tường cạnh thang gộp thành vế thứ ba → hộp chỉ còn phần giữa hai tường có thang."""
+    g = _two_flights()
+    foot, wall = 300 + 8 * PITCH_PX, FLIGHTS_X[3] + 6
+    cv2.rectangle(g, (wall, 250), (wall + 13, foot + 40), 0, 4)
+    for k in range(9):
+        y = 300 + k * PITCH_PX
+        cv2.line(g, (wall + 20, y), (wall + 150, y), 0, 1)
+    (check,) = plan_stairs(g, MM)
+    assert check.well.n_flights == 3
+    assert check.well.box[2] <= wall + 4
+    assert check.well.box[1] == pytest.approx(300 - LANDING_PX, abs=4)
+
+
+def test_with_landing__treads_across_both_flights_keep_their_box() -> None:
+    """Ô ghi hai vế mà nét chạy suốt, hay không có nét nào: không phân biệt được bậc với gạch lát → giữ nguyên hộp."""
+    box = (float(X0), float(Y0), float(X0 + TREAD_PX), float(Y0 + 8 * PITCH_PX))
+    well = Stairwell(box, 9, 270.0, 0.0, 0.5, 2, "stair")
+    assert plan._with_landing(_stair(9), MM, well) == well
+    assert plan._with_landing(np.full((700, 700), 255, np.uint8), MM, well) == well

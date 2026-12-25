@@ -7,10 +7,14 @@ cả 223 mặt bằng nên không xác nhận hay phủ quyết được gì. Kh
 
 KHUNG-01 thêm hai luật cho bộ hồ sơ: vế chỉ có 3-5 bậc nét liền vẫn là thang khi sau nét cắt còn hàng bậc nét đứt; và
 mặt bằng đã có thang vẽ trọn thì bỏ các mảng nét song song khác (gạch lát, lam).
+
+KHUNG-02: hộp thang hai vế ôm cả bậc còn sót và chiếu nghỉ (`_with_landing`). Hộp chỉ ôm bậc thì gần vuông, web lấy
+cạnh dài làm hướng đi nên dựng thang xoay 90°.
 """
 
+import itertools
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Final
 
 import numpy as np
@@ -38,6 +42,20 @@ _INK: Final = 200
 """Mức xám dưới đó là mực: nét đứt mảnh 1 px render ra xám 106-145."""
 _WHOLE_TREADS: Final = 10
 """Thang vẽ trọn (tầng trên cùng) có ít nhất chừng này bậc; ô gạch nhầm có đủ hai vế và nét dọc chỉ 6-8 nét."""
+_FULL_COVER: Final = 0.8
+"""Phần mực của một hàng coi là nét liền suốt bề ngang; số bậc, mũi tên không làm hụt tới mức này."""
+_TURN_RIM: Final = 0.5
+"""Đường đi vòng ở chiếu nghỉ chỉ nối giữa hai vế, nên mực ở hai mép ngoài ít hơn chừng này."""
+_TILED_LANDING_MM: Final = 1200.0
+"""Bề sâu thường gặp của chiếu nghỉ, để chọn mép giữa các đường gạch lát."""
+_SKIP_TREADS: Final = 2.25
+"""Khe lớn nhất (theo bước) giữa hai bậc kề nhau: một bậc có thể bị mũi tên, số bậc che."""
+_WALL_PX: Final = 2
+"""Nét tường đậm hơn chừng này (px); tay vịn quanh giếng là nét mảnh."""
+_TWO_FLIGHTS_MM: Final = 1400.0
+"""Bề ngang nhỏ nhất của thang hai vế."""
+_LANDING_MM: Final = (650.0, 1700.0)
+"""Bề sâu chiếu nghỉ đo từ bậc cuối tới mép ngoài."""
 TEXT_PAD_MM: Final = 50.0
 """Lề quanh hộp chữ bị xoá: nét chữ, khung nhãn sát chữ cũng đọc thành bậc (nhân `cores.erase_texts`)."""
 
@@ -87,6 +105,114 @@ def _goes_on_dashed(gray: NDArray[np.uint8], mm_per_px: float, well: Stairwell) 
         if found >= DASHED_MORE:
             return True
     return False
+
+
+@dataclass(frozen=True, slots=True)
+class _Rows:
+    """Nét liền chạy ngang ô: vị trí từng hàng, và hàng nào chạy suốt qua giếng (gạch lát, mép chiếu nghỉ, tường)."""
+
+    at: list[int]
+    through: list[bool]
+
+
+def _rows(ink: NDArray[np.bool_]) -> _Rows:
+    """Nét phủ kín cả hai vế, từ trên xuống. Bậc thang đứt ở giếng giữa hai vế, đường gạch lát thì chạy suốt."""
+    width = ink.shape[1]
+    sides = np.minimum(ink[:, : int(0.35 * width)].mean(axis=1), ink[:, int(0.65 * width) :].mean(axis=1))
+    full = np.concatenate(([False], sides >= _FULL_COVER, [False]))
+    spans = list(zip(np.flatnonzero(full[1:] & ~full[:-1]), np.flatnonzero(~full[1:] & full[:-1]), strict=True))
+    middle = ink[:, int(0.46 * width) : int(0.54 * width)]
+    return _Rows([int(a + b) // 2 for a, b in spans], [bool(middle[a:b].any(axis=0).all()) for a, b in spans])
+
+
+def _turns(rows: NDArray[np.bool_]) -> bool:
+    """Trong dải chiếu nghỉ có nét ngang nối giữa hai vế: đường đi vòng, hở cả hai mép (đường gạch thì chạm mép)."""
+    tenth = max(1, rows.shape[1] // 10)
+    across = rows[:, int(0.35 * rows.shape[1]) : int(0.65 * rows.shape[1])].mean(axis=1) >= _FULL_COVER
+    rims = np.maximum(rows[:, :tenth].mean(axis=1), rows[:, -tenth:].mean(axis=1))
+    return bool(np.any(across & (rims < _TURN_RIM)))
+
+
+def _reach(ink: NDArray[np.bool_], pitch: float, mm_per_px: float) -> tuple[int, int | None, bool]:
+    """Từ giữa ô (hàng 0) đi ra: (bậc xa nhất còn đúng bước, mép ngoài chiếu nghỉ nếu có, có đường vòng không).
+
+    Bậc của thang hai vế đứt ở giếng, nên nét chạy suốt không phải bậc, trừ đúng một bậc ngoài cùng (nét ấy khép miệng
+    giếng). Mép chiếu nghỉ là nét đầu tiên sau bậc cuối; nét ấy gần quá (gạch lát chiếu nghỉ) thì lấy nét có bề sâu gần
+    một vế nhất.
+    """
+    rows, last = _rows(ink), 0
+    for at, through in zip(rows.at, rows.through, strict=True):
+        if at - last > _SKIP_TREADS * pitch:
+            break
+        last = last if through else at
+    cap = [at for at in rows.at if 0.75 * pitch <= at - last <= 1.25 * pitch]
+    third = ink.shape[1] // 3
+    well = ink[
+        last + 3 : last + round(pitch) - 2, third:-third
+    ]  # tay vịn giếng còn chạy hết bậc cuối, nét mép thì không vẽ
+    last = cap[0] if cap else last + round(pitch) if well.size and well.mean(axis=0).max() >= _FULL_COVER else last
+    low, high = (v / mm_per_px for v in _LANDING_MM)
+    past = [at for at in rows.at if at - last > 0.5 * pitch]
+    edges = [at for at in past if low <= at - last <= high]
+    if not edges:
+        return last, None, False
+    deep = min(ink.shape[1] / 2, _TILED_LANDING_MM / mm_per_px)
+    edge = edges[0] if past[0] == edges[0] else min(edges, key=lambda at: abs(at - last - deep))
+    return last, edge, _turns(ink[last + 3 : edge - 2])
+
+
+def _between_walls(band: NDArray[np.bool_]) -> list[tuple[int, int]]:
+    """Các khoảng cột giữa những nét tường đậm chạy suốt đường đi: vế bên kia tường là gạch lát phòng cạnh."""
+    solid = np.concatenate(([True], band.mean(axis=0) >= _FULL_COVER, [True]))
+    ends = np.flatnonzero(solid)
+    thick = [k for k in ends if k in (0, len(solid) - 1) or solid[max(0, k - _WALL_PX) : k + 1].all()]
+    return [(int(a), int(b) - 1) for a, b in itertools.pairwise(thick) if b - a > 1]
+
+
+def _with_landing(gray: NDArray[np.uint8], mm_per_px: float, well: Stairwell) -> Stairwell:
+    """Ô hai vế khoanh lại cho trọn: đủ bậc ở hai đầu và chiếu nghỉ, để cạnh dài của hộp là hướng đi của thang.
+
+    Ô ba vế bị gộp nhầm gạch lát phòng bên thì chỉ giữ khoảng giữa hai tường có thang hai vế.
+    shortcut: chỉ thang hai vế có giếng, bậc ngang hoặc dọc trang; thêm khi có hồ sơ vẽ thang xiên hay hai vế dính nhau.
+    """
+    if well.n_flights < 2 or well.angle_deg not in {0.0, 90.0}:
+        return well
+    x0, y0, x1, y1 = (round(v) for v in well.box)
+    ink = gray < _INK
+    if well.angle_deg == 90.0:  # bậc dọc: lật trang để bậc luôn là hàng
+        ink, x0, y0, x1, y1 = ink.T, y0, x0, y1, x1
+    spans = [(x0, x1)]
+    if well.n_flights > 2:
+        found = [
+            (x0 + a, x0 + b) for a, b in _between_walls(ink[y0:y1, x0:x1]) if (b - a) * mm_per_px >= _TWO_FLIGHTS_MM
+        ]
+        spans = found or spans
+    for left, right in spans:
+        run = _run(ink[:, left:right], y0, y1, well.pitch_mm, mm_per_px)
+        if run is not None:
+            box = (left, run[0], right, run[1]) if well.angle_deg == 0.0 else (run[0], left, run[1], right)
+            return replace(well, box=(float(box[0]), float(box[1]), float(box[2]), float(box[3])))
+    return well
+
+
+def _run(ink: NDArray[np.bool_], y0: int, y1: int, pitch_mm: float, mm_per_px: float) -> tuple[int, int] | None:
+    """Đầu và cuối đường đi của thang hai vế đứng giữa hàng `y0` và `y1`, kể cả chiếu nghỉ; không có giếng → `None`.
+
+    Chiếu nghỉ là dải trống tới mép kế tiếp, ở đầu có đường đi vòng; không thấy đường vòng thì phải chỉ một đầu có dải.
+    """
+    margin, far = max(2, round(0.03 * ink.shape[1])), round((_LANDING_MM[1] + 2 * pitch_mm) / mm_per_px)
+    band, middle = ink[:, margin : ink.shape[1] - margin], (y0 + y1) // 2
+    inside = _rows(band[max(0, y0) : y1 + 1]).through
+    if sum(inside) > len(inside) / 2 or not inside:
+        return None
+    up, down = band[max(0, y0 - far) : middle + 1][::-1], band[middle : y1 + far]
+    ends = [_reach(side, pitch_mm / mm_per_px, mm_per_px) for side in (up, down)]
+    seen = [k for k, (_, edge, _) in enumerate(ends) if edge is not None]
+    turned = [k for k in seen if ends[k][2]] or seen
+    reach = [ends[0][0], ends[1][0]]
+    if len(turned) == 1:
+        reach[turned[0]] = ends[turned[0]][1] or reach[turned[0]]
+    return middle - reach[0], middle + reach[1]
 
 
 def _around_one_well(a: Stairwell, b: Stairwell, mm_per_px: float) -> bool:
@@ -145,4 +271,5 @@ def plan_stairs(gray: NDArray[np.uint8], mm_per_px: float, texts: Sequence[TextB
         if check.keep and (dashed or check.well.n_treads >= MIN_TREADS):
             kept.append((check, dashed or _is_whole(check)))
     sures = [check.well for check, sure in kept if sure]
-    return [check for check, _ in kept if not sures or any(_alike(check.well, well) for well in sures)]
+    found = [check for check, _ in kept if not sures or any(_alike(check.well, well) for well in sures)]
+    return [replace(check, well=_with_landing(gray, mm_per_px, check.well)) for check in found]

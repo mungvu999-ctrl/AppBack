@@ -41,7 +41,7 @@ from packages.domain.spatial.model import WallPaint
 from packages.ml_contracts.artifacts import TextPx
 from packages.vision.dimensions.rooms import ROOM_USAGE_NAMES, room_label_key
 
-__all__ = ["settle_low_walls"]
+__all__ = ["is_ground", "settle_low_walls"]
 
 type _Zone = Literal["indoor", "sky", "porch", "vague", "unnamed", "none"]
 """Vùng một bên tường: trong nhà; lộ trời (chữ ghi sân thượng, sân phơi…); lô gia, ban công, hiên có tên; lô gia máy
@@ -395,7 +395,7 @@ def _house_style(
     ink, pen = np.concatenate(inks), np.concatenate(pens)
     pen_px, wall_mm = float(np.median(pen)) if pen.size else 0.0, float(np.median(thickness))
     words = [room_label_key(text.text) for text in texts]
-    ground = _is_ground(texts)
+    ground = is_ground(texts)
     return _Style(
         thickness_mm=wall_mm,
         ink=float(ink.mean()) if ink.size and ink.mean() >= _FILLED else None,
@@ -411,12 +411,12 @@ def _house_style(
 
 def _is_house(texts: Sequence[TextPx]) -> bool:
     """Bản vẽ có dấu của nhà thấp tầng (cốt sàn) hay có sân thượng, vườn trên mái, pergola, tum."""
-    return _is_ground(texts) or any(
+    return is_ground(texts) or any(
         _ELEVATION.search(text.text) or _TERRACE.search(room_label_key(text.text)) for text in texts
     )
 
 
-def _is_ground(texts: Sequence[TextPx]) -> bool:
+def is_ground(texts: Sequence[TextPx]) -> bool:
     """Bản vẽ là tầng cốt ±0.000: có chữ ấy và không ít hơn cốt tầng trên ("xuống P. khách ±0.000" ghi ở tầng 2)."""
     zero, above = (sum(bool(sign.search(text.text)) for text in texts) for sign in (_GROUND, _ELEVATION))
     return 0 < zero >= above
@@ -591,9 +591,13 @@ def _is_stray(site: _Site, plan: _Plan, marks: Sequence[shapely.Point]) -> bool:
     return alone and all(line.distance(mark) > _NOTE_REACH_MM for mark in marks)
 
 
-def _hosted(opening: Opening, start: float, end: float, wall_id: str, height_mm: int | None) -> Opening | None:
-    """Ô mở dời sang khúc `[start, end]`; trên tường thấp cửa đi (cổng) không cao quá tường, cửa sổ bị bỏ (đọc nhầm)."""
-    if height_mm is not None and opening.kind == "window":
+def _hosted(
+    opening: Opening, start: float, end: float, wall_id: str, height_mm: int | None, *, ground: bool
+) -> Opening | None:
+    """Ô mở dời sang khúc `[start, end]`; trên tường thấp cửa đi (cổng) không cao quá tường, cửa sổ bị bỏ (đọc nhầm).
+
+    Cổng lùa chỉ có ở tầng trệt (`ground`): ở tầng trên, "cửa lùa" trên lan can là hai nét lan can bị đọc nhầm."""
+    if height_mm is not None and (opening.kind == "window" or (opening.swing == "sliding" and not ground)):
         return None
     offset = min(max(0, js_round(opening.offset_mm - start)), max(0, js_round(end - start) - opening.width_mm))
     height = opening.height_mm if height_mm is None else min(opening.height_mm, height_mm)
@@ -626,7 +630,7 @@ def _pieces(
             moved
             for item in openings
             if start <= item.offset_mm + item.width_mm / 2 < end
-            and (moved := _hosted(item, start, end, wall_id, height)) is not None
+            and (moved := _hosted(item, start, end, wall_id, height, ground=heights.ground)) is not None
         ]
         update: dict[str, object] = {"id": wall_id, "opening_ids": tuple(item.id for item in held)}
         if len(spans) > 1:
@@ -717,7 +721,7 @@ def settle_low_walls(
     _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build), voids)
     if _promote(sites, zones):
         _mark(sites, zones, near, _house_style(sites, zones, texts, notes, scaling.build), voids)
-    heights = _Heights(notes, note_rooms, _is_ground(texts))
+    heights = _Heights(notes, note_rooms, is_ground(texts))
     hosted: dict[str, list[Opening]] = {}
     for item in layer.openings:
         hosted.setdefault(item.wall_id, []).append(item)

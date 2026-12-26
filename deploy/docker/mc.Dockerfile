@@ -18,7 +18,7 @@ RUN go build -tags kqueue -trimpath -ldflags "$(go run buildscripts/gen-ldflags.
 FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:d529488be6796da23a6957df54c1ba7319372de0b1e35f941626998ccdbcfa2b AS certs
 RUN microdnf install ca-certificates --nodocs --assumeyes
 
-FROM registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db
+FROM registry.access.redhat.com/ubi9/ubi-micro@sha256:1e9b608b3cc00106edbb51b396c9cc4abd7f390b1bec3dbff769afd14ec12d03
 LABEL org.opencontainers.image.source="https://github.com/mungvu999-ctrl/AppBack" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="RELEASE.2025-08-13T08-35-41Z"

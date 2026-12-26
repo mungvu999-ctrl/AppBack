@@ -58,6 +58,7 @@ class FurnitureFields(NullFreeModel):
             "other",
             "washingMachine",
             "shower",
+            "column",
         ]
         | None
     ) = None

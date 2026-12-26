@@ -22,6 +22,7 @@ from shapely import STRtree
 
 from apps.worker.pipeline_build.arcs import explode_arcs, join_arcs
 from apps.worker.pipeline_build.clusters import Box, grow_region, wall_clusters
+from apps.worker.pipeline_build.columns import add_columns
 from apps.worker.pipeline_build.constants import DROPPED_KEYS
 from apps.worker.pipeline_build.furniture_dedup import dedupe_furniture
 from apps.worker.pipeline_build.geometry import (
@@ -980,6 +981,7 @@ def _attempt(
         layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock, ground=context.ground
     )
     layer = add_planters(layer, context.scan, scaling=scaling, level_id=context.level_id, clock=clock)
+    layer = add_columns(layer, context.scan, scaling=scaling, level_id=context.level_id, clock=clock)
     layer = settle_reversed(layer, wall_set.leaves)
     if has_critical(check_integrity(layer, level_id=context.level_id)):
         raise ValueError("lớp dựng ra có lỗi toàn vẹn critical")

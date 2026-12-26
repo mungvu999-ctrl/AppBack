@@ -102,7 +102,7 @@ def request_body(parts: Sequence[Part], schema: Mapping[str, Any], thinking: Thi
         "generationConfig": {
             "responseMimeType": "application/json",
             "responseJsonSchema": dict(schema),
-            "thinkingConfig": {"thinkingLevel": thinking},
+            "thinkingConfig": {"thinkingLevel": thinking.upper()},  # enum của `generateContent` viết hoa
             "maxOutputTokens": MAX_OUTPUT_TOKENS,
         },
     }

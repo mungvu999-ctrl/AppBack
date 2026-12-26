@@ -112,7 +112,7 @@ def test_request_body_and_headers() -> None:
     cfg = sent["generationConfig"]
     assert cfg["responseMimeType"] == "application/json"
     assert cfg["responseJsonSchema"] == SCHEMA
-    assert cfg["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
 
 
 def test_thought_parts_skipped_and_text_joined() -> None:
@@ -120,7 +120,7 @@ def test_thought_parts_skipped_and_text_joined() -> None:
     res = make(post).generate_json([TextPart("x")], SCHEMA)
     assert res.data == {"a": 2}
     assert (res.input_tokens, res.output_tokens) == (0, 0)
-    assert json.loads(post.calls[0][2])["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert json.loads(post.calls[0][2])["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
 
 
 def test_retry_then_success_with_backoff() -> None:

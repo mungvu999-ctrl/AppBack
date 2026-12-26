@@ -430,7 +430,17 @@ def _is_front_rail(seg: _Seg, region: Box) -> bool:
     return inside and across <= seg.thickness_mm
 
 
-def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[shapely.Polygon] = ()) -> list[_Seg]:
+def _between_openings(seg: _Seg, boxes: _Boxes) -> bool:
+    """Hai đầu mẩu chạm hộp của hai ô mở khác nhau: trụ tường giữa hai cửa (can03 T2: 0,43 m), không phải nét gióng."""
+    first, last = (
+        set(_hits(boxes.tree, shapely.Point(tip.x, tip.y).buffer(seg.thickness_mm / 2))) for tip in (seg.start, seg.end)
+    )
+    return bool(first and last) and len(first | last) >= 2
+
+
+def _drop_far_clusters(
+    segs: list[_Seg], dropped: Counter[str], doors: Sequence[shapely.Polygon], openings: _Boxes
+) -> list[_Seg]:
     """U57: bỏ cụm tường nhỏ nằm tách xa cụm chính (sơ đồ vị trí căn, logo ở góc brochure) và mẩu lạc sát căn.
 
     Vùng chính = hộp cụm dài nhất, nới dần bằng mọi cụm có hộp cách vùng ≤ `FAR_CLUSTER_GAP_MM`
@@ -438,7 +448,8 @@ def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[
     `FAR_CLUSTER_LENGTH_SHARE` tổng tường và hộp bao < `FAR_CLUSTER_AREA_SHARE` hộp vùng chính.
     Cụm nào (kể cả trong vùng) ngắn hơn `_STRAY_CLUSTER_MM`/`_STRAY_CLUSTER_SHARE` mà lòi khỏi hộp cụm dài
     nhất quá bề dày lớn nhất cũng bị bỏ khi cách hộp đó > `_STRAY_SHELL_BAND_MM`, hoặc khi mọi tường của nó nằm
-    trên đường gióng của cụm chính; trụ/má tường song song vỏ trong dải 1 m được giữ.
+    trên đường gióng của cụm chính; trụ/má tường song song vỏ trong dải 1 m được giữ, trụ giữa hai ô mở
+    (`_between_openings`) luôn được giữ.
     Vùng phụ (`region_labels`, không bao giờ vùng chứa cụm dài nhất) có `axis_share` < `_FAR_REGION_AXIS_SHARE` bị bỏ cả
     vùng dù lớn: phối cảnh 3D, sơ đồ tháp vẽ nghiêng (BENCH3D-20 B3); căn thứ hai thẳng trục vẫn giữ.
     Cụm nhỏ tách xa mà có cửa đi chắc chắn (`doors`, `_has_sure_door`) là nhà phụ của công trình → giữ (CUA-01); một
@@ -469,6 +480,7 @@ def _drop_far_clusters(segs: list[_Seg], dropped: Counter[str], doors: Sequence[
         stray_out = lengths[index] < stray and (bx0 < x0 or by0 < y0 or bx1 > x1 or by1 > y1)
         if stray_out and max(mx0 - bx1, bx0 - mx1, my0 - by1, by0 - my1) <= _STRAY_SHELL_BAND_MM:
             stray_out = all(_on_extension(segs[i], main_segs) for i in groups[index])
+        stray_out = stray_out and not any(_between_openings(segs[i], openings) for i in groups[index])
         if stray_out or (far_small and not _has_sure_door(segs, groups[index], doors)):
             drop.update(groups[index])
     labels = region_labels(boxes, lengths)
@@ -1055,13 +1067,16 @@ def _candidate(
 def _door_leaf(
     page: PageRaster, a: tuple[float, float], b: tuple[float, float], half_mm: float, scale: float
 ) -> Leaf | None:
-    """`read_leaf` cho khe `a → b` (px); khe ≥ `_SLIDING_MIN_MM` mà chỉ thấy một cánh → `None`.
+    """`read_leaf` cho khe `a → b` (px); khe ≥ `_SLIDING_MIN_MM` mà chỉ thấy một cánh → `None`, khe rộng hơn
+    `_MAX_SINGLE_LEAF_MM` mà soi kỹ là lối thông (`is_passage`) cũng vậy: nét của cửa bên cạnh lọt vào mẫu.
 
     Cánh đơn 1,5 m không có thật: bán kính quét rộng nên cạnh sofa, bàn ăn trong phòng đủ mực làm "cánh" (CUA-01).
     """
     leaf = read_leaf(page, a, b, half_mm / scale)
-    wide = math.dist(a, b) * scale >= _SLIDING_MIN_MM
-    return None if wide and leaf is not None and leaf.kind == "single" else leaf
+    width = math.dist(a, b) * scale
+    if leaf is None or leaf.kind != "single" or width <= _MAX_SINGLE_LEAF_MM:
+        return leaf
+    return None if width >= _SLIDING_MIN_MM or is_passage(page, a, b, half_mm / scale) else leaf
 
 
 def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling, dropped: Counter[str]) -> _Cand:
@@ -1270,8 +1285,8 @@ def build_walls(
         for det in detections
         if det.label in _DOOR_SYMBOL_LABELS and det.confidence >= _SURE_DOOR
     ]
-    segs = _drop_inside_body(_drop_far_clusters(_drop_isolated(segs, dropped), dropped, doors), dropped)
     boxes = _opening_boxes(detections, scaling)
+    segs = _drop_inside_body(_drop_far_clusters(_drop_isolated(segs, dropped), dropped, doors, boxes), dropped)
     bridges = _join_gaps(segs, boxes, dropped) if segs else ()
     live, symbol_doors = _drop_door_symbols([seg for seg in segs if seg.alive], detections, scaling, page)
     live += _gap_walls(live, detections, scaling)
@@ -1400,11 +1415,12 @@ def _ink_rows(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | N
     half = math.ceil(thickness_mm / 2 / scaling.build) + 1
     height, width = page.gray.shape
     lined = np.zeros(2 * half + 1, dtype=np.bool_)
+    lines = page.gray if page.raw is None else np.maximum(page.gray, page.raw)  # `raw` đã bỏ đường trục
     for row, offset in enumerate(range(-half, half + 1)):
         cols, rows = np.rint(along + normal * offset).astype(int).T
         if cols.min() < 0 or rows.min() < 0 or cols.max() >= width or rows.max() >= height:
             continue
-        ink = (page.gray[rows, cols] < INK_GRAY) & ~page.walls[rows, cols]
+        ink = (lines[rows, cols] < INK_GRAY) & ~page.walls[rows, cols]
         lined[row] = ink.mean() >= _GLAZING_HIT
     return lined
 
@@ -1612,7 +1628,8 @@ def close_envelope_gaps(
       < `_PIECE_MIN_MM` thì kéo cả khi hai bên đều là phòng: không lối mở nào hẹp thế (can05 T2), trừ khúc mảnh
       hơn `_HAIRLINE_HOST_MM`.
     - `bridges` dài hơn: tường mang cửa đi phủ cả khe (cánh đọc từ nét vẽ, ≥ 1,5 m không cánh → lùa, còn lại
-      cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2').
+      cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2'), hay để hở khi giấy
+      trắng suốt khe (`_drawn`): lối lên bậc giữa hai đoạn lan can hiên (can04 T1).
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
       tường: đoạn khép phòng của `build_rooms` qua giấy trắng giữa hai căn không được nối chúng (BENCH3D-20 B4).
     - `closers` có đầu chạm tường cụm phụ (`clusters.side_walls`, cách tim ≤ nửa bề dày + `TOUCH_SLACK_MM`) không
@@ -1669,7 +1686,8 @@ def close_envelope_gaps(
             continue
         if (box := _BOX_TARGETS.get(label or "")) and _opening_near(walls, openings, (start, end), box.domain_kind):
             continue
-        if span >= _ENVELOPE_DOOR_MIN_MM and label is None and not _drawn((start, end), thickness, page, scaling):
+        solid = label is None or (label == _BRIDGE and room.usage in _NO_GUESSED_DOOR)
+        if span >= _ENVELOPE_DOOR_MIN_MM and solid and not _drawn((start, end), thickness, page, scaling):
             continue
         target, confidence = None, 0.0
         if span >= _ENVELOPE_DOOR_MIN_MM:

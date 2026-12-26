@@ -123,3 +123,41 @@ def test_no_page_or_no_wall_changes_nothing(fake_clock: FakeClock) -> None:
     for given, scan in ((layer, None), (empty, page)):
         built = add_planters(given, scan, scaling=Scaling(10.0, 10.0), level_id=LEVEL_ID, clock=fake_clock)
         assert built is given
+
+
+def test_post_with_a_core_shorter_than_the_planter_is_read_whole(fake_clock: FakeClock) -> None:
+    """Trụ rào 1,2 m (anh07): gạch chéo hụt hai đầu, chiều dài lấy theo hai nét bao."""
+    (wall,) = _added(_planter(400, 433, 200, 320), fake_clock)
+    ends = (wall.centreline.start.x, wall.centreline.end.x)
+    assert ends == pytest.approx((2000, 3200), abs=40)
+
+
+def test_corner_of_an_l_shaped_planter_needs_no_inner_edge(fake_clock: FakeClock) -> None:
+    """Bồn chữ L (anh25): mép trong của mỗi khúc hở ở góc vì gạch chéo chạy sang khúc kia → vẫn đủ hai khúc."""
+    gray = np.full((800, 800), 255, np.uint8)
+    rows, cols = np.indices(gray.shape)
+    level = (rows >= 400) & (rows < 440) & (cols >= 200) & (cols < 500)
+    upright = (cols >= 200) & (cols < 240) & (rows >= 400) & (rows < 600)
+    gray[(level | upright) & ((rows + cols) % 14 < 2)] = 150
+    gray[396:400, 196:500] = 0
+    gray[440:444, 240:500] = 0
+    gray[396:600, 196:200] = 0
+    gray[440:600, 240:244] = 0
+    flat = [wall.centreline.start.y == wall.centreline.end.y for wall in _added(gray, fake_clock)]
+    assert sorted(flat) == [False, True]
+
+
+def test_low_sliver_inside_a_planter_gives_way_to_it(fake_clock: FakeClock) -> None:
+    """Mô hình chỉ thấy một mép bồn thành tường thấp mỏng (can07 T3): bồn thay nó, phòng kề trỏ sang bồn."""
+    house = _house()
+    (whole,) = _added(_planter(400, 435, 200, 500), fake_clock)
+    edge = Segment(start=Point(x=2000, y=4050), end=Point(x=3000, y=4050))
+    sliver = whole.model_copy(update={"id": "W-00000000000002", "thickness_mm": 100, "centreline": edge})
+    rooms = tuple(room.model_copy(update={"wall_ids": (house.walls[0].id, sliver.id)}) for room in house.rooms)
+    layer = house.model_copy(update={"walls": (*house.walls, sliver), "rooms": rooms})
+    page = PageRaster(gray=_planter(400, 435, 200, 500), walls=np.zeros((800, 800), np.bool_))
+    built = add_planters(layer, page, scaling=Scaling(10.0, 10.0), level_id=LEVEL_ID, clock=fake_clock)
+    first, second = built.walls
+    assert first == house.walls[0]
+    assert second.centreline == whole.centreline
+    assert built.rooms[0].wall_ids == (first.id, second.id)

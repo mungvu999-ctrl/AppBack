@@ -418,3 +418,29 @@ def test_close_envelope_gaps__closer_from_side_cluster_not_built(
     closer = RoomCloser(Point(x=5000, y=1000), Point(x=6000, y=1000))
     result = close_envelope_gaps(wall_set, rooms, closers=[closer], **shared)
     assert (result.walls != tuple(walls)) is built
+
+
+@pytest.mark.parametrize(("drawn", "closed"), [(False, False), (True, True)], ids=["loi_len_bac", "co_net"])
+def test_close_envelope_gaps__blank_way_onto_a_porch_stays_open(
+    drawn: bool, closed: bool, fake_clock: FakeClock
+) -> None:
+    """Khe 1600 trên lan can hiên (can04 T1): giấy trắng là lối lên bậc, để hở; có nét chạy qua thì xây kín."""
+    gray = np.full((520, 720), 255, np.uint8)
+    if drawn:
+        cv2.line(gray, (195, 0), (365, 0), 0, 2)
+    page = PageRaster(gray=gray, walls=np.zeros_like(gray, dtype=bool))
+    shared: dict[str, Any] = {"level_id": LEVEL_ID, "scaling": Scaling(1.0, 1.0), "clock": fake_clock}
+    wall_set = build_walls(_box_with_top_gap(2000, 3600), [], dropped=Counter(), **shared)
+    rooms = build_rooms(wall_set.walls, wall_set.bridges, (), dropped=Counter(), **shared)
+    rooms = tuple(room.model_copy(update={"usage": "loggia"}) for room in rooms)
+    result = close_envelope_gaps(wall_set, rooms, page=page, **shared | {"scaling": Scaling(10.0, 10.0)})
+    assert len(result.walls) - len(wall_set.walls) == int(closed)
+
+
+def test_close_envelope_gaps__grid_axis_is_not_a_drawn_wall(fake_clock: FakeClock) -> None:
+    """Chỉ đường trục chạy qua khe: trang `raw` đã bỏ trục nên khe vẫn trống → để hở."""
+    gray = np.full((520, 720), 255, np.uint8)
+    cv2.line(gray, (575, 100), (705, 100), 0, 1)
+    page = PageRaster(gray=gray, walls=np.zeros_like(gray, dtype=bool), raw=np.full_like(gray, 255))
+    result, _, _ = _envelope(_room_box(fake_clock, 5800), fake_clock, page=page, scaling=Scaling(10.0, 10.0))
+    assert len(result.walls) == 4

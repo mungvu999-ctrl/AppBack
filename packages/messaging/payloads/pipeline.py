@@ -61,6 +61,13 @@ class BuildStepPayload(TaskPayload):
     Vắng ở thông điệp cũ → không dò thang hình học (căn hộ một tầng); hộp `stair` có sẵn trong `objects.json` vẫn
     đi qua luật xác nhận.
     """
+    ground_storey: bool = False
+    """Tầng thấp nhất từ cốt 0 trở lên của dự án: có rào sân dù không đọc được chữ ±0.000 (NO-1153)."""
+    top_storey: bool = False
+    """Tầng trên cùng của dự án: không tầng nào vẽ trọn thang của nó, hộp thang phải ôm cả phần nét đứt (NO-1147).
+
+    Hai cờ vắng ở thông điệp cũ → chỉ đọc theo chữ và nét liền như trước.
+    """
 
     @model_validator(mode="after")
     def _check_run_prefix(self) -> Self:

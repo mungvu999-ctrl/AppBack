@@ -237,3 +237,16 @@ def test_passage_keeps_doors_whose_box_is_too_narrow() -> None:
     page, ((ax, ay), (bx, by)) = _door((1.0, 0.0), True, -1)
     assert not is_passage(page, (ax + 6, ay), (bx - 6, by), HALF)
     assert not is_passage(page, (95.0, 100.0), (100.0, 100.0), HALF)
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS)
+def test_wall_outlines_and_words_beside_the_gap_are_not_a_door(direction: Vec) -> None:
+    """Tường ngang hai bên khe và chữ cạnh khe chạm gần cả hai má mà không nét nào là cánh (anh01): lối thông."""
+    gray, walls, n, (a, b) = _gap_page(direction, WIDTH)
+    pa, pb = np.array(a), np.array(b)
+    along = (pb - pa) / np.linalg.norm(pb - pa)
+    for jamb, inward in ((pa, along), (pb, -along)):
+        for step in (0.25, 0.4, 0.55):  # nét chữ: vụn ngắn, không liền thành cánh
+            spot = jamb + inward * 3 + n * (HALF + WIDTH * step)
+            cv2.line(gray, _px(spot), _px(spot + n * 3), 0, 1)
+    assert is_passage(PageRaster(gray=gray, walls=walls.astype(bool)), a, b, HALF)

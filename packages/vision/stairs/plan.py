@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -38,6 +39,13 @@ _ROW_SLACK_PX: Final = 3
 _DASH_COVER: Final = (0.35, 0.88)
 """Phần mực của một hàng nét đứt (bộ hồ sơ mẫu: vạch 9 px, khe 5 px)."""
 _DASH_RUNS: Final = 4
+_DASH_GAP_PX: Final = 9
+"""Cửa sổ nối vạch của nét đứt (khe 5 px)."""
+_DEEP_LANDING_MM: Final = 2200.0
+"""Từ bậc cuối tới tường đối diện, kể cả chỗ thừa sau chiếu nghỉ (can03: 1,88 m); chỉ cho thang nét đứt, hay thang có
+đường vòng."""
+_BESIDE: Final = 0.7
+"""Phần bậc nét đứt của vế đi mà vế bên cũng phải có."""
 _INK: Final = 200
 """Mức xám dưới đó là mực: nét đứt mảnh 1 px render ra xám 106-145."""
 _WHOLE_TREADS: Final = 10
@@ -154,8 +162,10 @@ def _reach(ink: NDArray[np.bool_], pitch: float, mm_per_px: float) -> tuple[int,
     low, high = (v / mm_per_px for v in _LANDING_MM)
     past = [at for at in rows.at if at - last > 0.5 * pitch]
     edges = [at for at in past if low <= at - last <= high]
-    if not edges:
-        return last, None, False
+    if not edges:  # chiếu nghỉ sâu hơn thường lệ (tum can03: 1,87 m) phải thấy đường vòng mới tin
+        beyond = next((at for at in past if high < at - last <= _DEEP_LANDING_MM / mm_per_px), None)
+        turns = beyond is not None and _turns(ink[last + 3 : beyond - 2])
+        return last, beyond if turns else None, turns
     deep = min(ink.shape[1] / 2, _TILED_LANDING_MM / mm_per_px)
     edge = edges[0] if past[0] == edges[0] else min(edges, key=lambda at: abs(at - last - deep))
     return last, edge, _turns(ink[last + 3 : edge - 2])
@@ -211,7 +221,7 @@ def _run(ink: NDArray[np.bool_], y0: int, y1: int, pitch_mm: float, mm_per_px: f
     Chiếu nghỉ là dải trống tới mép kế tiếp, ở đầu có đường đi vòng; không thấy đường vòng thì phải chỉ một đầu có dải.
     Vế kia còn bậc ở ngoài chỗ dừng thì giữ đầu cũ của ô.
     """
-    margin, far = max(2, round(0.03 * ink.shape[1])), round((_LANDING_MM[1] + 2 * pitch_mm) / mm_per_px)
+    margin, far = max(2, round(0.03 * ink.shape[1])), round((_DEEP_LANDING_MM + 2 * pitch_mm) / mm_per_px)
     band, middle = ink[:, margin : ink.shape[1] - margin], (y0 + y1) // 2
     inside = _rows(band[max(0, y0) : y1 + 1]).through
     if sum(inside) > len(inside) / 2 or not inside:
@@ -270,22 +280,107 @@ def _tread(well: Stairwell) -> float:
     return y1 - y0 if well.angle_deg == 90.0 else x1 - x0
 
 
-def plan_stairs(gray: NDArray[np.uint8], mm_per_px: float, texts: Sequence[TextBox] = ()) -> list[StairCheck]:
+def _dashed_rows(band: NDArray[np.bool_], start: int, step: float) -> list[int]:
+    """Các hàng nét đứt đúng bước `step` (dấu là chiều đi) liền nhau, kể từ hàng `start`; được sót một bậc."""
+    found: list[int] = []
+    at, missed = float(start), 0
+    while missed < 2 and 0 <= at + step < band.shape[0]:
+        at += step
+        top = max(0, round(at) - _ROW_SLACK_PX)
+        rows = band[top : round(at) + _ROW_SLACK_PX + 1]
+        missed = 0 if _is_dashed(rows) else missed + 1
+        if not missed:
+            at = float(top + int(np.argmax(rows.mean(axis=1))))
+            found.append(round(at))
+    return found
+
+
+def _outer_edge(ink: NDArray[np.bool_], rows: Sequence[int], inner: int, limit: int) -> int:
+    """Cột ngoài cùng của vế bên: từ cột `inner` đi về `limit` tới khi hết nét bậc hoặc gặp nét tường, tay vịn."""
+    step = 1 if limit > inner else -1
+    cols = np.arange(inner, limit, step)
+    treads = np.mean([ink[max(0, at - 1) : at + 2, cols].any(axis=0) for at in rows], axis=0) >= 0.5
+    ends = sorted(rows)
+    walls = np.mean([ink[(low + high) // 2, cols] for low, high in itertools.pairwise(ends)], axis=0) >= _FULL_COVER
+    stop = np.flatnonzero(~treads | walls)
+    return int(cols[stop[0]]) if stop.size else limit
+
+
+def _beside(ink: NDArray[np.bool_], rows: Sequence[int], span: tuple[int, int], gap: int) -> tuple[int, int]:
+    """Hai mép của thang sau khi thêm vế bên: cùng bề rộng, cách ≤ `gap` px, có nét đứt ở cùng các hàng `rows`."""
+    left, right = span
+    width, tries = right - left, []
+    for shift in range(width, width + gap, 2):
+        for start in (left - shift, left + shift):
+            if start >= 0 and start + width <= ink.shape[1]:
+                band = ink[:, start + 2 : start + width - 1]
+                hits = sum(_is_dashed(band[max(0, at - _ROW_SLACK_PX) : at + _ROW_SLACK_PX + 1]) for at in rows)
+                tries.append((hits, start + width // 2))
+    hits, middle = max(tries, key=lambda item: item[0], default=(0, left))
+    if hits < _BESIDE * len(rows):
+        return span
+    limit = max(0, left - width - gap) if middle < left else min(ink.shape[1], right + width + gap)
+    # Nối vạch của nét đứt theo hàng để mép vế đo được cả ở chỗ khe.
+    joined = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((1, _DASH_GAP_PX), np.uint8)) > 0
+    edge = _outer_edge(joined, rows, middle, limit)
+    return min(left, edge), max(right, edge)
+
+
+def _whole_well(gray: NDArray[np.uint8], mm_per_px: float, well: Stairwell) -> Stairwell:
+    """Ô thang khoanh cả phần nét đứt: vế đi sau nét cắt, vế về bên cạnh, chiếu nghỉ; không có nét đứt → ô cũ.
+
+    Tầng trên cùng không còn tầng nào vẽ trọn thang ấy (can03: cả ba tầng chỉ vẽ vế đi tới nét cắt).
+    """
+    if well.angle_deg not in {0.0, 90.0}:
+        return well
+    x0, y0, x1, y1 = (round(v) for v in well.box)
+    ink = gray < _INK
+    if well.angle_deg == 90.0:  # bậc dọc: lật trang để bậc luôn là hàng
+        ink, x0, y0, x1, y1 = ink.T, y0, x0, y1, x1
+    pitch, own = well.pitch_mm / mm_per_px, ink[:, x0 + 2 : x1 - 1]
+    up, down = _dashed_rows(own, y0, -pitch), _dashed_rows(own, y1, pitch)
+    rows = up if len(up) >= len(down) else down
+    if len(rows) < DASHED_MORE:
+        return well
+    left, right = _beside(ink, rows, (x0, x1), round(WELL_GAP_MM / mm_per_px))
+    far = rows[-1]
+    if (left, right) != (x0, x1):  # chiếu nghỉ: từ bậc nét đứt cuối tới nét ngang kế tiếp suốt bề ngang
+        low, high = (round(v / mm_per_px) for v in (_LANDING_MM[0], _DEEP_LANDING_MM))
+        past = ink[far + low : far + high] if rows is down else ink[max(0, far - high) : max(0, far - low)][::-1]
+        full = np.flatnonzero(past[:, left:right].mean(axis=1) >= _FULL_COVER)
+        if full.size:
+            far += (low + int(full[0])) * (1 if rows is down else -1)
+    top, bottom = min(y0, far), max(y1, far)
+    box = (left, top, right, bottom) if well.angle_deg == 0.0 else (top, left, bottom, right)
+    flights = 1 if (left, right) == (x0, x1) else 2
+    return replace(well, box=(float(box[0]), float(box[1]), float(box[2]), float(box[3])), n_flights=flights)
+
+
+def plan_stairs(
+    gray: NDArray[np.uint8], mm_per_px: float, texts: Sequence[TextBox] = (), *, top_storey: bool = False
+) -> list[StairCheck]:
     """Ô thang giữ lại trên một mặt bằng (hộp px, điểm `stair_score`), theo luật R1 ở đầu tệp.
 
     Dò trên ảnh đã xoá chữ, lọc trên ảnh gốc kèm chữ (phép `table` cần chữ). Hộp trả về chỉ ôm bậc nét liền: tầng dưới
     vẽ vế đi tới nét cắt, và web đọc chân thang từ chỗ ấy. Bậc nét đứt nối tiếp (`_goes_on_dashed`) chứng minh ô là
     thang thật nên ô ít bậc cũng được nhận. Đã có ô chắc chắn (nét đứt nối tiếp, hay `_is_whole`) thì ô không bằng chứng
     là dò nhầm, trừ khi vẽ giống ô chắc chắn (`_alike`: thang thứ hai không ghi số bậc). `mm_per_px` sai → `ValueError`
-    từ `find_stairs`; không có thang → `[]`.
+    từ `find_stairs`; không có thang → `[]`. `top_storey`: hộp ôm luôn phần thang nét đứt (`_whole_well`).
     """
     wells = merge_flights(find_stairs(erase_texts(gray, texts, mm_per_px), mm_per_px), mm_per_px)
     wells = merge_pairs(wells, lambda a, b: _around_one_well(a, b, mm_per_px), _one_stair)
     kept: list[tuple[StairCheck, bool]] = []
     for check in filter_stairs(gray, mm_per_px, wells, texts):
-        dashed = check.keep and _goes_on_dashed(gray, mm_per_px, check.well)
+        # Thang vẽ tới nét cắt chỉ có một, hai vế; nhiều "vế" là sàn gỗ, nét đứt quanh nó là mái hiên (can08).
+        dashed = check.keep and check.well.n_flights <= 2 and _goes_on_dashed(gray, mm_per_px, check.well)
         if check.keep and (dashed or check.well.n_treads >= MIN_TREADS):
             kept.append((check, dashed or _is_whole(check)))
     sures = [check.well for check, sure in kept if sure]
     found = [check for check, _ in kept if not sures or any(_alike(check.well, well) for well in sures)]
-    return [replace(check, well=_with_landing(gray, mm_per_px, check.well)) for check in found]
+    trimmed = [replace(check, well=_with_landing(gray, mm_per_px, check.well)) for check in found]
+    if not top_storey:
+        return trimmed
+    return [
+        replace(check, well=_whole_well(gray, mm_per_px, check.well)) if check.well.n_flights == 1 else check
+        for check in trimmed
+    ]

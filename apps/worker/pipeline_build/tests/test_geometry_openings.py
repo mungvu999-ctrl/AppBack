@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
+from apps.worker.pipeline_build import geometry
 from apps.worker.pipeline_build.geometry import (
     DOOR_KIND_UNREAD,
     Scaling,
@@ -26,6 +27,7 @@ from apps.worker.pipeline_build.geometry import (
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.rooms import build_rooms
+from apps.worker.pipeline_build.swing import Leaf
 from apps.worker.pipeline_build.tests.helpers import build_wrapped
 from apps.worker.pipeline_build.tests.test_geometry_walls import wall_px
 from packages.domain.spatial import Point, Segment
@@ -1121,3 +1123,17 @@ def test_close_envelope_gaps__extended_host_not_reread_from_input(fake_clock: Fa
     result = close_envelope_gaps(fanned, rooms, **shared)
     assert result.walls[left].centreline.end == Point(x=2400, y=0)
     assert result.walls[-1].centreline == Segment(start=Point(x=2000, y=0), end=far)
+
+
+@pytest.mark.parametrize(
+    ("width", "blank", "expected"), [(100, True, True), (130, False, True), (130, True, False), (160, False, False)]
+)
+def test_single_leaf_on_a_wide_gap_needs_a_real_leaf(
+    width: int, blank: bool, expected: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Một cánh trên khe 1,3 m chỉ tin khi khe không phải lối thông; từ 1,5 m thì không bao giờ (CUA-01)."""
+    leaf = Leaf(hinge_at_b=False, side=1)
+    monkeypatch.setattr(geometry, "read_leaf", lambda *_: leaf)
+    monkeypatch.setattr(geometry, "is_passage", lambda *_: blank)
+    found = geometry._door_leaf(_door_page(width, arc=False), (100, 100), (100 + width, 100), 50, 10.0)
+    assert found == (leaf if expected else None)

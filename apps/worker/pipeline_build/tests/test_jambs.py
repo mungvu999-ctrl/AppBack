@@ -565,3 +565,66 @@ def test_blank_gap_is_a_passage_but_a_dashed_line_is_a_roller_door(fake_clock: F
     for x in range(302, 598, 14):
         plan.line(x, min(x + 8, 599), 0)
     assert _built_swing(plan, fake_clock) == "sliding"
+
+
+def test_settle__lapped_panels_need_only_one_known_jamb() -> None:
+    """Hai tấm lùa gối nhau, má kia là cột mô hình không thấy (anh32) → cửa đi; mép thang nối lan can thì không."""
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 500)
+    del plan.walls[-1]
+    plan.line(200, 360, -6, 0)
+    plan.line(340, 500, 0, 6)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["door"]
+
+
+def test_settle__stair_edge_running_into_a_rail_is_not_a_sliding_door() -> None:
+    """Mép vế thang hết ở 44 % khe rồi tới lan can giếng (anh10 T2): so le nhưng không gối nhau → không có ô mở."""
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 500)
+    plan.line(200, 332, -6)
+    plan.line(334, 500, 6)
+    assert _row(plan.settle()[1]) == []
+
+
+def test_settle__box_on_a_grid_axis_does_not_grow_to_a_dimension_text() -> None:
+    """Đường trục gạch chấm chạy từ mẩu tường tới một khối mực không phải tường (anh06): hộp kém tin bị bỏ."""
+    plan = _plan(tagged=True)
+    plan.solid(40, 200)
+    plan.walls.append(_wall(40, ROW, 200, ROW))
+    plan.gray[ROW - HALF : ROW + HALF + 1, 500:530] = 0
+    for x in range(201, 500, 20):
+        plan.line(x, min(x + 16, 499), 0)
+    plan.box("door", 210, 330, 0.65)
+    _, found = plan.settle()
+    assert all(high - low < 200 for _, low, high in _row(found))
+
+
+def test_settle__sliding_door_beside_a_balcony_rail_keeps_its_own_wall() -> None:
+    """Cửa ban công 2 m, lan can song song cách 0,6 m (anh25): thêm tường cho cửa bám, không bám sang lan can."""
+    plan = _plan(tagged=True)
+    _sides(plan, 250, 450)
+    _panels(plan, 250, 450)
+    plan.walls.append(_wall(150, ROW + 60, 550, ROW + 60, 10))
+    plan.gray[ROW + 55 : ROW + 65, 150:551] = 0
+    plan.mask[ROW + 55 : ROW + 65, 150:551] = True
+    walls, _ = plan.settle()
+    spans = [sorted((w.start.x, w.end.x)) for w in walls if w.start.y == ROW]
+    assert any(low <= 255 and high >= 445 for low, high in spans)
+
+
+def test_settle__outline_touching_a_known_wall_adds_no_stub() -> None:
+    """Nét bao bồn cây nối liền mẩu tường sát má khe (can07): má ấy đã có tường thì không sinh tường dày giả."""
+    plan = _plan()
+    _sides(plan, 200, 300)
+    plan.walls[-1] = _wall(300, ROW, 340, ROW)
+    plan.box("door", 200, 300, 0.9)
+    walls, _ = plan.settle()
+    assert walls == plan.walls
+
+
+def test_settle__ground_floor_told_by_the_project_has_no_edge_rails() -> None:
+    """`ground=True` thay cho chữ ±0.000 không đọc được: không đọc bù lan can mép tầng trên."""
+    plan = _plan()
+    page = PageRaster(gray=plan.gray, walls=plan.mask)
+    walls, _, _ = settle_openings(tuple(plan.walls), tuple(plan.boxes), [], page, MM, ground=True)
+    assert list(walls) == plan.walls

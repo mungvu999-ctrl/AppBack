@@ -143,16 +143,11 @@ def _walls(corner: _Corner, near: Mask, turn_px: float) -> list[WallPx]:
     sagitta = -mid * (1 - math.sqrt(0.5)) * c.right * c.down  # lồi ra ngoài: quy ước ở `domain/spatial/arc.py`
     runs = [(b, a, 0.0) for a, b in reversed(list(itertools.pairwise(flat)))]
     runs += [(flat[0], upright[0], sagitta), *((a, b, 0.0) for a, b in itertools.pairwise(upright))]
+    placed = [(_on_page(a, near), _on_page(b, near), bow) for a, b, bow in runs]
     return [
-        WallPx(
-            start=_on_page(a, near),
-            end=_on_page(b, near),
-            thickness_px=c.thick,
-            confidence=_CONFIDENCE,
-            sagitta_px=bow,
-        )
-        for a, b, bow in runs
-        if math.dist(a, b) >= 1
+        WallPx(start=a, end=b, thickness_px=c.thick, confidence=_CONFIDENCE, sagitta_px=bow)
+        for a, b, bow in placed
+        if math.dist((a.x, a.y), (b.x, b.y)) >= 1  # sau khi kẹp: khúc sát mép trang có thể co về một điểm
     ]
 
 

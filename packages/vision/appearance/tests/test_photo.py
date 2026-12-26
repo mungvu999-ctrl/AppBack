@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from packages.vision.appearance import find_photo, house_colours, page_colours
+from packages.vision.appearance import find_photo, house_colours, page_colours, photo_jpeg
 from packages.vision.appearance.tests.synthetic import CREAM, SKY, cover_page_png, house_photo
 from packages.vision.preprocess import VisionError
 
@@ -26,6 +26,20 @@ def test_page_colours_reads_the_cover_picture() -> None:
     assert _near(colours.roof, (80, 70, 62))
     assert _near(colours.wood, (60, 100, 150))
     assert colours.wood_share > 0.06
+
+
+def test_photo_jpeg_is_the_cover_picture() -> None:
+    """JPEG đúng khung ảnh trên tờ bìa; tờ trắng, hay ảnh không đọc được màu nhà → `None`."""
+    data = photo_jpeg(cover_page_png())
+    assert data is not None
+    picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    assert picture is not None
+    assert np.allclose(picture.shape[:2], (736, 1300), atol=8)
+    blank = np.full((2339, 3307, 3), 255, np.uint8)
+    sky = np.full((736, 1300, 3), SKY, np.uint8)
+    sky[::7] = (40, 160, 60)
+    for page in (blank, sky):
+        assert photo_jpeg(cv2.imencode(".png", page)[1].tobytes()) is None
 
 
 def test_find_photo_box_and_whole_page() -> None:

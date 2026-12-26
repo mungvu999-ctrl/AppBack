@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from packages.db.models.drawing_sets import DrawingSetRow
 from packages.db.models.project_settings import ProjectSettingsRow
@@ -83,18 +84,23 @@ async def read_settings(db: AsyncSession, project_id: str) -> ProjectSettingsVal
     return DEFAULT_SETTINGS if row is None else value_of(row)
 
 
+def latest_look_set[T](project_id: str, column: InstrumentedAttribute[T]) -> Select[tuple[T]]:
+    """Câu đọc `column` của bộ mà `document_look` lấy màu: bộ mới nhất còn sống có kết quả."""
+    return (
+        select(column)
+        .where(
+            DrawingSetRow.project_id == project_id,
+            DrawingSetRow.deleted_at.is_(None),
+            DrawingSetRow.appearance.is_not(None),
+        )
+        .order_by(DrawingSetRow.created_at.desc(), DrawingSetRow.id.desc())
+        .limit(1)
+    )
+
+
 async def document_look(db: AsyncSession, project_id: str) -> dict[str, Any] | None:
     """Màu nhà đọc từ hồ sơ của dự án (MAU-01): bộ mới nhất còn sống có kết quả; không bộ nào có → `None`."""
     look: dict[str, Any] | None = (
-        await db.execute(
-            select(DrawingSetRow.appearance)
-            .where(
-                DrawingSetRow.project_id == project_id,
-                DrawingSetRow.deleted_at.is_(None),
-                DrawingSetRow.appearance.is_not(None),
-            )
-            .order_by(DrawingSetRow.created_at.desc(), DrawingSetRow.id.desc())
-            .limit(1)
-        )
+        await db.execute(latest_look_set(project_id, DrawingSetRow.appearance))
     ).scalar_one_or_none()
     return look

@@ -10,7 +10,7 @@ phối cảnh giữa tập PDF thì chỉ có màu theo chữ — cần thì qu�
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from typing import Any, Final
 
@@ -24,10 +24,10 @@ from packages.db.models.drawing_sets import DrawingSetRow
 from packages.domain.drawing_set.appearance import house_look
 from packages.storage.keys import drawing_set_page
 from packages.storage.port import ObjectStorage, read_all_capped
-from packages.vision.appearance import PhotoColours, page_colours
+from packages.vision.appearance import page_colours
 from packages.vision.preprocess import VisionError
 
-__all__ = ["PHOTO_FILES_MAX", "read_look", "save_look"]
+__all__ = ["PHOTO_FILES_MAX", "first_photo", "read_look", "save_look"]
 
 _log: Final = logging.getLogger(__name__)
 
@@ -44,17 +44,22 @@ def _no_page() -> Exception:
     return _NoPageError()
 
 
-async def _photo(
-    storage: ObjectStorage, project_id: str, set_id: str, pages: Sequence[tuple[str, int]]
-) -> PhotoColours | None:
-    """Màu của ảnh phối cảnh đầu tiên đọc được trong `pages`; tuần tự trong việc nền, không phải N+1 của request."""
+async def first_photo[T](
+    storage: ObjectStorage,
+    project_id: str,
+    set_id: str,
+    pages: Sequence[tuple[str, int]],
+    read: Callable[[bytes], T | None],
+) -> T | None:
+    """`read` của ảnh phối cảnh đầu tiên đọc được trong `pages` (`page_colours`, `photo_jpeg`); tuần tự trong việc nền,
+    không phải N+1 của request."""
     for file_id, index in pages:
         key = drawing_set_page(project_id, set_id, file_id, index)
         try:
             png = await read_all_capped(
                 storage, key, max_bytes=ORIGINAL_MAX_BYTES, too_large=_no_page, on_missing=_no_page
             )
-            found = await asyncio.to_thread(page_colours, png)
+            found = await asyncio.to_thread(read, png)
         except (_NoPageError, VisionError, cv2.error) as exc:
             _log.warning("drawing_set_photo_unreadable", extra={"key": key, "error": repr(exc)})
             continue
@@ -69,7 +74,7 @@ async def read_look(
     """Vẻ ngoài của bộ từ chữ mọi trang và ảnh trang đầu mỗi tệp; không đọc được gì → `None`."""
     readings = await page_readings(storage, project_id, set_id, pages)
     covers = [page for page in pages if page[1] == 0][:PHOTO_FILES_MAX]
-    photo = await _photo(storage, project_id, set_id, covers)
+    photo = await first_photo(storage, project_id, set_id, covers, page_colours)
     texts = [text.text for reading in readings for text in reading.texts]
     colours = None if photo is None else asdict(photo)
     return await asyncio.to_thread(house_look, texts, colours)

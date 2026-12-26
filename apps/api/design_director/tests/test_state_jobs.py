@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Final
 
 import pytest
@@ -12,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from apps.api.design_director import state
 from apps.api.design_director.jobs import run_design_concept_sweep
 from packages.db.hooks import after_commit_idle
+from packages.db.models.project_settings import ProjectSettingsRow
 from packages.db.models.projects import Project
 from packages.messaging.redis import SyncRedis, broker_redis_sync
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.design_concept import make_design_concept
+from packages.testing.factories.drawing_sets import make_drawing_set
 from packages.testing.factories.floors import make_floor
 from packages.testing.factories.projects import make_project
 from packages.testing.fixtures.clock import FakeClock
@@ -116,6 +119,33 @@ async def test_compute_input_key_follows_style_floors_and_library(db_session: As
     await make_floor(db_session, project=project)
     await db_session.commit()
     assert auto != await state.compute_input_key(db_session, project_id, None)
+
+
+async def test_compute_input_key_follows_the_drawing_look_and_house_type(db_session: AsyncSession) -> None:
+    """Màu nhà theo hồ sơ hay loại nhà đổi → khoá đổi, kết quả cũ không bị dùng lại."""
+    project = await _project(db_session)
+    before = await state.compute_input_key(db_session, project.id, None)
+    drawing_set = await make_drawing_set(db_session, project=project, appearance={"source": "text", "frame": "dark"})
+    with_look = await state.compute_input_key(db_session, project.id, None)
+    drawing_set.appearance = {"source": "text", "frame": "wood"}
+    await db_session.flush()
+    other_look = await state.compute_input_key(db_session, project.id, None)
+    db_session.add(
+        ProjectSettingsRow(
+            project_id=project.id,
+            revision=1,
+            building_type="mixed",
+            length_unit="mm",
+            snap_tolerance_mm=50,
+            confidence_threshold=Decimal("0.75"),
+            default_scale_mm_per_px=Decimal(1),
+            house_type="biet-thu",
+            last_writer_id="usr_x",
+            last_body_sha256="0" * 64,
+        )
+    )
+    await db_session.flush()
+    assert len({before, with_look, other_look, await state.compute_input_key(db_session, project.id, None)}) == 4
 
 
 async def test_enqueue_auto_queues_once_and_skips_when_not_allowed(

@@ -14,21 +14,27 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from apps.api.design_director import state
+from apps.api.design_director.settings import reset_design_director_settings_cache
 from apps.worker.design_director import tasks
 from apps.worker.design_director.run import DesignInputs, direct_concept
-from apps.worker.design_director.tasks import fail_design_concept, load_inputs, read_profiles
-from apps.worker.design_director.tests.test_run import concept_answer
-from packages.genai import GENAI_UNAVAILABLE, GenAIError
+from apps.worker.design_director.tasks import fail_design_concept, load_inputs, open_genai, read_profiles
+from apps.worker.design_director.tests.test_run import LOOK, concept_answer
+from packages.db.models.drawing_sets import DrawingSetRow
+from packages.db.models.projects import Project
+from packages.genai import GENAI_UNAVAILABLE, ApiKeyGemini, GenAIError
 from packages.messaging.tasks import TASK_TIMEOUT
+from packages.storage.keys import drawing_set_page
 from packages.storage.local import LocalDiskStorage
 from packages.testing.factories.auth import make_user
 from packages.testing.factories.design_concept import make_design_concept
+from packages.testing.factories.drawing_sets import make_drawing_set, make_set_file
 from packages.testing.factories.floors import make_floor
 from packages.testing.factories.library import make_library_item
 from packages.testing.factories.projects import make_project
 from packages.testing.factories.spatial import make_floor_document
 from packages.testing.fixtures.clock import FakeClock
 from packages.testing.fixtures.genai import FakeGenAI
+from packages.vision.appearance.tests.synthetic import cover_page_png
 
 Maker = async_sessionmaker[AsyncSession]
 
@@ -83,21 +89,59 @@ async def test_load_inputs_reads_floors_library_profiles(
     assert loaded.previews["wc-pub"][:4] == b"\x89PNG"
 
 
+async def test_load_inputs_reads_the_drawing_set_look_and_cover(
+    db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, tmp_path: Path
+) -> None:
+    """Màu nhà và ảnh phối cảnh lấy của bộ mới nhất có kết quả; màu chỉ từ chữ, hay bộ không còn tệp → không ảnh bìa."""
+    project_id, path = await _seed(db_sessionmaker, local_storage, fake_clock, tmp_path)
+    look = {"source": "both", "wallColor": "#e2c9aa"}
+    async with db_sessionmaker() as db:
+        project = await db.get_one(Project, project_id)
+        drawing_set = await make_drawing_set(db, project=project, status="confirmed", appearance=look)
+        blank = await make_set_file(db, drawing_set=drawing_set, ord=0, status="complete")
+        cover = await make_set_file(db, drawing_set=drawing_set, ord=1, status="complete")
+        await db.commit()
+    for file_id, data in ((blank.id, b"hong"), (cover.id, cover_page_png())):
+        key = drawing_set_page(project_id, drawing_set.id, file_id, 0)
+        await local_storage.put(key, data, content_type="image/png", max_bytes=len(data))
+
+    async def load() -> DesignInputs:
+        """Nạp lại đầu vào của dự án."""
+        return await load_inputs(db_sessionmaker, local_storage, project_id, None, profiles_path=path)
+
+    loaded = await load()
+    assert loaded.document_look == look
+    assert loaded.house_type is None
+    assert loaded.cover_photo is not None
+    assert loaded.cover_photo[:3] == b"\xff\xd8\xff"
+
+    async with db_sessionmaker() as db:
+        await db.execute(text("DELETE FROM drawing_set_files"))
+        await db.commit()
+    assert (await load()).cover_photo is None
+    async with db_sessionmaker() as db:
+        row = await db.get_one(DrawingSetRow, drawing_set.id)
+        row.appearance = {"source": "text", "wallColor": "#e2c9aa"}
+        await db.commit()
+    assert (await load()).cover_photo is None
+
+
 async def test_run_design_concept__J01(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock, tmp_path: Path
 ) -> None:
-    """queued → running → done với `result`/`usage`; dự án không phòng nên chỉ một lượt gọi AI."""
+    """queued → running → done với `result`/`usage`; dự án không phòng nên chỉ lượt concept và lượt mặt ngoài."""
     project_id, path = await _seed(db_sessionmaker, local_storage, fake_clock, tmp_path)
     concept_id = await _concept(db_sessionmaker, project_id, style_id="rustic")
-    genai = FakeGenAI().queue(concept_answer())
+    genai = FakeGenAI().queue(concept_answer(), LOOK)
     load = partial(load_inputs, db_sessionmaker, local_storage, profiles_path=path)
     await direct_concept(db_sessionmaker, concept_id=concept_id, load=load, genai=genai)
     row = await _row(db_sessionmaker, concept_id)
     assert (row["status"], row["style_id"], row["failure_code"]) == ("done", "rustic", None)
     assert row["result"]["baseStyle"] == "go-am"
     assert row["result"]["additions"] == []
-    assert row["usage"]["calls"] == 1
-    assert len(genai.calls) == 1
+    assert row["result"]["look"] == LOOK
+    assert row["usage"]["calls"] == 2
+    assert len(genai.calls) == 2
 
 
 async def test_run_design_concept__J06(db_sessionmaker: Maker, tmp_path: Path) -> None:
@@ -142,10 +186,19 @@ async def test_failures_write_codes(db_sessionmaker: Maker, tmp_path: Path) -> N
             await db.commit()
         return await load(project, style)
 
-    genai = FakeGenAI().queue(concept_answer())
+    genai = FakeGenAI().queue(concept_answer(), LOOK)
     await direct_concept(db_sessionmaker, concept_id=stalled, load=load_then_stall, genai=genai)
     row = await _row(db_sessionmaker, stalled)
     assert (row["status"], row["failure_code"]) == ("failed", state.DESIGN_DIRECTOR_STALLED)
+
+
+@pytest.mark.parametrize("switch", ["DESIGN_DIRECTOR_ENABLED", "DESIGN_DIRECTOR_DISCLOSURE_ACK"])
+def test_open_genai_rechecks_the_switches(scene_photo_on: None, monkeypatch: pytest.MonkeyPatch, switch: str) -> None:
+    """Có khoá mà công tắc hay cờ thông báo tắt sau khi lượt đã xếp hàng → không có cổng AI, không gửi gì tới Google."""
+    assert isinstance(open_genai(), ApiKeyGemini)
+    monkeypatch.setenv(switch, "false")
+    reset_design_director_settings_cache()
+    assert open_genai() is None
 
 
 async def test_fail_design_concept_maps_codes(db_sessionmaker: Maker) -> None:

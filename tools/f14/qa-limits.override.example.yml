@@ -22,10 +22,9 @@ services:
   worker: { restart: unless-stopped }
   beat: { restart: unless-stopped }
   # SegFormer-B2 (seg-b2-colab-v2, 2026-10-22): hộp cát đánh giá trần mặc định 4 GiB RLIMIT_AS → ORT hỏng cấp 768 MiB.
-  # Lượt chấm B2 dùng ~5,2 GiB cả container → nâng trần 6g của base.yml.
+  # Lượt chấm B2 dùng ~5,2 GiB cả container, dưới trần 8g của base.yml (12g cũ vượt máy ảo Docker 11,5 GiB: vô tác dụng).
   ml:
     restart: unless-stopped
-    mem_limit: 12g
     environment:
       ML_EVAL_MAX_BYTES: "17179869184"
   web: { restart: unless-stopped }

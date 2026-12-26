@@ -13,7 +13,13 @@ from typing import cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.worker.pipeline_orchestrate.dispatch import DISPATCH_ORDER, INFER_TASKS, is_multistorey, queue_infer
+from apps.worker.pipeline_orchestrate.dispatch import (
+    DISPATCH_ORDER,
+    INFER_TASKS,
+    is_multistorey,
+    queue_infer,
+    storey_place,
+)
 from apps.worker.pipeline_orchestrate.keys import run_prefix
 from apps.worker.pipeline_orchestrate.pins import RunPins
 from apps.worker.pipeline_orchestrate.tests._helpers import LEVEL_ID, ML_QUEUE
@@ -189,3 +195,23 @@ async def test_is_multistorey_counts_live_non_section_floors(
 async def test_is_multistorey_unknown_floor_is_false(db_session: AsyncSession) -> None:
     """`floor_pk` không có dòng → không đếm được tầng nào → `False`, không ném."""
     assert await is_multistorey(db_session, -1) is False
+
+
+async def test_storey_place_finds_the_ground_and_the_top_floor(db_session: AsyncSession) -> None:
+    """Hầm cốt âm, trệt, tầng 2, mặt cắt cao hơn mọi tầng: trệt là cốt 0, trên cùng là tầng 2 (NO-1147, NO-1153)."""
+    project = await make_project(db_session, owner=await make_user(db_session))
+    floors = [await make_floor(db_session, project=project) for _ in range(4)]
+    for floor, elevation in zip(floors, (3600, -3000, 0, 9000), strict=True):
+        floor.elevation_mm = elevation
+    floors[3].is_section = True
+    await db_session.flush()
+    places = [await storey_place(db_session, floor.pk) for floor in floors]
+    assert places == [(False, True), (False, False), (True, False), (False, False)]
+
+
+async def test_storey_place_of_a_single_or_unknown_floor_is_nowhere(db_session: AsyncSession) -> None:
+    """Căn hộ một tầng, tầng không có dòng: không trệt, không trên cùng."""
+    project = await make_project(db_session, owner=await make_user(db_session))
+    only = await make_floor(db_session, project=project)
+    assert await storey_place(db_session, only.pk) == (False, False)
+    assert await storey_place(db_session, -1) == (False, False)

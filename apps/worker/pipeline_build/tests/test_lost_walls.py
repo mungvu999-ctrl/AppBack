@@ -165,3 +165,23 @@ def test_solid_pier_stays_a_wall_already_read() -> None:
     ink[500:544, 300:401] = True
     (rail,) = lost_walls(ink, ink, (*HOUSE, pier), (), MM)
     assert rail.end.x <= 302
+
+
+@pytest.mark.parametrize("vertical", [False, True], ids=["ngang", "doc"])
+def test_short_side_of_a_balcony_joins_the_house_and_its_front_rail(vertical: bool) -> None:
+    """Hông ban công 0,6 m (moi4): ngắn hơn lan can thường, nhưng hai đầu chạm tường nhà và lan can trước."""
+    ink = _page()
+    ink[709:757, 400:403] = True
+    ink[709:757, 406:409] = True
+    front = _wall(300, 760, 700, 760, 9)
+    house = (*HOUSE, _wall(100, 700, 700, 700))
+    walls: tuple[WallPx, ...] = (*house, front)
+    if vertical:
+        ink = ink.T
+        walls = tuple(_wall(w.start.y, w.start.x, w.end.y, w.end.x, w.thickness_px) for w in walls)
+    (side,) = lost_walls(ink, ink, walls, (), MM)
+    ends = [(side.start.x, side.start.y), (side.end.x, side.end.y)]
+    middle = sorted(point[0 if not vertical else 1] for point in ends)
+    assert middle == pytest.approx([404.5, 404.5], abs=2)
+    loose = tuple(w for w in walls if w.thickness_px != 9)
+    assert lost_walls(ink, ink, loose, (), MM) == []

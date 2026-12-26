@@ -1274,3 +1274,31 @@ def test_assemble_drawing_sets_runs_every_step_when_one_raises(monkeypatch: pyte
     with pytest.raises(TypeError, match=broken):
         jobs.assemble_drawing_sets()
     assert calls == ["assemble", "stack", "lower"]
+
+
+@pytest.mark.parametrize(("code", "again"), [("BUILT", 1), ("NO_LOWER_ROOF", 0)])
+def test_assemble_drawing_sets_restacks_after_writing_a_lower_roof(
+    monkeypatch: pytest.MonkeyPatch, code: str, again: int
+) -> None:
+    """Mái tầng thấp vừa ghi làm độ dời vừa lưu thành cũ → chồng lại trong cùng chu kỳ; không ghi mái thì thôi."""
+    calls: list[str] = []
+
+    async def stack(*_: object) -> Counter[str]:
+        """Bước chồng tầng giả."""
+        calls.append("stack")
+        return Counter()
+
+    async def quiet(*_: object) -> Counter[str]:
+        """Bước ráp mái chính giả, không có việc."""
+        return Counter()
+
+    async def lower(*_: object) -> Counter[str]:
+        """Bước mái tầng thấp giả, trả một tầng mang mã `code`."""
+        calls.append("lower")
+        return Counter({code: 1})
+
+    monkeypatch.setattr(jobs, "worker_sessionmaker", lambda: None)
+    for attr, run in (("assemble_sets", quiet), ("stack_sets", stack), ("roof_lower_floors", lower)):
+        monkeypatch.setattr(jobs, attr, run)
+    jobs.assemble_drawing_sets()
+    assert calls == ["stack", "lower"] + ["stack"] * again

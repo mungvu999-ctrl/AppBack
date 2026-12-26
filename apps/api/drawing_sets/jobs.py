@@ -335,6 +335,8 @@ async def assemble_drawing_sets() -> None:
     Chồng tầng chạy sau mái: lỗi của nó không chặn mái của chu kỳ này, và mái ghi xong trước nên `revision` nó lưu đã
     tính cả lượt ghi mái. Mái tầng thấp chạy sau cùng vì đọc kết quả chồng tầng vừa lưu. Lỗi của một bước không bỏ
     đói bước sau (`finally`, review PR 147 finding 1): bước sau vẫn chạy, rồi lỗi nổi lên (R-16).
+    Mái tầng thấp vừa ghi làm `revision` tầng dưới tăng, độ dời vừa lưu thành cũ: chồng lại ngay, không thì trang 3D mở
+    trong chu kỳ này thấy hai tầng lệch nhau (can04 lệch 2 m).
     """
     sessionmaker = worker_sessionmaker()
     try:
@@ -350,3 +352,5 @@ async def assemble_drawing_sets() -> None:
             lowered = await roof_lower_floors(sessionmaker, SystemClock())
             if lowered:
                 _log.info("drawing_sets_lower_roofs", extra={"floors": dict(lowered)})
+            if lowered["BUILT"]:
+                await stack_sets(sessionmaker)

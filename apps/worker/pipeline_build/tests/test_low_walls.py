@@ -612,3 +612,71 @@ def test_sliding_door_on_a_parapet_is_a_gate_only_on_the_ground_floor(ground: bo
     built = _settle(_layer(_yard("sân thượng"), openings=[gate]), texts, _page(_HOUSE[:2]))
     assert _heights(built)["DUOI"] < 2000
     assert [item.id for item in built.openings] == ([gate.id] if ground else [])
+
+
+def _loggias(split: Wall, second: Room | None = None) -> SpatialLayer:
+    """Nhà và hai lô gia cạnh nhau, vách `split` ở giữa; `second` thay phòng bên phải."""
+    left = _room("lô gia", (110, 4110), (2890, 6890), "loggia")
+    right = second or _room("lô gia 2", (3110, 4110), (5890, 6890), "loggia")
+    return SpatialLayer(walls=(*_HOUSE, split), openings=(), rooms=(_INSIDE, left, right), furniture=())
+
+
+@pytest.mark.parametrize(("pen", "height"), [(4, RAILING_MM), (6, DEFAULT_WALL_HEIGHT_MM)])
+@pytest.mark.parametrize("shaft", [False, True], ids=["lo_gia", "hop_ky_thuat"])
+def test_fine_pen_between_two_outdoor_strips_is_a_railing(shaft: bool, pen: int, height: int) -> None:
+    """Vách giữa hai lô gia (can07), hay giữa lô gia và bồn cây máy gọi là hộp kỹ thuật: nét bút lan can thì thấp."""
+    split = _wall("NGAN", (3000, 4000), (3000, 7000))
+    strip = _room("hộp kỹ thuật", (3110, 4110), (5890, 6890), "utility") if shaft else None
+    texts = [_text("BAN CÔNG", (1500, 5500)), *([] if shaft else [_text("LÔ GIA", (4500, 5500))])]
+    built = _settle(_loggias(split, strip), texts, _pen_page(dict.fromkeys(_HOUSE, 6) | {split: pen}))
+    assert _heights(built)["NGAN"] == height
+
+
+def test_shaft_named_on_the_drawing_keeps_its_wall() -> None:
+    """Chữ HỘP KỸ THUẬT in trên bản vẽ là hộp kỹ thuật thật: vách của nó xây kín."""
+    split = _wall("NGAN", (3000, 4000), (3000, 7000))
+    strip = _room("hộp kỹ thuật", (3110, 4110), (5890, 6890), "utility")
+    texts = [_text("BAN CÔNG", (1500, 5500)), _text("HỘP KỸ THUẬT", (4500, 5500))]
+    built = _settle(_loggias(split, strip), texts, _pen_page(dict.fromkeys(_HOUSE, 6) | {split: 4}))
+    assert _heights(built)["NGAN"] == DEFAULT_WALL_HEIGHT_MM
+
+
+def test_fence_word_in_a_strip_makes_it_a_yard() -> None:
+    """Dải trước nhà máy gọi là phòng tắm mà có chữ RÀO SẮT (anh14): tường ngoài của dải là rào thấp."""
+    walls = (*_HOUSE[:4], _wall("DUOI", (0, 7000), (6000, 7000), thick=110))
+    layer = _layer(_yard("phòng tắm", "bathroom"), walls)
+    assert _heights(_settle(layer))["DUOI"] == DEFAULT_WALL_HEIGHT_MM
+    assert _heights(_settle(layer, [_text("RÀO SẮT SƠN ĐEN", (3000, 5500))]))["DUOI"] == RAILING_MM
+
+
+def test_glass_thin_rail_beside_stairs_needs_no_pen() -> None:
+    """Tay vịn mảnh hơn mọi vách xây (hai nét dính nhau, không đo được cỡ bút) cạnh thang vẫn là lan can."""
+    split = _wall("NGAN", (3000, 4000), (3000, 7000), thick=60)
+    rooms = (
+        _INSIDE,
+        _room("phòng khách", (110, 4110), (2890, 6890), "livingRoom"),
+        _room("hành lang", (3110, 4110), (5890, 6890), "corridor"),
+    )
+    layer = SpatialLayer(walls=(*_HOUSE, split), openings=(), rooms=rooms, furniture=(_stair((1500, 5500)),))
+    assert _heights(_settle(layer, page=_page(_HOUSE, (split,))))["NGAN"] == RAILING_MM
+
+
+@pytest.mark.parametrize(("thick", "height"), [(60, RAILING_MM), (220, DEFAULT_WALL_HEIGHT_MM)])
+def test_short_piece_outside_every_room_is_low_only_when_thin(thick: int, height: int) -> None:
+    """Mẩu 0,5 m ngoài mọi phòng trên tầng trệt: mảnh hơn mọi vách xây là đầu lan can hiên (1100, không phải rào)."""
+    piece = _wall("MAU", (6000, 7000), (6500, 7000), thick=thick)
+    layer = _layer(_yard("sân vườn"), (*_HOUSE, piece))
+    assert _heights(_settle(layer, page=_page((*_HOUSE, piece)), storey="+-0.000"))["MAU"] == height
+
+
+def test_project_says_ground_floor_when_the_level_mark_is_unreadable() -> None:
+    """Không đọc được chữ ±0.000 (NO-1153): dự án báo tầng trệt thì cổng lùa trên rào vẫn được giữ."""
+    gate = _opening("CONG", "DUOI", 2000).model_copy(update={"swing": "sliding"})
+    layer = _layer(_yard("sân thượng"), openings=[gate])
+    texts = [_text("SÂN THƯỢNG", (3000, 5500)), _text("+3.300", (-1500, -1500))]
+    clock = FakeClock(start=datetime(2026, 1, 1, tzinfo=UTC))
+    for ground in (True, False):
+        built = settle_low_walls(
+            layer, texts=texts, page=_page(_HOUSE[:2]), scaling=Scaling(_SCALE, _SCALE), clock=clock, ground=ground
+        )
+        assert bool(built.openings) is ground

@@ -154,6 +154,25 @@ def test_build_walls__short_piece_near_main_box(piece: WallPx, kept: bool, fake_
     assert (4 in result.input_to_wall) is kept
 
 
+@pytest.mark.parametrize("beside", [2, 1, 0])
+def test_build_walls__short_pier_between_two_doors_kept(beside: int, fake_clock: FakeClock) -> None:
+    """Trụ 0,43 m thẳng hàng tường, xa hộp căn (can03 T2): kẹp giữa hai cửa thì giữ, thiếu một cửa là nét gióng."""
+    walls = [*_room(2000, 2000, 12000, 10000), wall_px(13100, 10000, 13530, 10000)]
+    spans = [(12100, 13100), (13530, 14530)][:beside]
+    result = build_walls(
+        walls,
+        [
+            DetectionPx(label="door", box=BoxPx(x_min=a, y_min=9890, x_max=b, y_max=10110), confidence=0.8)
+            for a, b in spans
+        ],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(1.0, 1.0),
+        clock=fake_clock,
+        dropped=Counter(),
+    )
+    assert (4 in result.input_to_wall) == (beside == 2)
+
+
 @pytest.mark.parametrize(
     ("label", "confidence", "kept"), [("door", 0.88, True), ("door", 0.5, False), ("window", 0.9, False)]
 )

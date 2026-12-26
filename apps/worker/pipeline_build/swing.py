@@ -72,6 +72,12 @@ MAX_TRACK_BUSY: Final = 0.5
 MIN_ROW_HIT: Final = 0.05
 """Lối thông: hàng điểm ảnh nào trong bề dày tường cũng trống (≤ 5 % là nhiễu nén ảnh)."""
 
+_LEAF_WHOLE: Final = 0.95
+"""Nét cánh là nét liền: phủ ≥ 95 % điểm mẫu; nét đứt bậc thang phủ tới 88 %."""
+
+_OUTLINE_PAD: Final = 0.4
+"""Nét bao tường nhô khỏi mặt nạ mô hình chừng 40 % nửa bề dày tường."""
+
 PANEL_REACH: Final = 0.15
 MIN_PANEL_HIT: Final = 0.35
 """Cửa lùa treo ngoài mặt tường: nét song song tường, cách mặt tường ≤ 0,15 bề rộng khe, phủ ≥ 35 % khe (tấm mở hé)."""
@@ -270,11 +276,29 @@ def is_passage(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
     return _is_blank(whole, a, b, half_thickness)
 
 
+def _clear_of_walls(
+    page: PageRaster, ink: NDArray[np.bool_], gap: _Gap, box: tuple[int, int, int, int]
+) -> NDArray[np.bool_]:
+    """`ink` trừ nét bao của tường: mặt nạ mô hình chỉ phủ tới giữa nét bao, phần còn lại của tường ngang ngay má khe
+    trông như một cánh cửa."""
+    x0, y0, x1, y1 = box
+    size = 2 * max(1, round(gap.half * _OUTLINE_PAD)) + 1
+    bodies = cv2.dilate(page.walls[y0:y1, x0:x1].astype(np.uint8), np.ones((size, size), np.uint8))
+    return np.asarray(ink & (bodies == 0))
+
+
+def _leaf_line(ink: NDArray[np.bool_], gap: _Gap, along: float, side: int) -> bool:
+    """Tại `along` có một nét liền vuông góc tường dài cỡ cánh cửa về phía `side`; nét đứt là bậc thang, mái trên."""
+    depths = np.linspace(_LEAF_FROM, 0.75, 24) * gap.width
+    return _hit(ink, gap.origin, np.array([gap.at(along, side * (gap.half + d)) for d in depths])) >= _LEAF_WHOLE
+
+
 def _is_blank(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
     """Khe không có nét cửa nào trên `page.gray`.
 
-    Có nét cửa: nét cánh (≥ `MIN_LEAF_HIT`); nét gần cả hai má khe ở một phía tường (cánh ở má này, cung ở má kia: hộp
-    cửa hẹp hơn khe làm lệch cung mẫu); tấm lùa treo sát mặt tường (≥ `MIN_PANEL_HIT` bề rộng); nét trong bề dày tường.
+    Có nét cửa: nét cánh (≥ `MIN_LEAF_HIT`); nét gần cả hai má khe ở một phía tường mà một nét là cánh (cánh ở má này,
+    cung ở má kia: hộp cửa hẹp hơn khe làm lệch cung mẫu), không kể nét bao tường ngang và chữ cạnh khe; tấm lùa treo
+    sát mặt tường (≥ `MIN_PANEL_HIT` bề rộng); nét trong bề dày tường.
     """
     framed = _frame(page, a, b, half_thickness)
     if framed is None or page.gray.shape != page.walls.shape:
@@ -283,9 +307,12 @@ def _is_blank(page: PageRaster, a: Vec, b: Vec, half_thickness: float) -> bool:
     ink, near = _ink(page, box, 1), np.linspace(-0.2, 0.25, 24) * gap.width
     if any(score[1] >= MIN_LEAF_HIT for score in _single_scores(ink, gap)):
         return False
-    for depth in (gap.half + 0.3 * gap.width, -gap.half - 0.3 * gap.width):
-        jambs = (near, gap.width - near)
-        if all(_hit(ink, gap.origin, np.array([gap.at(t, depth) for t in jamb])) > 0 for jamb in jambs):
+    clear = _clear_of_walls(page, ink, gap, box)
+    jambs = (near, gap.width - near)
+    for side in (1, -1):
+        depth = side * (gap.half + 0.3 * gap.width)
+        both = all(_hit(clear, gap.origin, np.array([gap.at(t, depth) for t in jamb])) > 0 for jamb in jambs)
+        if both and any(_leaf_line(clear, gap, t, side) for jamb in jambs for t in jamb):
             return False
     along = np.linspace(0.08, 0.92, max(16, round(gap.width))) * gap.width
     for depth in np.arange(gap.half, gap.half + PANEL_REACH * gap.width):

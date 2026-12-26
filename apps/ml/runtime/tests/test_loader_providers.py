@@ -106,6 +106,13 @@ def test_cuda_session_turns_tf32_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert seen[0] == (["CUDAExecutionProvider", "CPUExecutionProvider"], [{"use_tf32": "0"}, {}])
 
 
+@pytest.mark.parametrize("providers", [CPU_PROVIDERS, CUDA_PROVIDERS])
+def test_session_does_not_keep_cpu_arena(providers: tuple[str, ...]) -> None:
+    """NO-1150: phiên không giữ arena CPU, kể cả phiên xin CUDA (nút rơi về CPU vẫn cấp phát trên RAM máy)."""
+    session = loader._session(add_model().SerializeToString(), 1, providers)
+    assert session.get_session_options().enable_cpu_mem_arena is False
+
+
 @pytest.mark.gpu
 def test_real_gpu_session_uses_cuda() -> None:
     """Ảnh `ml` cuda trên máy có GPU: phiên ưu tiên `CUDAExecutionProvider`."""

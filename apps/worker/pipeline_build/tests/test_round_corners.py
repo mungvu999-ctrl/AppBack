@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from apps.worker.pipeline_build.round_corners import round_corners, tie_ends
+from apps.worker.pipeline_build.round_corners import _Corner, _walls, round_corners, tie_ends
 from packages.domain.spatial.arc import arc_points
 from packages.ml_contracts.artifacts import PointPx, WallPx
 
@@ -158,3 +158,11 @@ def test_corner_away_from_the_house_is_not_a_rail() -> None:
     """Khung bo góc vẽ rời (khung tên, chú thích) không có cạnh nào chạy về nhà."""
     far = _wall(20, 20, 20, 170, 17)
     assert round_corners(_rounded(), (far,), MM) == ([far], [])
+
+
+def test_piece_that_shrinks_to_a_point_on_the_page_edge_is_left_out() -> None:
+    """Cạnh góc bo nằm trọn ngoài mép trang co về một điểm sau khi kẹp (NO-1155): không thành tường dài 0."""
+    near = np.zeros((60, 60), np.bool_)
+    built = _walls(_Corner(x=30.0, y=30.0, right=1, down=1, radius=53.0, thick=6.0), near, 5.0)
+    assert built
+    assert all((w.start.x, w.start.y) != (w.end.x, w.end.y) for w in built)

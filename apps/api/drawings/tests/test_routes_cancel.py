@@ -276,3 +276,42 @@ async def test_cancelled_upload_can_be_rerun_from_the_original(
 
     assert rerun.status_code == 200, rerun.text
     assert [status for _, status, _ in await _runs(db_sessionmaker, upload_id)] == ["failed", "pending"]
+
+
+async def test_cancel_after_the_layer_is_saved_lets_the_run_finish(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    flags: SyncRedis,
+    sync_bus_reset: None,
+) -> None:
+    """NO-1190: lượt ở `qualityCheck` đã lưu lớp AI → 200 `running`, lượt và dòng đếm giữ nguyên, không cắm cờ huỷ;
+    gỡ bản vẽ (xoá luôn lớp) thì vẫn huỷ được lượt đó."""
+    stage = await make_stage(db_session)
+    upload_id = await _live_upload(api_client, stage)
+    async with db_sessionmaker() as session:
+        await session.execute(
+            update(PipelineRunRow)
+            .where(PipelineRunRow.upload_id == upload_id)
+            .values(status="running", current_step="qualityCheck")
+        )
+        await session.commit()
+    before = await _summary_state(db_sessionmaker, stage)
+
+    response = await api_client.post(cancel_path(stage.project_id, upload_id), headers=stage.headers)
+
+    assert response.status_code == 200, response.text
+    wire = response.json()
+    assert (wire["status"], wire["step"]) == ("running", "qualityCheck")
+    assert "error" not in wire
+    [(run_id, status, code)] = await _runs(db_sessionmaker, upload_id)
+    assert (status, code) == ("running", None)
+    assert flags.exists(cancel_key(run_id)) == 0
+    assert await _summary_state(db_sessionmaker, stage) == before
+
+    removed = await api_client.delete(
+        f"/api/projects/{stage.project_id}/floors/{stage.level_id}/drawing", headers=stage.headers
+    )
+    assert removed.status_code == 204, removed.text
+    assert await _runs(db_sessionmaker, upload_id) == [(run_id, "failed", CANCELLED)]
+    assert await _summary_state(db_sessionmaker, stage) == (False, "none")

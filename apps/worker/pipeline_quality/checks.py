@@ -17,6 +17,8 @@ from shapely import LineString, Point, Polygon, STRtree
 from apps.worker.pipeline_build.build import AreaLabel
 from apps.worker.pipeline_build.clusters import Box, grow_region, wall_clusters
 from apps.worker.pipeline_build.constants import FAR_CLUSTER_LENGTH_SHARE
+from apps.worker.pipeline_build.low_walls import FENCE_MM
+from packages.domain.drawing_set.titles import parse_title
 from packages.domain.spatial.area import clear_area_m2
 from packages.domain.spatial.model import Room, SpatialLayer, Wall
 
@@ -379,6 +381,20 @@ def _room_usage_unknown(rooms: Sequence[Room]) -> GeometryCheck | None:
     return GeometryCheck("ROOM_USAGE_UNKNOWN", critical, {"share": round(share, 3)})
 
 
+def _no_rooms(layer: SpatialLayer, floor_name: str) -> GeometryCheck | None:
+    """`NO_ROOMS` (NO-1185): có tường mà không dựng được phòng nào → chặn; mọi kiểm theo phòng đều im ở tầng đó.
+
+    Tầng vốn không có phòng thì bỏ qua: tên tầng là mái hay sân thượng (đọc như tên hình), hoặc mọi tường đều là tường
+    thấp (lan can, tường rào). Tầng mặt cắt đóng lượt trước bước này nên không tới đây.
+    """
+    if layer.rooms or all(wall.height_mm <= FENCE_MM for wall in layer.walls):
+        return None
+    title = parse_title(floor_name) or parse_title(f"MẶT BẰNG {floor_name}")  # "Terrace" trơ không nêu loại hình
+    if title is not None and (title.kind == "roof" or title.storey == "roof_terrace"):
+        return None
+    return GeometryCheck("NO_ROOMS", True, {"walls": len(layer.walls)})
+
+
 def _rotated_plan(label_orientation: Mapping[str, int]) -> GeometryCheck | None:
     """Phần lớn nhãn chữ đọc dọc → trang xoay 90°; chỉ báo, không chặn (mô hình dựng vẫn đúng hình)."""
     vertical, horizontal = label_orientation.get("vertical", 0), label_orientation.get("horizontal", 0)
@@ -451,11 +467,13 @@ def geometry_checks(
     area_notes: Sequence[float] = (),
     area_labels: Sequence[AreaLabel] = (),
     text_shape: Mapping[str, int] | None = None,
+    floor_name: str = "",
 ) -> tuple[GeometryCheck, ...]:
     """Mọi kiểm hình học đã bật, thứ tự cố định; `scale_basis` (của `layer.json`, vắng = không rõ) đặt dải sai số
     tỉ lệ cho `MULTIPLE_PLANS` và `OPENING_SIZE_IMPLAUSIBLE`, `label_orientation` (cũng của `layer.json`) cho
     `ROTATED_PLAN`, `area_notes` (cũng của `layer.json`) cho `AREA_TEXT_MISMATCH`, `area_labels` (cũng của
-    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`, `text_shape` (cũng của `layer.json`) cho `NOT_A_FLOOR_PLAN_LIKELY`."""
+    `layer.json`) cho `ROOM_AREA_TEXT_MISMATCH`, `text_shape` (cũng của `layer.json`) cho `NOT_A_FLOOR_PLAN_LIKELY`,
+    `floor_name` (tên tầng của dự án) cho `NO_ROOMS`."""
     walls = layer.walls
     lines = [_line(wall) for wall in walls]
     found = (
@@ -469,5 +487,6 @@ def geometry_checks(
         _opening_size_implausible(layer, scale_basis),
         _room_area_text_mismatch(layer, area_labels, scale_basis),
         _not_a_floor_plan_likely(layer, text_shape or {}),
+        _no_rooms(layer, floor_name),
     )
     return tuple(check for check in found if check is not None)

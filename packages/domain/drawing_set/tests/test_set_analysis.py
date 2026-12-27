@@ -320,6 +320,26 @@ def test_plan_without_storey_in_title_is_asked() -> None:
     assert "STOREY_UNSURE" in guess.machine["questions"]
 
 
+def test_title_naming_many_storeys_is_asked_with_the_reason() -> None:
+    """NO-1182: "MẶT BẰNG TẦNG 2-4" hỏi `STOREY_UNSURE` và lưu `manyStoreys`; tên một tầng thì không có khoá."""
+    one, many = guess_views([plan_page("MẶT BẰNG TẦNG 1"), plan_page("MẶT BẰNG TẦNG 2-4")])
+    assert "STOREY_UNSURE" in many.machine["questions"]
+    assert many.machine["manyStoreys"] is True
+    assert "manyStoreys" not in one.machine
+
+
+@pytest.mark.parametrize("context", [[], [plan_page("MẶT BẰNG TẦNG 1")]], ids=["unsure", "conflict"])
+def test_title_block_naming_many_storeys_is_asked_with_the_reason(context: list[PageReading]) -> None:
+    """NO-1182: tên "TẦNG 2-4" chỉ có ở khung tên, ngoài khung hình: vẫn hỏi kèm lý do, cả khi tầng đang bất đồng."""
+    pages = [*context, _bordered_page("san tang 2", "MẶT BẰNG TẦNG 2-4")]
+    many = next(guess for guess in guess_views(pages) if guess.page == len(context))
+    assert (many.kind, many.title_text) == ("plan", "MAT BANG TANG 2-4")
+    assert many.machine["questions"].count("STOREY_UNSURE") == 1
+    assert many.machine["manyStoreys"] is True
+    assert many.storey_confidence is not None
+    assert many.storey_confidence <= 0.7
+
+
 def test_duplicate_storey_asks_conflict_once() -> None:
     """Hai mặt bằng cùng tên tầng: câu hỏi tầng thêm vào, mã không lặp; `storeyQuestions` giữ câu hỏi gốc."""
     guesses = guess_views([plan_page("MẶT BẰNG TẦNG 2"), plan_page("MẶT BẰNG TẦNG 2")])

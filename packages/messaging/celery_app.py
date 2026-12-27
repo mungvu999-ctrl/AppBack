@@ -225,6 +225,17 @@ def send_task(name: str, payload: BaseModel, *, countdown: float | None = None) 
         raise DEPENDENCY_UNAVAILABLE.error(retry_after=DEPENDENCY_RETRY_AFTER) from exc
 
 
+def queue_has_worker(queue: str, *, timeout_s: float) -> bool:
+    """Có worker nào đang nghe `queue` trả lời trong `timeout_s` giây không (`inspect active_queues`).
+
+    Tiến trình chính của pool prefork trả lời, nên worker bận task dài vẫn tính là sống. Gọi chặn đủ `timeout_s`
+    (phải đợi mọi worker): việc nền gọi qua `asyncio.to_thread`. Một lượt im chưa chứng minh worker chết (mạng, máy
+    quá tải); người gọi phải đòi nhiều lượt liền. Broker hỏng → lỗi lan ra, không phải `False`.
+    """
+    replies = producer_app().control.inspect(timeout=timeout_s).active_queues() or {}
+    return any(entry["name"] == queue for queues in replies.values() for entry in queues)
+
+
 def send_periodic_now(name: str) -> None:
     """Chạy ngay một lượt của việc lịch `name` (khai bằng `@periodic`, không nhận đối số), ngoài nhịp beat.
 

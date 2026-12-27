@@ -28,7 +28,7 @@ from apps.worker.pipeline_orchestrate.start import run_pipeline_start
 from apps.worker.pipeline_steps import sweep as sweep_core
 from apps.worker.pipeline_steps.settings import reset_steps_settings_cache
 from apps.worker.pipeline_steps.step_done import run_pipeline_step_done
-from apps.worker.pipeline_steps.sweep import CPU_QUEUE, ML_QUEUE, run_stuck_pipeline_sweep
+from apps.worker.pipeline_steps.sweep import CPU_QUEUE, ML_MISSING_KEY, ML_QUEUE, run_stuck_pipeline_sweep
 from packages.core.clock import Clock
 from packages.core.ids import new_id
 from packages.core.object_keys import run_prefix as artifact_run_prefix
@@ -197,6 +197,8 @@ REQUEUE_AFTER_S: Final = 600
 BATCH: Final = 10
 REAL_LLEN_TIMEOUT_S: Final = sweep_core.LLEN_TIMEOUT_S
 """Trần `LLEN` thật của lõi, chụp lúc nạp module (trước mọi vá) — hai test hàng treo ghim lại số này."""
+ML_PING_TIMEOUT_S: Final = 0.5
+"""Hạn hỏi worker ML trong test (thật: 5 s)."""
 LLEN_WAIT_FACTOR: Final = 30
 """Hệ số nới `sweep.LLEN_TIMEOUT_S` trong `clean_queues` (NO-404): hạn chờ chống treo, không phải trần hiệu năng."""
 
@@ -343,12 +345,14 @@ def clean_queues(messaging_env: None, monkeypatch: pytest.MonkeyPatch) -> Iterat
     (nối nguội) có lúc quá 1 s, lõi coi hai hàng "còn việc" và test luật thấy hàng rỗng. Test này kiểm
     **luật**, không kiểm trần; trần thật do hai test hàng treo ở `test_sweep_rules.py` kiểm (ghim
     `REAL_LLEN_TIMEOUT_S`). Nhân chứ không thay, để hằng lõi về 0 vẫn làm đỏ test luật.
+    Lượt hỏi worker ML đợi đủ hạn khi không ai nghe hàng: rút còn `ML_PING_TIMEOUT_S` của tệp này để test nhanh.
     """
+    monkeypatch.setattr(sweep_core, "ML_PING_TIMEOUT_S", ML_PING_TIMEOUT_S)
     monkeypatch.setattr(sweep_core, "LLEN_TIMEOUT_S", REAL_LLEN_TIMEOUT_S * LLEN_WAIT_FACTOR)
     client = broker_redis_sync()
-    client.delete(ML_QUEUE, CPU_QUEUE)
+    client.delete(ML_QUEUE, CPU_QUEUE, ML_MISSING_KEY)
     yield client
-    client.delete(ML_QUEUE, CPU_QUEUE)
+    client.delete(ML_QUEUE, CPU_QUEUE, ML_MISSING_KEY)
 
 
 @pytest.fixture

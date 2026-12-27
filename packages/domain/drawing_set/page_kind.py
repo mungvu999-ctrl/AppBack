@@ -242,15 +242,15 @@ def _is_schedule(title: PickedTitle, texts: Sequence[OcrText]) -> bool:
 
 
 def _is_cover(texts: Sequence[OcrText]) -> bool:
-    """Bảng danh mục liệt kê nhiều số tờ (bao nhiêu chữ cũng được), hoặc trang ngắn có chữ bìa/mục lục/danh mục.
+    """Trang có bảng danh mục (`_index_table`, bao nhiêu chữ cũng được), hoặc trang ngắn có chữ bìa/mục lục/danh mục.
 
     Bìa thật có bảng danh mục dài 70-112 dòng, đông hơn `COVER_MAX_TEXTS`; tên các hình trong bảng từng bị chọn làm
     tên trang và chiếm chỗ mặt bằng thật (NO-1015)."""
-    folded = [fold(t.text) for t in texts]
-    if len({no for f in folded for no in _SHEET_NO.findall(f)}) >= COVER_MIN_SHEETS:
+    if _index_table(texts):
         return True
     if len(texts) > COVER_MAX_TEXTS:
         return False
+    folded = [fold(t.text) for t in texts]
     return any(_COVER_LINE.match(f) for f in folded) or _COVER.search(" | ".join(folded)) is not None
 
 

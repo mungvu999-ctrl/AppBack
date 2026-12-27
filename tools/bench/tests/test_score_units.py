@@ -18,6 +18,7 @@ from tools.bench.score.geometry import band, count_crit, inside, sample, seg_dis
 from tools.bench.score.openings import _host_length
 from tools.bench.score.reliability import _broken, has_nonfinite
 from tools.bench.score.verdict import finalize, is_silent, verdict_of
+from tools.bench.score.walls import _height_ok
 
 # Fixture `synth_root` dùng chung (luật cổng: chỉ một conftest.py ở gốc repo).
 pytest_plugins = ["tools.bench.tests.fixtures"]
@@ -58,6 +59,25 @@ def test_polygon_helpers() -> None:
     assert not inside((5, 2), sq)
     assert not self_cross(sq)
     assert self_cross([(0.0, 0.0), (4.0, 4.0), (4.0, 0.0), (0.0, 4.0)])
+
+
+@pytest.mark.parametrize(
+    ("kind", "height", "ok"),
+    [
+        ("envelope", 3300, True),
+        ("partition", 3300, True),
+        ("partition", 1100, True),
+        ("partition", 1800, True),
+        ("partition", 1801, False),
+        ("partition", 0, False),
+        ("envelope", 1100, False),
+        (None, 1100, False),
+    ],
+)
+def test_wall_height_accepts_low_partitions(kind: str | None, height: int, ok: bool) -> None:
+    """W3: chỉ tường ngăn cao tới 1800 được thấp hơn tầng; tường bao hay tường không rõ loại thì không (NO-1088)."""
+    wall = {"heightMm": height} if kind is None else {"heightMm": height, "kind": kind}
+    assert _height_ok(wall, 3300) is ok
 
 
 def test_verdict_rules() -> None:

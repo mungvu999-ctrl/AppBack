@@ -60,6 +60,7 @@ _COVER: Final = re.compile(
 )
 _COVER_LINE: Final = re.compile(r"^(?:BIA|COVER)$")  # cả dòng chỉ là "BÌA"
 _SHEET_NO: Final = re.compile(r"\b(?:KT|KC)[-. ]?(\d{2})\b")  # không nhận "D01", "S01": ký hiệu cửa
+_INDEX_ROW: Final = re.compile(r"(?:\d{1,3}\W+)?" + _SHEET_NO.pattern)  # dòng danh mục, số thứ tự ở đầu hay không
 
 _SCHEDULE: Final = re.compile(r"\bBANG THONG KE\b|\b(?:DOOR|WINDOW)S? SCHEDULE\b")
 _SIZE_HEADS: Final = (re.compile(r"RONG\b"), re.compile(r"CAO\b"))  # đầu cột rộng, cao của bảng thống kê cửa
@@ -205,7 +206,7 @@ def _index_table(texts: Sequence[OcrText]) -> bool:
     Mạnh hơn cả tên đã xác nhận, vì đầu cột "TÊN BẢN VẼ" của bảng bị đọc như nhãn khung tên rồi tự xác nhận tên hình
     đầu bảng (căn anh04, anh10: bìa thành mặt bằng tầng 1). Mặt bằng thật cũng dẫn nhiều số tờ chi tiết (DM-447: 7 số)
     nhưng rải khắp hình."""
-    cells = [(t.box[0], t.box[3] - t.box[1], m[1]) for t in texts if (m := _SHEET_NO.match(fold(t.text)))]
+    cells = [(t.box[0], t.box[3] - t.box[1], m[1]) for t in texts if (m := _INDEX_ROW.match(fold(t.text)))]
     return any(len({no for x, _, no in cells if abs(x - left) <= high}) >= COVER_MIN_SHEETS for left, high, _ in cells)
 
 

@@ -283,6 +283,16 @@ def test_drawing_index_beats_a_title_its_own_header_confirmed() -> None:
     assert classify_page([*spread, *filler(70)], SIZE, picked=unconfirmed).kind == "plan"
 
 
+@pytest.mark.parametrize("row", ["{0} KT-{0:02d} MAT BANG", "{0:02d}. KC-{0:02d} CHI TIET", "{0} | KT {0:02d}"])
+def test_drawing_index_rows_may_start_with_a_row_number(row: str) -> None:
+    """OCR gộp cột số thứ tự vào dòng ("1 KT-01 MAT BANG…"): vẫn là bìa; cùng chữ ấy rải trên hình thì không."""
+    unconfirmed = PickedTitle("MAT BANG TANG 1", "title_block", 0.6)
+    table = [line(row.format(i), 200, 300 + 40 * i, 700, 325 + 40 * i) for i in range(1, 13)]
+    assert classify_page([*table, *filler(70)], SIZE, picked=unconfirmed).kind == "cover"
+    spread = [line(row.format(i), 200 * i, 300, 200 * i + 150, 325) for i in range(1, 13)]
+    assert classify_page([*spread, *filler(70)], SIZE, picked=unconfirmed).kind == "plan"
+
+
 def schedule(sizes: int, *extra: str) -> list[Ocr]:
     """Tờ bảng thống kê cửa: tên bảng, `sizes` ô kích thước, và chữ thêm."""
     cells = [line(f"{900 + 100 * i} x 2200", 700, 300 + 40 * i, 860, 325 + 40 * i) for i in range(sizes)]

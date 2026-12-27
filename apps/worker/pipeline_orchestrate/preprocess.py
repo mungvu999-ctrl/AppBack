@@ -21,7 +21,7 @@ from apps.api.drawings.drawings import new_page_key
 from apps.api.quality.assessments import AssessmentRow, Corners
 from apps.worker.pipeline_orchestrate.settings import OrchestrateSettings
 from packages.core.clock import Clock
-from packages.core.error_codes import FILE_TYPE_MISMATCH, IMAGE_TOO_LARGE
+from packages.core.error_codes import FILE_TYPE_MISMATCH, IMAGE_TOO_LARGE, NOT_FOUND
 from packages.db.models.drawings import DrawingRow
 from packages.messaging.tasks import PermanentError
 from packages.ml_contracts.payloads import PAGE_VECTORS_NAME, PAGE_VECTORS_STEP
@@ -79,14 +79,14 @@ class PageSource:
 class PagePlan:
     """Đường đã chọn ([6] bước 2) cùng dữ kiện riêng của đường đó.
 
-    `reuse`: `reuse_page` = `(page_key, width_px, height_px)` của bản vẽ hiện có, không xử lý ảnh.
+    `reuse`: `reuse_page` = `(page_key, width_px, height_px, px_per_paper_mm)` của bản vẽ hiện có, không xử lý ảnh.
     `user`: `corners` = góc người dùng (tỉ lệ theo trang chưa nắn). `auto`: `corners` = `None`.
     """
 
     source: PageSource
     kind: PathKind
     corners: Corners | None = None
-    reuse_page: tuple[str, int, int] | None = None
+    reuse_page: tuple[str, int, int, float | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +97,7 @@ class PreparedPage:
     không ghi `drawings`/đo). `created_key`: khoá trang **mới** lượt này ghi (`new_page_key`) để
     GD2 xoá khi hỏng; không bao giờ là `pages/{i}.png`. `px_per_paper_mm` theo [6] bước 3.
     `vectors_key`: `vectors.json` (nét PDF theo px trang này, `PageVectors`) khi trang là PDF vector
-    vừa dựng lượt này — bước tường đọc nó thay vì vector hoá mặt nạ (UX41 B1).
+    — bước tường đọc nó thay vì vector hoá mặt nạ (UX41 B1).
     """
 
     page_key: str
@@ -115,9 +115,9 @@ class PreparedPage:
 class _Base:
     """Trang **chưa nắn** vừa dựng xong cùng dữ kiện chỉ pha dựng biết.
 
-    `size_pt` là khổ trang PDF **vừa dựng lượt này**, mọi đường khác `None` — vì
-    `px_per_paper_mm` chỉ đo được khi biết khổ giấy thật ([6] bước 3). `vectors` cùng điều kiện:
-    nét vector của trang đó (point hiển thị), đọc khi còn giữ bản PDF.
+    `size_pt` là khổ trang của bản gốc PDF, mọi loại tệp khác `None` — vì `px_per_paper_mm` chỉ đo
+    được khi biết khổ giấy thật ([6] bước 3). `vectors` cùng điều kiện: nét vector của trang đó
+    (point hiển thị), đọc khi còn giữ bản PDF.
     """
 
     page: RgbImage
@@ -153,7 +153,7 @@ def choose_path(source: PageSource, drawing: DrawingRow | None, assessment: Asse
     if drawing is None or drawing.upload_id != source.upload_id or assessment is None:
         return fallback
     if assessment.drawing_id == drawing.id and assessment.report.get("pageKey") == drawing.page_key:
-        reuse = (drawing.page_key, drawing.width_px, drawing.height_px)
+        reuse = (drawing.page_key, drawing.width_px, drawing.height_px, drawing.px_per_paper_mm)
         return PagePlan(source=source, kind="reuse", reuse_page=reuse)
     if assessment.corners:
         return PagePlan(source=source, kind="user", corners=assessment.corners)
@@ -188,6 +188,11 @@ def _page_vectors_or_none(data: bytes, page_index: int) -> PdfPageVectors | None
         return None
 
 
+def _pdf_facts(data: bytes, page_index: int) -> tuple[tuple[float, float], PdfPageVectors | None]:
+    """`(khổ trang, nét vector)` của trang PDF, không dựng ảnh. Chạy trong `asyncio.to_thread`."""
+    return pdf_page_size_pt(data, page_index), _page_vectors_or_none(data, page_index)
+
+
 def _render_base(data: bytes, kind: str, page_index: int, settings: OrchestrateSettings) -> tuple[_Base, bytes]:
     """Bản gốc → trang chưa nắn + PNG để ghi lên `upload_page`; PDF kèm khổ trang và nét vector.
 
@@ -196,8 +201,7 @@ def _render_base(data: bytes, kind: str, page_index: int, settings: OrchestrateS
     """
     limit = settings.pipeline_max_pixels
     if kind == "pdf":
-        size_pt = pdf_page_size_pt(data, page_index)
-        vectors = _page_vectors_or_none(data, page_index)
+        size_pt, vectors = _pdf_facts(data, page_index)
         page = render_pdf_page(data, page_index, dpi=settings.pipeline_pdf_dpi, max_pixels=limit)
         return _Base(page=page, size_pt=size_pt, vectors=vectors), encode_png(page)
     page = load_raster(data, max_pixels=limit)
@@ -228,11 +232,35 @@ def _finish(page: RgbImage, quad: Quad | None, settings: OrchestrateSettings) ->
     return _Finished(result.homography, assess(final), encode_png(final), _quad_scale(result.homography, quad))
 
 
+async def _stored_pdf_facts(
+    source: PageSource, *, storage: ObjectStorage, settings: OrchestrateSettings
+) -> tuple[tuple[float, float] | None, PdfPageVectors | None]:
+    """`_pdf_facts` đọc lại từ bản gốc khi trang đã dựng ở lượt trước (NO-1187); không phải PDF → `(None, None)`.
+
+    Trang đã có sẵn nên bản gốc vắng, quá trần hay hỏng chỉ mất tỉ số giấy như trước, không làm hỏng lượt.
+    Lỗi kho tạm thời vẫn lan ra để task thử lại.
+    """
+    if source.kind != "pdf" or source.original_key is None:
+        return None, None
+    try:
+        data = await read_all_capped(
+            storage,
+            source.original_key,
+            max_bytes=settings.pipeline_original_max_bytes,
+            too_large=lambda: PermanentError(IMAGE_TOO_LARGE.code),
+            on_missing=lambda: PermanentError(NOT_FOUND.code),
+        )
+        return await _offload(partial(_pdf_facts, data, source.page_index))
+    except PermanentError as exc:
+        _log.warning("preprocess_paper_size_unreadable", extra={"run_id": source.run_id, "code": exc.code})
+        return None, None
+
+
 async def _load_base(plan: PagePlan, *, storage: ObjectStorage, settings: OrchestrateSettings) -> tuple[_Base, str]:
     """Trang chưa nắn của `plan` và khoá `upload_page` của nó; ghi trang lên kho nếu vừa dựng.
 
-    `upload_page` đã có (lượt trước, hay #31 sau ML) → đọc lại nó, không dựng lại và không ghi,
-    nên `px_per_paper_mm` của lượt đó là `None`. Loại tệp ngoài `pdf|png|jpeg` (kể cả thiếu
+    `upload_page` đã có (lượt trước, hay #31 sau ML) → đọc lại nó, không dựng lại và không ghi;
+    khổ giấy và nét PDF đọc lại từ bản gốc (`_stored_pdf_facts`). Loại tệp ngoài `pdf|png|jpeg` (kể cả thiếu
     `original_key`) → `PermanentError("FILE_TYPE_MISMATCH")`.
     """
     source = plan.source
@@ -240,7 +268,8 @@ async def _load_base(plan: PagePlan, *, storage: ObjectStorage, settings: Orches
     if await storage.stat(page_key) is not None:
         stored = await _read_capped(storage, page_key, max_bytes=settings.pipeline_page_max_bytes)
         page = await _offload(partial(load_raster, stored, max_pixels=settings.pipeline_max_pixels))
-        return _Base(page=page, size_pt=None), page_key
+        size_pt, vectors = await _stored_pdf_facts(source, storage=storage, settings=settings)
+        return _Base(page=page, size_pt=size_pt, vectors=vectors), page_key
     kind = source.kind
     if source.original_key is None or kind is None or (kind != "pdf" and kind not in _RASTER_KINDS):
         raise PermanentError(FILE_TYPE_MISMATCH.code)
@@ -306,7 +335,7 @@ async def _put_vectors(
     """Ghi nét PDF theo px trang cuối vào `runs/{run}/preprocess/vectors.json`; trả khoá, hay `None`.
 
     Khoá cố định theo lượt nên giao lặp ghi đè cùng bytes (J06) và payload ML kiểm được nó ở chiều
-    ngược lại (`InferStepPayload.vectors_key`). Không phải PDF vừa dựng, hay PDF quét → `None`.
+    ngược lại (`InferStepPayload.vectors_key`). Không phải PDF, hay PDF quét → `None`.
     """
     if vectors is None or px_per_paper_mm is None:
         return None
@@ -327,15 +356,15 @@ async def prepare_page(
     """Việc chậm của [6] bước 3 cho `plan`; không mở session, không ghi DB.
 
     Đường (i) trả ngay trang của bản vẽ hiện có, không chạm kho. Các đường khác dựng trang chưa
-    nắn, chọn `quad`, nắn, đo, ghi trang mới; `px_per_paper_mm` chỉ có với PDF vừa dựng lượt này.
+    nắn, chọn `quad`, nắn, đo, ghi trang mới; `px_per_paper_mm` chỉ có với PDF.
     """
     if plan.reuse_page is not None:  # chỉ đường (i) mang `reuse_page`
-        key, width_px, height_px = plan.reuse_page
+        key, width_px, height_px, paper = plan.reuse_page
         return PreparedPage(
             page_key=key,
             width_px=width_px,
             height_px=height_px,
-            px_per_paper_mm=None,
+            px_per_paper_mm=paper,
             homography=None,
             report=None,
             corners=None,

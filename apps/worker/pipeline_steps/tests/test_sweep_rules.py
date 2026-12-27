@@ -547,3 +547,20 @@ def test_queue_has_worker_sees_only_the_queue_it_listens_to(
     with celery_worker_factory(["ml.training"]):
         assert queue_has_worker("ml.training", timeout_s=ENTER_WAIT_S / 10)
         assert not queue_has_worker(ML_QUEUE, timeout_s=helpers.ML_PING_TIMEOUT_S)
+
+
+async def test_sweep_resends_the_paper_scale_of_the_page(
+    sweep_env: SyncRedis, db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
+) -> None:
+    """NO-1187: bước ML gửi lại mang `px_per_paper_mm` của bản vẽ hiện hành, như lượt gửi đầu."""
+    arranged = await arrange_run(db_sessionmaker, local_storage, fake_clock)
+    async with db_sessionmaker() as db:
+        await db.execute(
+            text("UPDATE drawings SET px_per_paper_mm = 5.9 WHERE floor_pk = :pk"), {"pk": arranged.floor_pk}
+        )
+        await db.commit()
+    await set_idle(db_sessionmaker, arranged.run_id, fake_clock, seconds=IDLE_S)
+
+    await sweep(db_sessionmaker, fake_clock)
+
+    assert {p.px_per_paper_mm for p in _run_infers(sweep_env, arranged.run_id)} == {5.9}

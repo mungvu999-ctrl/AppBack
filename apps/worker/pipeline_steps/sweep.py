@@ -174,7 +174,7 @@ async def _resend(db: AsyncSession, run: RunRow, pins: RunPins, clock: Clock) ->
         page_key=ctx.drawing.page_key,
         width_px=ctx.drawing.width_px,
         height_px=ctx.drawing.height_px,
-        px_per_paper_mm=None,
+        px_per_paper_mm=ctx.drawing.px_per_paper_mm,
         # UX41 B1: khoá cố định theo lượt; trang không có nét PDF thì object vắng và bước tường lùi về mặt nạ.
         vectors_key=f"{ctx.run_prefix}{PAGE_VECTORS_STEP}/{PAGE_VECTORS_NAME}",
         detect_stairs=await is_multistorey(db, run.floor_pk),

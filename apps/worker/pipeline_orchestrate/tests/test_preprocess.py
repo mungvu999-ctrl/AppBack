@@ -104,9 +104,10 @@ def test_choose_path__reuse_when_report_matches_drawing() -> None:
     """Cùng lượt tải, đo trỏ đúng bản vẽ và đúng `pageKey` → (i) dùng lại, không xử lý ảnh."""
     source = _source("pdf")
     drawing = _drawing(source.upload_id, page_key="pages/0-ABC.png")
+    drawing.px_per_paper_mm = 5.9
     plan = choose_path(source, drawing, _assessment(drawing, page_key="pages/0-ABC.png", corners=INSET_CORNERS))
     assert plan.kind == "reuse"
-    assert plan.reuse_page == ("pages/0-ABC.png", 800, 600)
+    assert plan.reuse_page == ("pages/0-ABC.png", 800, 600, 5.9)
 
 
 def test_choose_path__user_when_corners_without_matching_report() -> None:
@@ -182,14 +183,14 @@ async def test_prepare_page__crop_cuts_exact_pixels(local_storage: ObjectStorage
 
 
 async def test_prepare_page__reuse_touches_no_storage(local_storage: ObjectStorage, fake_clock: Clock) -> None:
-    """(i) trả ngay trang của bản vẽ: không trang mới, không đo, `px_per_paper_mm` là `None`."""
+    """(i) trả ngay trang của bản vẽ: không trang mới, không đo; `px_per_paper_mm` là số của bản vẽ (NO-1187)."""
     source = _source("pdf")
-    plan = PagePlan(source=source, kind="reuse", reuse_page=("pages/0-ABC.png", 1234, 567))
+    plan = PagePlan(source=source, kind="reuse", reuse_page=("pages/0-ABC.png", 1234, 567, 5.9))
     prepared = await _prepare(local_storage, fake_clock, plan)
     assert (prepared.page_key, prepared.width_px, prepared.height_px) == ("pages/0-ABC.png", 1234, 567)
     assert prepared.created_key is None
     assert (prepared.px_per_paper_mm, prepared.homography, prepared.report, prepared.corners) == (
-        None,
+        5.9,
         None,
         None,
         None,
@@ -442,7 +443,7 @@ async def test_prepare_page__missing_original_key_raises_file_type_mismatch(
 
 
 async def test_prepare_page__stored_page_skips_original(local_storage: ObjectStorage, fake_clock: Clock) -> None:
-    """Trang đã có trong kho → đọc nó, **không** đọc bản gốc (khoá gốc bỏ trống) và không đo giấy."""
+    """Trang đã có trong kho mà bản gốc vắng → vẫn dùng trang đó, chỉ không đo được giấy."""
     source = _source("pdf", page_index=2)
     page_key = keys.upload_page(source.project_id, source.level_id, source.upload_id, source.page_index)
     await _put(local_storage, page_key, render_plan(7).image_png)
@@ -452,3 +453,35 @@ async def test_prepare_page__stored_page_skips_original(local_storage: ObjectSto
     assert prepared.created_key != page_key
     assert source.original_key is not None
     assert await local_storage.stat(source.original_key) is None
+
+
+@pytest.mark.parametrize("kind", ["auto", "user"])
+async def test_prepare_page__stored_pdf_page_keeps_paper_scale(
+    local_storage: ObjectStorage, fake_clock: Clock, kind: Any
+) -> None:
+    """NO-1187: chạy lại PDF (trang đã có trong kho) ra cùng `px_per_paper_mm` và nét vector như lượt đầu."""
+    source = _source("pdf")
+    assert source.original_key is not None
+    black = (0.0, 0.0, 0.0)
+    await _put(local_storage, source.original_key, make_pdf(1, rects=[(150.0, 250.0, 300.0, 6.0, black)]))
+    plan = PagePlan(source=source, kind=kind, corners=INSET_CORNERS if kind == "user" else None)
+    first = await _prepare(local_storage, fake_clock, plan)
+    rerun = replace(plan, source=replace(source, run_id=_id("run")))
+    again = await _prepare(local_storage, fake_clock, rerun)
+    assert first.px_per_paper_mm is not None
+    assert again.px_per_paper_mm == first.px_per_paper_mm
+    assert first.vectors_key is not None
+    assert again.vectors_key == _vectors_key(rerun.source)
+
+
+async def test_prepare_page__stored_page_survives_broken_original(
+    local_storage: ObjectStorage, fake_clock: Clock
+) -> None:
+    """Trang đã có trong kho mà bản gốc hỏng → không đo được giấy nhưng lượt không hỏng."""
+    source = _source("pdf")
+    assert source.original_key is not None
+    page_key = keys.upload_page(source.project_id, source.level_id, source.upload_id, source.page_index)
+    await _put(local_storage, page_key, render_plan(7).image_png)
+    await _put(local_storage, source.original_key, b"%PDF-1.4 hong")
+    prepared = await _prepare(local_storage, fake_clock, PagePlan(source=source, kind="auto"))
+    assert (prepared.px_per_paper_mm, prepared.vectors_key) == (None, None)

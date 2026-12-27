@@ -24,6 +24,14 @@ SLIDING_DOOR_MIN_WIDTH_MM: Final = 1400
 Bench r3: vách kính lùa ra lô gia bị dò thành cửa sổ rộng 1476 tới 3117 mm; cửa sổ thật phòng → lô gia 1027 tới 1200 mm.
 """
 
+SLIDING_PANE_GAP_MM: Final = 150
+"""Hai hộp cửa sổ cách nhau tới chừng này trên một tường là hai cánh của một vách kính, chỉ có đố ở giữa (đo: 71 và
+82 mm); trụ tường xây mỏng nhất cũng cỡ này trở lên, nên xa hơn là hai cửa sổ riêng."""
+
+SLIDING_PANE_TOLERANCE: Final = 0.15
+"""Vách lùa bốn cánh mà bộ dò chỉ thấy hai cánh ngoài: hai hộp rộng bằng nhau và khoảng giữa đúng hai cánh, lệch tối đa
+chừng này (đo: 2,02 và 1,98 lần). Khoảng giữa một cánh không nhận: cửa sổ - trụ - cửa sổ đều nhau là mặt nhà hay gặp."""
+
 SLIDING_LOGGIA_MIN_DEPTH_MM: Final = 800
 """Lô gia phải còn là lô gia ở điểm cách tim tường chủ chừng này, ngay trước tâm ô kính, thì cửa sổ mới thành cửa lùa
 (BENCH3D-23): người không bước ra dải hẹp hơn (lối đi tối thiểu ~0,8 m). Dải ảo giữa tường ngoài và nét khung bản vẽ

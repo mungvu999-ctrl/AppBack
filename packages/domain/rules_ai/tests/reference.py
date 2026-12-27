@@ -5,6 +5,7 @@ Chỉ dùng để đối chiếu: chậm có chủ ý (O(n·m)), viết thẳng 
 `centroid`, `wall_side`).
 """
 
+import itertools
 import math
 
 from packages.domain.rules_ai.geometry import centroid, nearest_probe, outline_contains, wall_side
@@ -97,6 +98,37 @@ def _ref_sliding(op: Opening, host: Wall, layer: SpatialLayer) -> bool:
     )
 
 
+def _ref_glazed(layer: SpatialLayer) -> tuple[dict[str, Opening], set[str]]:
+    """Vách kính nhiều cánh: mọi đoạn liên tiếp của ô mở trên từng tường, đoạn dài nhất trước; mọi khe ≤ 150, hoặc tường
+    chỉ có hai hộp rộng w1, w2 với khe bằng hai cánh (±15 %). Mọi cánh kề cùng hai phòng, cả vách đạt `_ref_sliding`."""
+    doors: dict[str, Opening] = {}
+    gone: set[str] = set()
+    for wall_id in {o.wall_id for o in layer.openings}:
+        host = next((w for w in layer.walls if w.id == wall_id), None)
+        row = sorted((o for o in layer.openings if o.wall_id == wall_id), key=lambda o: o.offset_mm)
+        ok = [host is not None and host.kind != "envelope" and o.kind == "window" and _can_edit(o) for o in row]
+        gaps = [b.offset_mm - a.offset_mm - a.width_mm for a, b in itertools.pairwise(row)]
+        links = [gap <= 150 for gap in gaps]
+        if len(row) == 2:
+            pane = (row[0].width_mm + row[1].width_mm) / 2
+            same = abs(row[0].width_mm - row[1].width_mm) <= 0.15 * pane
+            links[0] |= same and abs(gaps[0] - 2 * pane) / 2 <= 0.15 * pane
+        for i in range(len(row)):
+            for j in range(i + 1, len(row)):
+                whole_run = all(ok[i : j + 1]) and all(links[i:j])
+                longer = (i > 0 and ok[i - 1] and links[i - 1]) or (j + 1 < len(row) and ok[j + 1] and links[j])
+                if host is None or not whole_run or longer:
+                    continue
+                run = row[i : j + 1]
+                width = max(o.offset_mm + o.width_mm for o in run) - run[0].offset_mm
+                whole = run[0].model_copy(update={"width_mm": width, "confidence": min(o.confidence for o in run)})
+                around = [_ref_beside(o, host, layer.rooms) for o in run]
+                if all(a == around[0] for a in around) and _ref_sliding(whole, host, layer):
+                    doors[whole.id] = whole
+                    gone |= {o.id for o in run[1:]}
+    return doors, gone
+
+
 def ref_apply_post_rules(layer: SpatialLayer) -> SpatialLayer:
     """Luật 1 rồi luật 2 (cửa lùa ra lô gia trước), quét mọi tường và mọi phòng (không chỉ mục)."""
     furniture = tuple(
@@ -107,12 +139,16 @@ def ref_apply_post_rules(layer: SpatialLayer) -> SpatialLayer:
     )
     promoted: set[str] = set()
     openings = []
+    glazed, gone = _ref_glazed(layer)
     for op in layer.openings:
+        if op.id in gone:
+            continue
         host = next((w for w in layer.walls if w.id == op.wall_id), None)
         if op.kind != "window" or not _can_edit(op) or host is None or host.kind == "envelope":
             openings.append(op)
             continue
-        if _ref_sliding(op, host, layer):
+        if op.id in glazed or _ref_sliding(op, host, layer):
+            op = glazed.get(op.id, op)
             door = {"kind": "door", "swing": "sliding", "height_mm": 2200, "sill_height_mm": 0}
             openings.append(op.model_copy(update={**door, **_cap(op)}))
             continue
@@ -126,7 +162,9 @@ def ref_apply_post_rules(layer: SpatialLayer) -> SpatialLayer:
             openings.append(op.model_copy(update=_cap(op)))
     walls = tuple(
         w.model_copy(update={"kind": "envelope", **_cap(w)}) if w.id in promoted and _can_edit(w) else w
-        for w in layer.walls
+        for w in (
+            x.model_copy(update={"opening_ids": tuple(i for i in x.opening_ids if i not in gone)}) for x in layer.walls
+        )
     )
     walls = tuple(
         w.model_copy(update={"kind": "envelope"})

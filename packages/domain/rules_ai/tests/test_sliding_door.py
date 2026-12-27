@@ -112,3 +112,53 @@ def test_thin_loggia_strip__keeps_window(depth: int, kind: str) -> None:
     rail = wall(2, (4000 + depth, 0), (4000 + depth, 4000))
     result = _apply(_plan((GLASS, rail), (WIDE,), (LIVING, loggia, BEDROOM)))
     assert result.openings[0].kind == kind
+
+
+def _panes(*spans: tuple[int, int]) -> tuple[Opening, ...]:
+    """Các hộp cửa sổ `(offset, rộng)` trên tường khách - lô gia."""
+    return tuple(_sized(opening(number, 1), width, offset) for number, (offset, width) in enumerate(spans, start=1))
+
+
+@pytest.mark.parametrize(
+    ("panes", "span"),
+    [
+        (_panes((400, 970), (1440, 970)), (400, 2010)),  # hai cánh, đố ở giữa
+        (_panes((1440, 970), (400, 970)), (400, 2010)),  # hộp không theo thứ tự dọc tường
+        (_panes((200, 700), (2320, 720)), (200, 2840)),  # bốn cánh, hai cánh giữa không có hộp
+        (_panes((300, 600), (950, 600), (1600, 600)), (300, 1900)),  # ba cánh liền
+    ],
+)
+def test_glazing_detected_as_panes__becomes_one_sliding_door(panes: tuple[Opening, ...], span: tuple[int, int]) -> None:
+    """Vách kính ra lô gia chưa có lối vào bị dò thành nhiều cửa sổ hẹp: một cửa lùa phủ cả vách, tường chỉ còn nó."""
+    result = _apply(_plan((GLASS, RAIL), panes, ROOMS))
+    [door] = result.openings
+    assert (door.kind, door.swing, door.offset_mm, door.width_mm) == ("door", "sliding", *span)
+    assert result.walls[0].opening_ids == (door.id,)
+
+
+@pytest.mark.parametrize(
+    "openings",
+    [
+        _panes((300, 1000), (1700, 1000)),  # trụ tường 400 giữa hai cửa sổ
+        _panes((300, 700), (1700, 700)),  # trụ rộng bằng cửa sổ
+        _panes((300, 700), (2400, 900)),  # hai cửa sổ khác cỡ
+        _panes((100, 500), (1600, 500), (3100, 500)),  # dãy ba cửa sổ đều nhau, khe hai lần cửa sổ
+        _panes((300, 600), (950, 600)),  # cả vách vẫn hẹp hơn cửa lùa
+        (*_panes((400, 970), (1440, 970)), _sized(opening(3, 3, kind="door"), 800)),  # lô gia đã có cửa đi
+        (*_panes((400, 970)), _sized(opening(2, 1, reviewed=True), 970, 1440)),  # một cánh đã duyệt
+        (*_panes((400, 970), (1440, 970)), _sized(opening(3, 1, source="human"), 60, 1375)),  # ô mở khác xen giữa
+    ],
+)
+def test_separate_windows__stay_windows(openings: tuple[Opening, ...]) -> None:
+    """Dãy cửa sổ thường (có trụ tường, khác cỡ), vách quá hẹp, lô gia đã có lối vào, ô mở của người vẽ: giữ mọi ô."""
+    result = _apply(_plan((GLASS, UNDER), openings, ROOMS))
+    assert [(o.id, o.kind, o.width_mm) for o in result.openings] == [(o.id, o.kind, o.width_mm) for o in openings]
+
+
+def test_panes_facing_different_rooms__stay_windows() -> None:
+    """Hai hộp sát nhau nhưng một hộp kề phòng khác (vách ngăn đâm vào giữa): không phải một vách kính."""
+    upper = box_room(1, (0, 0), (4000, 1400))
+    lower = box_room(4, (0, 1400), (4000, 4000))
+    panes = _panes((400, 970), (1440, 970))
+    result = _apply(_plan((GLASS,), panes, (upper, lower, LOGGIA, BEDROOM)))
+    assert [o.kind for o in result.openings] == ["window", "window"]

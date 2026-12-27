@@ -22,6 +22,8 @@ from packages.domain.rules_ai.constants import (
     SLIDING_DOOR_HEIGHT_MM,
     SLIDING_DOOR_MIN_WIDTH_MM,
     SLIDING_LOGGIA_MIN_DEPTH_MM,
+    SLIDING_PANE_GAP_MM,
+    SLIDING_PANE_TOLERANCE,
     WALL_HUGGING_KINDS,
     WALL_HUGGING_TOLERANCE_MM,
 )
@@ -251,10 +253,65 @@ def _sliding_door(
     return _capped(opening.model_copy(update=update))
 
 
+def _pane_runs(row: Sequence[Opening], host: Wall) -> list[list[Opening]]:
+    """Các nhóm ≥ 2 hộp cửa sổ liền nhau trên `host` (`row` xếp theo `offset_mm`) là cánh của cùng một vách kính.
+
+    Liền nhau: cách ≤ `SLIDING_PANE_GAP_MM`. Hoặc tường chỉ có đúng hai hộp và chúng là hai cánh ngoài của vách bốn
+    cánh (`SLIDING_PANE_TOLERANCE`). Cách xa hơn là có trụ tường, và ô mở khác xen giữa cũng tách nhóm.
+    """
+
+    def gap(left: Opening, right: Opening) -> int:
+        """Khoảng tường (mm) giữa hai ô mở."""
+        return right.offset_mm - left.offset_mm - left.width_mm
+
+    runs: list[list[Opening]] = []
+    for opening in row:
+        last = runs[-1][-1] if runs else None
+        if last and _is_target(last, host) and _is_target(opening, host) and gap(last, opening) <= SLIDING_PANE_GAP_MM:
+            runs[-1].append(opening)
+        else:
+            runs.append([opening])
+    if len(row) == len(runs) == 2 and all(_is_target(o, host) for o in row):
+        pane = (row[0].width_mm + row[1].width_mm) / 2
+        off = max(abs(row[0].width_mm - row[1].width_mm), abs(gap(*row) - 2 * pane) / 2)
+        if off <= SLIDING_PANE_TOLERANCE * pane:
+            return [list(row)]
+    return [run for run in runs if len(run) > 1]
+
+
+def _glazed_doors(
+    layer: SpatialLayer, walls: dict[str, Wall], rooms: _RoomIndex, usages: Sequence[str], entered: set[int]
+) -> tuple[dict[str, Opening], set[str]]:
+    """Vách kính lùa bị dò thành nhiều cửa sổ hẹp → `(cửa đi theo id cánh đầu, id các cánh đã nhập vào nó)`.
+
+    Từng cánh hẹp hơn `SLIDING_DOOR_MIN_WIDTH_MM` nên `_sliding_door` bỏ qua, lô gia không có lối vào. Ghép các cánh
+    của cùng một vách (`_pane_runs`), mọi cánh kề cùng hai phòng, rồi hỏi chính `_sliding_door` trên cả vách.
+    """
+    rows: dict[str, list[Opening]] = {}
+    for opening in layer.openings:
+        rows.setdefault(opening.wall_id, []).append(opening)
+    doors: dict[str, Opening] = {}
+    absorbed: set[str] = set()
+    for wall_id, row in rows.items():
+        host = walls.get(wall_id)
+        if host is None or len(row) < 2:
+            continue
+        for run in _pane_runs(sorted(row, key=lambda o: o.offset_mm), host):
+            start = run[0].offset_mm
+            width = max(o.offset_mm + o.width_mm for o in run) - start
+            whole = run[0].model_copy(update={"width_mm": width, "confidence": min(o.confidence for o in run)})
+            door = _sliding_door(whole, host, rooms, usages, entered)
+            if door is not None and len({_rooms_beside(o, host, rooms) for o in run}) == 1:
+                doors[door.id] = door
+                absorbed.update(o.id for o in run[1:])
+    return doors, absorbed
+
+
 def _fix_windows(layer: SpatialLayer) -> tuple[tuple[Wall, ...], tuple[Opening, ...]]:
     """Luật 2: cửa sổ AI chưa duyệt trên tường chưa phải `envelope`, quyết một lần cho mỗi tường chủ.
 
-    Trước hết cửa sổ rộng giữa một phòng và lô gia chưa có lối vào thành cửa đi lùa, hạ tin cậy (`_sliding_door`).
+    Trước hết cửa sổ rộng giữa một phòng và lô gia chưa có lối vào thành cửa đi lùa, hạ tin cậy (`_sliding_door`); vách
+    kính bị dò thành nhiều cánh thì ghép lại thành một cửa, các cánh sau bị bỏ (`_glazed_doors`).
     Còn lại: `exterior` mà tường chủ AI chưa duyệt → tường thành `envelope`. `interior`, hoặc
     tường chủ không được đổi → giữ cửa sổ, hạ tin cậy của nó; không xoá, không đổi thành
     cửa đi (việc của người duyệt). `unknown` (chưa có phòng) → giữ nguyên.
@@ -265,15 +322,19 @@ def _fix_windows(layer: SpatialLayer) -> tuple[tuple[Wall, ...], tuple[Opening, 
     rooms = _RoomIndex(layer.rooms)
     usages = [room.usage for room in layer.rooms]
     entered = _entered_rooms(layer, walls, rooms)
+    doors, absorbed = _glazed_doors(layer, walls, rooms, usages, entered)
     sides: dict[str, WallSide] = {}
     promoted: set[str] = set()
     openings: list[Opening] = []
     for opening in layer.openings:
+        if opening.id in absorbed:
+            continue
         host = walls.get(opening.wall_id)
         if host is None or not _is_target(opening, host):
             openings.append(opening)
             continue
-        if (door := _sliding_door(opening, host, rooms, usages, entered)) is not None:
+        door = doors.get(opening.id) or _sliding_door(opening, host, rooms, usages, entered)
+        if door is not None:
             openings.append(door)
             continue
         if host.id not in sides:
@@ -284,7 +345,13 @@ def _fix_windows(layer: SpatialLayer) -> tuple[tuple[Wall, ...], tuple[Opening, 
             openings.append(opening)
         else:
             openings.append(opening if side == "unknown" else _capped(opening))
-    return tuple(_envelope(w) if w.id in promoted and _editable(w) else w for w in layer.walls), tuple(openings)
+    kept = [
+        w.model_copy(update={"opening_ids": tuple(i for i in w.opening_ids if i not in absorbed)})
+        if not absorbed.isdisjoint(w.opening_ids)
+        else w
+        for w in layer.walls
+    ]
+    return tuple(_envelope(w) if w.id in promoted and _editable(w) else w for w in kept), tuple(openings)
 
 
 def apply_post_rules(layer: SpatialLayer) -> SpatialLayer:

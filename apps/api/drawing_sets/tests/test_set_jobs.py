@@ -725,6 +725,26 @@ async def test_pending_roof_is_read_with_the_levels_of_the_elevations(
     assert seen == [(6900.0,)]
 
 
+async def test_refused_dense_roof_page_is_logged_with_its_counts(
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Tờ mái bị từ chối vì quá dày nét → một dòng log có trang và các số đếm lúc dừng, để chỉnh trần khi cần."""
+    roof, *_ = await _roof_set(db_sessionmaker, local_storage, fake_clock)
+    await _forget_roof_lines(db_sessionmaker, [roof.id])
+    refused = {"status": "tooDense", "counts": {"strokes": 6001, "slantedEnds": 7}}
+    monkeypatch.setattr(analysis, "roof_sheet", lambda *_: refused)
+    with caplog.at_level(logging.WARNING, logger=analysis.__name__):
+        assert await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, roof.set_id) == 1
+    (record,) = [r for r in caplog.records if r.message == "drawing_set_roof_sheet_too_dense"]
+    logged = vars(record)
+    keys = ("file_id", "page", "strokes", "slantedEnds")
+    assert [logged[key] for key in keys] == [roof.file_id, roof.page_index, 6001, 7]
+
+
 async def test_read_drawing_set_roof_lines__J06(
     db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
 ) -> None:

@@ -233,6 +233,9 @@ class _RoofReader:
         sheet = await _guarded(file_id, page_index, _sheet, png, crop, reading, self._marks)
         if sheet is None:
             return found
+        if sheet["status"] == "tooDense":
+            extra = {"file_id": file_id, "page": page_index, **sheet["counts"]}
+            _log.warning("drawing_set_roof_sheet_too_dense", extra=extra)
         return found | {"sheet": sheet | ({"plans": await self._grids()} if sheet["status"] == "ok" else {})}
 
     async def _grids(self) -> list[dict[str, Any]]:

@@ -167,7 +167,7 @@ def roof_sheet(
 
     `{"status": "ok", "mmPerPx", "fit", "axes", "blocks"}`; không suy được tỉ lệ → `{"status": "noScale"}`; không có mặt
     dốc nào (mái bằng, tờ không đọc nổi) → `{"status": "noSlopes"}`; dày nét hơn mọi tờ mái thật (trang nhiễu) →
-    `{"status": "tooDense"}`. Ba trường hợp sau tầng gọi dùng đường mái cũ.
+    `{"status": "tooDense", "counts"}` (số nét, đầu nét xiên, ô lúc dừng). Ba trường hợp sau tầng gọi dùng đường mái cũ.
     """
     part, (x0, y0) = _cut(image, crop)
     height, width = image.shape[:2]
@@ -183,8 +183,8 @@ def roof_sheet(
         return {"status": "noScale"}
     try:
         faces = roof_faces(part, [text.box for text in inside])
-    except TooDenseError:
-        return {"status": "tooDense"}
+    except TooDenseError as exc:
+        return {"status": "tooDense", "counts": exc.counts}
     blocks, fit = roof_blocks(faces, inside, mm, marks)
     if not blocks:
         return {"status": "noSlopes"}

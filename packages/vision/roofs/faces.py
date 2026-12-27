@@ -82,6 +82,11 @@ _MAX_CELLS: Final = 1200
 class TooDenseError(ValueError):
     """Tờ nhiều nét hay nhiều ô hơn mọi tờ mái thật (trang nhiễu): không đọc khối, tầng gọi dùng đường mái cũ."""
 
+    def __init__(self, **counts: int) -> None:
+        """`counts`: các số đếm lúc dừng (`strokes`, `slantedEnds`, `cells`), để tầng gọi ghi log."""
+        super().__init__(str(counts))
+        self.counts = counts
+
 
 @dataclass(frozen=True, slots=True)
 class Face:
@@ -242,7 +247,7 @@ def _lines(ink: Array, texts: Sequence[Box]) -> list[LineString]:
             out.append(LineString([a, b]))
             ends += [] if snapped else tips
         if len(out) > _MAX_STROKES or len(ends) > _MAX_SLANTED_ENDS:
-            raise TooDenseError(f"{len(out)} nét, {len(ends)} đầu nét xiên")
+            raise TooDenseError(strokes=len(out), slantedEnds=len(ends))
     return [*out, *_bridges(ink, ends)]
 
 
@@ -376,9 +381,10 @@ def roof_faces(rgb: NDArray[np.uint8], texts: Sequence[Box]) -> list[Face]:
     """
     dark = darkness(rgb)
     heads = list(arrows(rgb))
-    cells = _polygons(_lines(_ink(dark, heads), texts))
+    lines = _lines(_ink(dark, heads), texts)
+    cells = _polygons(lines)
     if len(cells) > _MAX_CELLS:
-        raise TooDenseError(f"{len(cells)} ô")
+        raise TooDenseError(strokes=len(lines), cells=len(cells))
     faces: list[Face] = []
     for cell in cells:
         x0, y0, x1, y1 = (int(v) for v in cell.bounds)

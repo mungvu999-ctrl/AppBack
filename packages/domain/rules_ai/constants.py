@@ -24,6 +24,11 @@ SLIDING_DOOR_MIN_WIDTH_MM: Final = 1400
 Bench r3: vách kính lùa ra lô gia bị dò thành cửa sổ rộng 1476 tới 3117 mm; cửa sổ thật phòng → lô gia 1027 tới 1200 mm.
 """
 
+SLIDING_PANE_GAP_MM: Final = 100
+"""Hai hộp cửa sổ cách nhau tới chừng này trên một tường là hai cánh của một vách kính, chỉ có đố ở giữa (đo: 71 và
+82 mm). Trụ xây mỏng nhất là nửa viên gạch, 110 mm; xa hơn thì không biết giữa là kính hay trụ nên giữ hai cửa sổ: ghép
+nhầm là xoá mất tường và cửa sổ thật trên 3D. Không trần bề rộng: hộp đơn rộng bao nhiêu cũng đã đổi thành cửa lùa."""
+
 SLIDING_LOGGIA_MIN_DEPTH_MM: Final = 800
 """Lô gia phải còn là lô gia ở điểm cách tim tường chủ chừng này, ngay trước tâm ô kính, thì cửa sổ mới thành cửa lùa
 (BENCH3D-23): người không bước ra dải hẹp hơn (lối đi tối thiểu ~0,8 m). Dải ảo giữa tường ngoài và nét khung bản vẽ

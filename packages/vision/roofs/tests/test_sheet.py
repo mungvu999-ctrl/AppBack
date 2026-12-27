@@ -5,11 +5,13 @@ Sai số cho phép: mép 30 mm (hơn 2 px), cốt 40 mm, dốc 0,5°. Bộ nhà 
 """
 
 import math
+import random
 
 import cv2
 import numpy as np
 import pytest
 
+from packages.vision.roofs import faces
 from packages.vision.roofs.sheet import decode_page, grid_lines, roof_sheet
 from packages.vision.roofs.tests.roof_drawing import AXES_X, FULL, MM, WIDTH, RoofDrawing, gable, hip
 
@@ -166,6 +168,24 @@ def test_flat_roof_and_missing_scale_are_not_guessed() -> None:
     bare = gable()
     bare.texts = [item for item in bare.texts if not item[0].isdigit()]
     assert read(bare) == {"status": "noScale"}
+
+
+def test_noisy_page_is_refused_instead_of_read_for_minutes() -> None:
+    """NO-1121: tờ mái đọc được, thêm 2.000 nét xiên rải khắp trang → `tooDense`, không so từng cặp nét."""
+    page, rng = gable(), random.Random(1)  # noqa: S311 - nét nhiễu cho test
+    for _ in range(2000):
+        x, y, angle = rng.uniform(0, 30000), rng.uniform(-4000, 20000), rng.uniform(0, 7)
+        page.line((x, y), (x + 1500 * math.cos(angle), y + 1500 * math.sin(angle)))
+    assert read(page) == {"status": "tooDense"}
+
+
+@pytest.mark.parametrize(("cap", "enough"), [("_MAX_STROKES", 16), ("_MAX_SLANTED_ENDS", 16), ("_MAX_CELLS", 4)])
+def test_each_work_cap_is_inclusive(monkeypatch: pytest.MonkeyPatch, cap: str, enough: int) -> None:
+    """Đúng trần vẫn đọc, quá một là dừng: đếm nét, đầu nét xiên và ô của mái bốn dốc."""
+    monkeypatch.setattr(faces, cap, enough)
+    assert read(hip())["status"] == "ok"
+    monkeypatch.setattr(faces, cap, enough - 1)
+    assert read(hip()) == {"status": "tooDense"}
 
 
 def test_page_is_scaled_to_a3_and_grid_is_page_ratio() -> None:

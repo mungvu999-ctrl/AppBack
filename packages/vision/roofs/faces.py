@@ -29,7 +29,7 @@ from shapely.ops import polygonize, unary_union
 
 from packages.vision.stairs.primitives import lsd
 
-__all__ = ["DOWN", "Face", "Vec", "arrows", "darkness", "roof_faces", "solids"]
+__all__ = ["DOWN", "Face", "TooDenseError", "Vec", "arrows", "darkness", "roof_faces", "solids"]
 
 type Array = NDArray[np.float32]
 type Box = tuple[float, float, float, float]
@@ -72,6 +72,15 @@ _HEAD_SIDE: Final = 20
 _HEAD_REACH: Final = (12, 34)
 """Quãng (px, tính từ tâm đầu mũi tên) phải là cuống mũi tên."""
 _TAIL_MAX: Final = 160
+_MAX_STROKES: Final = 6000
+"""Trần việc của một tờ (NO-1121): số cặp nét, cặp mặt tăng theo bình phương. Đo cả trang trên 62 lượt đọc tờ mái thật
+của 30 căn: nhiều nhất 2.778 nét, 1.152 đầu nét xiên, 531 ô; ba trần đều hơn gấp đôi."""
+_MAX_SLANTED_ENDS: Final = 2400
+_MAX_CELLS: Final = 1200
+
+
+class TooDenseError(ValueError):
+    """Tờ nhiều nét hay nhiều ô hơn mọi tờ mái thật (trang nhiễu): không đọc khối, tầng gọi dùng đường mái cũ."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +214,7 @@ def _lines(ink: Array, texts: Sequence[Box]) -> list[LineString]:
     """Mọi quãng nét đậm của ảnh `ink`, mỗi quãng kéo dài `_REACH` ở hai đầu.
 
     Đoạn dài xét trước và "nuốt" các mảnh cùng đường thẳng, nên mỗi nét chỉ được dò một lần dù LSD chẻ nó thành nhiều
-    mảnh hay cho hai mép.
+    mảnh hay cho hai mép. Quá `_MAX_STROKES` nét hay `_MAX_SLANTED_ENDS` đầu nét xiên → `TooDenseError`.
     """
     found = lsd((np.clip((ink - 0.25) / 0.4, 0.0, 1.0) * 255).astype(np.uint8))
     size = np.hypot(found[:, 2] - found[:, 0], found[:, 3] - found[:, 1])
@@ -232,6 +241,8 @@ def _lines(ink: Array, texts: Sequence[Box]) -> list[LineString]:
             a, b, *tips = (refined.u * t + refined.n * refined.d for t in (t0 - _REACH, t1 + _REACH, t0, t1))
             out.append(LineString([a, b]))
             ends += [] if snapped else tips
+        if len(out) > _MAX_STROKES or len(ends) > _MAX_SLANTED_ENDS:
+            raise TooDenseError(f"{len(out)} nét, {len(ends)} đầu nét xiên")
     return [*out, *_bridges(ink, ends)]
 
 
@@ -361,11 +372,13 @@ def roof_faces(rgb: NDArray[np.uint8], texts: Sequence[Box]) -> list[Face]:
     """Các ô kín của hình mái trên ảnh `rgb` (đã cắt theo khung hình); `texts` là hộp chữ OCR cùng hệ px.
 
     Toạ độ trả về theo px của `rgb`. Mọi ngưỡng px đo ở trang A3 200 dpi: `sheet` co ảnh về cỡ đó
-    trước.
+    trước. Tờ quá dày nét hay quá nhiều ô → `TooDenseError`.
     """
     dark = darkness(rgb)
     heads = list(arrows(rgb))
     cells = _polygons(_lines(_ink(dark, heads), texts))
+    if len(cells) > _MAX_CELLS:
+        raise TooDenseError(f"{len(cells)} ô")
     faces: list[Face] = []
     for cell in cells:
         x0, y0, x1, y1 = (int(v) for v in cell.bounds)

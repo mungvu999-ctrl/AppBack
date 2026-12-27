@@ -1212,6 +1212,52 @@ def test_envelope__recessed_loggia_open_on_one_side_is_a_loggia(fake_clock: Fake
     assert 5.0 < loggias[0].area_m2 < 6.0
 
 
+@pytest.mark.parametrize(
+    ("width", "depth", "glazed", "usages"),
+    [
+        (2500, 1200, True, ["loggia"]),  # 3 m²: lô gia căn hộ thường gặp
+        (3000, 400, True, []),  # dải mép vỏ, không ai đứng được
+        (1100, 1200, True, []),  # 1,3 m²: hốc nhỏ, hộp kỹ thuật
+        (2500, 1200, False, []),  # hốc ngoài nhà giữa hai khối: không có cửa nào ra
+    ],
+)
+def test_envelope__small_recessed_loggia(
+    width: int, depth: int, glazed: bool, usages: list[str], fake_clock: FakeClock
+) -> None:
+    """Lô gia dưới 4 m² lõm vào mặt nhà, ba mặt tường, mặt ngoài là lan can, cách xa biên bao lồi, không nhãn: vẫn là
+    `lô gia` khi đủ rộng, đủ sâu và có cửa ra; ghế dò nhầm thành thiết bị vệ sinh không đổi tên nó."""
+    left, right, front = 3000, 3000 + width, 3000 - depth
+    segments = [
+        ((0, 3000), (9000, 3000)),
+        ((0, 9000), (9000, 9000)),
+        ((0, front), (0, 9000)),
+        ((9000, 0), (9000, 9000)),
+        ((0, front), (left, front)),
+        ((left, front), (left, 3000)),
+        ((right, 0), (right, 3000)),
+        ((right, 0), (9000, 0)),
+    ]
+    x, y = left + width // 2, 3000 - depth // 2
+    detections = [DetectionPx(label="sanitary_fixture", box=_box(x - 200, y - 200, x + 200, y + 200), confidence=0.5)]
+    if glazed:
+        detections.append(DetectionPx(label="window", box=_box(x - 500, 2940, x + 500, 3060), confidence=0.5))
+    rooms = _rooms_with([_wall(fake_clock, start, end) for start, end in segments], (), fake_clock, *detections)
+    assert [room.usage for room in _holding(rooms, x, y)] == usages
+
+
+def test_envelope__small_corner_with_two_walls_is_not_a_room(fake_clock: FakeClock) -> None:
+    """Góc hở 1,8 x 1,8 m chỉ có tường hai mặt: sân ngoài nhà, không thành lô gia."""
+    segments = [
+        ((0, 0), (9000, 0)),
+        ((0, 6000), (9000, 6000)),
+        ((0, 0), (0, 6000)),
+        ((9000, -1800), (9000, 6000)),
+        ((7200, -1800), (7200, -1700)),
+    ]
+    rooms = _rooms_with([_wall(fake_clock, start, end) for start, end in segments], (), fake_clock)
+    assert _holding(rooms, 8100, -900) == []
+
+
 def test_envelope__long_hall_open_at_one_end_is_not_a_loggia(fake_clock: FakeClock) -> None:
     """Hành lang 9 x 1,4 m hở một đầu: là phòng, không thành lô gia (chỉ đầu hẹp hở); lô gia 3 x 1,4 m hở đầu hẹp vẫn
     là lô gia."""

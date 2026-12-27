@@ -931,13 +931,35 @@ def _rim_outlines(lines: Sequence[shapely.LineString], rooms: Sequence[Sequence[
         overlap = sum(face.intersection(polygons[int(i)]).area for i in room_tree.query(face, predicate="intersects"))
         if overlap > 0.5 * face.area:
             continue
-        x0, y0, x1, y1 = face.bounds
-        if face.area < _RIM_FILL * (x1 - x0) * (y1 - y0) or face.buffer(-_RAIL_MIN_DEPTH_MM / 2).is_empty:
+        if not _boxy(face):
             continue
         if _walled_sides(face, _near_walls(face, lines, line_tree)) < 3:
             continue
         found.append(_outline_points(shapely.Polygon(face.exterior)))
     return found
+
+
+def _boxy(face: shapely.Polygon) -> bool:
+    """`face` có dáng lô gia: gần chữ nhật (≥ `_RIM_FILL` hộp bao) và chứa được hình tròn đường kính
+    `_RAIL_MIN_DEPTH_MM` (chỗ đứng, không phải dải mảnh giữa tường và biên)."""
+    x0, y0, x1, y1 = face.bounds
+    return face.area >= _RIM_FILL * (x1 - x0) * (y1 - y0) and not face.buffer(-_RAIL_MIN_DEPTH_MM / 2).is_empty
+
+
+def _entered(face: shapely.Polygon, near_walls: BaseGeometry, openings: shapely.STRtree) -> bool:
+    """Có hộp cửa đi/cửa sổ nằm dọc cạnh tường của `face` không (≥ nửa cạnh dài hộp): người ở trong nhà ra được lô gia
+    qua đó. Hốc ngoài nhà giữa hai khối cũng có ba mặt tường nhưng không có cửa (bench-3d cn-08, cn-19)."""
+    walled = face.exterior.intersection(near_walls)
+    boxes = (openings.geometries[int(i)] for i in openings.query(walled, predicate="dwithin", distance=ROOM_SNAP_MM))
+    return any(
+        walled.intersection(box.buffer(ROOM_SNAP_MM, join_style="mitre")).length >= _long_side(box) / 2 for box in boxes
+    )
+
+
+def _long_side(box: shapely.Polygon) -> float:
+    """Cạnh dài hộp bao của `box`."""
+    x0, y0, x1, y1 = box.bounds
+    return float(max(x1 - x0, y1 - y0))
 
 
 def _near_walls(face: shapely.Polygon, lines: Sequence[shapely.LineString], line_tree: shapely.STRtree) -> BaseGeometry:
@@ -962,6 +984,7 @@ def _envelope_outlines(
     rooms: Sequence[Sequence[Point]],
     labels: Sequence[RoomLabel | None],
     centres: Sequence[Point],
+    openings: shapely.STRtree,
 ) -> list[tuple[list[Point], bool, list[shapely.LineString]]]:
     """Phòng hở ra mặt ngoài: ô do đường khép `lines` và đường bao căn chia ra, kèm cờ lô gia và biên hở.
 
@@ -974,7 +997,9 @@ def _envelope_outlines(
 
     Mỗi ô lấy vòng ngoài (tính cả lỗ) trừ các phòng có sẵn; còn < 50 % thì bỏ (vòng ôm các phòng có sẵn là bao cả
     căn), không thì giữ mảnh lớn nhất. Mảnh thành phòng khi ≥ `_ENVELOPE_WALLED` cạnh hộp bao sát đường khép
-    (`_walled_sides`: chặn chẻ thừa lô gia), chứa tâm nhãn chữ hay rộng ≥ `_ENVELOPE_MIN_M2`, và không ôm quanh các
+    (`_walled_sides`: chặn chẻ thừa lô gia), chứa tâm nhãn chữ, rộng ≥ `_ENVELOPE_MIN_M2` hay là lô gia nhỏ lõm vào mặt
+    nhà (≥ 3 cạnh, ≥ `_RIM_M2[0]`, `_boxy`: chuẩn của `_rim_outlines`, vốn bỏ sót nó vì biên bao lồi nằm xa; 9/21 lô gia
+    mất vùng ở bench-3d rộng 1,65-3,63 m²) có hộp ô mở `openings` trên cạnh tường (`_entered`), và không ôm quanh các
     phòng có sẵn (`_ENVELOPE_WRAP`): vành giữa căn và mép bàn/khung ảnh dò thành tường bao lấy cả căn, không phải
     phòng (bench-3d photo-tilted-ch05). Cờ lô gia: không nhãn, trong `_RIM_M2`, nông
     (`_depth_mm` ≤ `_LOGGIA_DEPTH_MM`), cạnh dài ≤ 2·`_LOGGIA_DEPTH_MM` hoặc ≤ hai lần biên hở (xa đường khép): hành
@@ -1029,7 +1054,7 @@ def _envelope_outlines(
             continue
         for part in _simple_parts(max(parts, key=lambda part: part.area)):
             face = _squared(part, _near_walls(part, lines, line_tree))
-            room = _envelope_room(face, lines, line_tree, (taken, room_tree), seeds)
+            room = _envelope_room(face, lines, line_tree, (taken, room_tree), seeds, openings)
             if room is None:
                 continue
             outline, loggia = room
@@ -1133,19 +1158,24 @@ def _envelope_room(
     line_tree: shapely.STRtree,
     rooms: tuple[Sequence[shapely.Polygon], shapely.STRtree],
     seeds: shapely.STRtree,
+    openings: shapely.STRtree,
 ) -> tuple[list[Point], bool] | None:
     """Outline + cờ lô gia của mảnh không lỗ `face` theo luật `_envelope_outlines`; `None` nếu không thành phòng."""
     taken, room_tree = rooms
     labelled = bool(seeds.query(face, predicate="contains").size)
     area_m2 = face.area / 1e6
-    if not labelled and area_m2 < _ENVELOPE_MIN_M2:
+    if not labelled and area_m2 < _RIM_M2[0]:
+        return None
+    near_walls = _near_walls(face, lines, line_tree)
+    sides = _walled_sides(face, near_walls)
+    wide = labelled or area_m2 >= _ENVELOPE_MIN_M2
+    if not wide and not (sides >= 3 and _boxy(face) and _entered(face, near_walls, openings)):
         return None
     hull = shapely.convex_hull(face)
     wrapped = sum(hull.intersection(taken[int(i)]).area for i in room_tree.query(hull, predicate="intersects"))
     if wrapped > _ENVELOPE_WRAP * face.area:
         return None
-    near_walls = _near_walls(face, lines, line_tree)
-    if _walled_sides(face, near_walls) < _ENVELOPE_WALLED:
+    if sides < _ENVELOPE_WALLED:
         return None
     outline = _outline_points(face)
     depth = _depth_mm(outline)
@@ -1762,12 +1792,15 @@ def build_rooms(
     tips = [(w.centreline.start.x, w.centreline.start.y, w.centreline.end.x, w.centreline.end.y) for w in walls]
     centrelines: Geoms = np.asarray(shapely.linestrings(np.array(tips, dtype=float).reshape(-1, 2, 2)), dtype=object)
     bare = [*centrelines, *lines[len(walls) :]]
-    envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres)
+    openings = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS])
+    envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres, openings)
+    # Lô gia nhỏ của đường bao theo chuẩn lô gia rìa: tên thắng đồ dò nhầm (ghế, chậu cây), không gộp vào phòng kề.
+    niches = [o for o, loggia, _ in envelope if loggia and polygon_area_m2(o) < _ENVELOPE_MIN_M2]
     opened = [outline for outline, _, _ in envelope]
     if closers_out is not None:
         closers_out.extend(_open_edge_closers([edge for _, _, edges in envelope for edge in edges], walls))
     rims = _rim_outlines(lines, [*closed, *seeded, *opened])
-    rim_keys = {tuple(outline) for outline in rims}
+    rim_keys = {tuple(outline) for outline in [*rims, *niches]}
     porch_keys = {tuple(outline) for outline, loggia, _ in envelope if loggia}
     kept: list[tuple[list[Point], float]] = []
     for outline in _split_by_labels([*closed, *seeded, *opened, *rims], walls, parsed, centres):
@@ -1782,7 +1815,8 @@ def build_rooms(
         bodies,
         [*doors, *rails],
         [line for line in closers if line.length > ROOM_GAP_CLOSE_MM + 2 * _CLOSER_TRIM_MM],
-        [centre for label, centre in zip(parsed, centres, strict=True) if label is not None],
+        [centre for label, centre in zip(parsed, centres, strict=True) if label is not None]
+        + [_rounded(*shapely.Polygon([(p.x, p.y) for p in o]).representative_point().coords[0]) for o in niches],
     )
     trusted = scaling.build == scaling.final if scale_trusted is None else scale_trusted
     if trusted:  # tỉ lệ đoán thì diện tích ghi không so được với mm

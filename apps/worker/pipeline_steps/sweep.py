@@ -15,7 +15,8 @@ Hai bất biến đắt giá:
   là gửi lại chính suy luận đang chạy (lãng phí GPU) và đốt một lượt `step_requeue_count`.
 - **Hàng ML còn việc chỉ giữ lượt khi còn worker nghe nó** (NO-1188): không worker nào trả lời suốt `ML_DOWN_S` thì
   lượt ở bước ML im quá ngưỡng đầu hỏng ngay `PIPELINE_STALLED`, không gửi lại (không ai nhận). Trước đây hàng đầy
-  giữ lượt tới `PIPELINE_RUN_MAX_S`, người dùng đợi hơn 8 giờ.
+  giữ lượt tới `PIPELINE_RUN_MAX_S`, người dùng đợi hơn 8 giờ. Hàng CPU còn việc cũng không giữ lượt đó, chỉ bắt im
+  lâu hơn (`STALLED_CPU_BUSY_FACTOR`).
 - **Mốc im đọc hai lần**: một lần không khoá để chọn lô, một lần dưới `lock_run` + `load_pins(
   for_update=True)` — kết quả thật tới giữa hai lần đọc thì lượt bị bỏ khỏi lượt quét này.
 
@@ -61,9 +62,12 @@ ML_DOWN_S: Final = 14 * 60.0
 """Không worker nào trả lời suốt ngần này mới coi là chết: bốn nhịp quét 5 phút liền (trừ sai số nhịp), đủ dài cho
 một lượt deploy hay làm ấm model (≤ 5 phút)."""
 ML_MISSING_KEY: Final = "sweep:ml_missing_since"
-"""Giây epoch của lượt hỏi đầu tiên không ai trả lời (DB broker); worker trả lời thì xoá. Ngoài mẫu ACL của `ml`."""
-ML_MISSING_TTL_S: Final = 900
-"""Hạn của khoá, đặt lại mỗi lượt im: lịch quét ngừng quá lâu thì mốc cũ tự mất, không ghép hai lần vắng rời nhau."""
+"""`"<đầu> <cuối>"`: giây epoch lượt vắng đầu và cuối của chuỗi vắng liền (DB broker). Ngoài mẫu ACL của `ml`."""
+ML_MISSING_GAP_S: Final = 450
+"""Hai lượt vắng cách nhau quá ngần này (hơn một nhịp quét, chưa tới hai) là có lượt ở giữa không thấy vắng (hàng rỗng,
+broker lỗi, lịch ngừng): đếm lại từ đầu."""
+STALLED_CPU_BUSY_FACTOR: Final = 3
+"""Hàng CPU còn việc thì kết quả ML đã xong có thể còn nằm trong đó: ngưỡng im để đánh hỏng nhân ba (30 phút)."""
 
 _ML_STEPS: Final = list(MODEL_FAMILIES)
 
@@ -71,9 +75,10 @@ _CANDIDATES: Final = text(
     "SELECT r.id FROM pipeline_runs r JOIN pipeline_run_models m ON m.run_id = r.id"
     " WHERE r.status = 'running' AND r.superseded_by IS NULL"
     " AND :now - greatest(r.updated_at, m.updated_at, m.last_used_at)"
-    " >= make_interval(secs => :after * CASE WHEN :ml_down AND r.current_step = ANY(:ml_steps) THEN 1"
-    " ELSE power(2, m.step_requeue_count) END)"
-    " AND (NOT (:cpu_busy OR (:ml_busy AND r.current_step = ANY(:ml_steps)))"
+    " >= make_interval(secs => CASE WHEN :ml_down AND r.current_step = ANY(:ml_steps) THEN :stalled_after"
+    " ELSE :after * power(2, m.step_requeue_count) END)"
+    " AND ((:ml_down AND r.current_step = ANY(:ml_steps))"
+    " OR NOT (:cpu_busy OR (:ml_busy AND r.current_step = ANY(:ml_steps)))"
     " OR (r.started_at IS NOT NULL AND :now - r.started_at > make_interval(secs => :run_max)))"
     " ORDER BY greatest(r.updated_at, m.updated_at, m.last_used_at), r.id LIMIT :batch"
 ).bindparams(bindparam("ml_steps", type_=ARRAY(Text)))
@@ -100,8 +105,15 @@ async def _queue_length(broker: AsyncRedis, key: str) -> int | None:
         return None
 
 
+def _stalled_after(settings: StepsSettings, *, cpu_busy: bool) -> float:
+    """Số giây im để lượt ở bước ML bị đánh hỏng khi worker ML đã chết."""
+    return float(settings.PIPELINE_STEP_REQUEUE_AFTER_S * (STALLED_CPU_BUSY_FACTOR if cpu_busy else 1))
+
+
 async def _ml_down(broker: AsyncRedis, clock: Clock) -> bool:
-    """Không worker nào nghe hàng ML trả lời suốt `ML_DOWN_S`; không hỏi được (Redis lỗi) → `False`, coi như còn sống.
+    """Mọi lượt hỏi liền nhau suốt `ML_DOWN_S` đều không worker nào nghe hàng ML trả lời.
+
+    Không hỏi được (Redis lỗi) → `False`, coi như còn sống.
 
     Hỏi qua điều khiển từ xa của Celery chứ không đọc khoá nhịp tim do `ml` ghi: worker `ml` bản cũ cũng trả lời, nên
     deploy từng phần không bị nhầm là chết, và `ml` không cần thêm quyền Redis nào.
@@ -111,13 +123,14 @@ async def _ml_down(broker: AsyncRedis, clock: Clock) -> bool:
             await broker.delete(ML_MISSING_KEY)
             return False
         now = clock.now().timestamp()
-        await broker.set(ML_MISSING_KEY, now, nx=True, ex=ML_MISSING_TTL_S)
-        await broker.expire(ML_MISSING_KEY, ML_MISSING_TTL_S)
-        since = await broker.get(ML_MISSING_KEY)
+        first, last = map(float, (await broker.get(ML_MISSING_KEY) or f"{now} {now}").split())
+        if now - last > ML_MISSING_GAP_S:
+            first = now
+        await broker.set(ML_MISSING_KEY, f"{first} {now}", ex=ML_MISSING_GAP_S)
     except (OSError, RedisError, *BROKER_CONNECTION_ERRORS) as exc:
         _log.warning("sweep_ml_worker_unknown", extra={"reason": type(exc).__name__})
         return False
-    missing_s = 0.0 if since is None else now - float(since)
+    missing_s = now - first
     _log.warning("sweep_ml_worker_missing", extra={"missing_s": missing_s})
     return missing_s >= ML_DOWN_S
 
@@ -133,6 +146,7 @@ async def _candidates(
         "cpu_busy": cpu_busy,
         "ml_busy": ml_busy,
         "ml_down": ml_down,
+        "stalled_after": _stalled_after(settings, cpu_busy=cpu_busy),
         "ml_steps": _ML_STEPS,
         "batch": batch,
     }
@@ -188,7 +202,7 @@ async def _requeue_one(
     clock: Clock,
     settings: StepsSettings,
     *,
-    ml_down: bool = False,
+    stalled_after: float | None = None,
 ) -> None:
     """Một giao dịch cho một lượt, rồi **luôn** chờ callback sau commit ([6] "khuôn").
 
@@ -197,7 +211,7 @@ async def _requeue_one(
     `return` trong `async with` làm hàm lịch trả về trước khi sự kiện kịp phát.
     """
     async with session_scope(sessionmaker) as db:
-        await _requeue_body(db, run_id, clock, settings, ml_down=ml_down)
+        await _requeue_body(db, run_id, clock, settings, stalled_after=stalled_after)
     await after_commit_idle(db)
 
 
@@ -207,8 +221,13 @@ async def _fail(db: AsyncSession, run: RunRow, code: str, clock: Clock, *, idle:
     await record_step(db, run_id=run.id, step=run.current_step, status="failed", clock=clock, error_code=code)
 
 
-async def _requeue_body(db: AsyncSession, run_id: str, clock: Clock, settings: StepsSettings, *, ml_down: bool) -> None:
-    """Khoá lượt, kiểm lại mốc im dưới khoá, gửi lại bước hay đánh hỏng: worker ML chết, hết trần (không commit)."""
+async def _requeue_body(
+    db: AsyncSession, run_id: str, clock: Clock, settings: StepsSettings, *, stalled_after: float | None
+) -> None:
+    """Khoá lượt, kiểm lại mốc im dưới khoá, gửi lại bước hay đánh hỏng: worker ML chết, hết trần (không commit).
+
+    `stalled_after` là ngưỡng im của lượt ở bước ML khi worker ML đã chết; `None` = worker còn sống.
+    """
     run = await lock_run(db, run_id=run_id)
     if run is None:
         return
@@ -216,12 +235,14 @@ async def _requeue_body(db: AsyncSession, run_id: str, clock: Clock, settings: S
     idle = None if pins is None else await _idle_seconds(db, run_id, clock)
     if pins is None or idle is None:
         return
-    stalled = ml_down and run.current_step in _ML_STEPS
+    if run.current_step not in _ML_STEPS:
+        stalled_after = None
     count = pins.step_requeue_count
-    if idle < settings.PIPELINE_STEP_REQUEUE_AFTER_S * (1 if stalled else 2**count):
+    backoff = settings.PIPELINE_STEP_REQUEUE_AFTER_S * 2**count
+    if idle < (backoff if stalled_after is None else stalled_after):
         _log.info("sweep_run_fresh", extra={"run_id": run_id, "idle_s": idle})
         return
-    if stalled:
+    if stalled_after is not None:
         await _fail(db, run, PIPELINE_STALLED, clock, idle=idle)
         return
     if count >= settings.PIPELINE_STEP_REQUEUE_MAX:
@@ -257,5 +278,6 @@ async def run_stuck_pipeline_sweep(
         "sweep_scan",
         extra={"found": len(run_ids), "cpu_busy": cpu_busy, "ml_busy": ml_busy, "ml_down": ml_down},
     )
+    stalled_after = _stalled_after(settings, cpu_busy=cpu_busy) if ml_down else None
     for run_id in run_ids:
-        await _requeue_one(sessionmaker, run_id, clock, settings, ml_down=ml_down)
+        await _requeue_one(sessionmaker, run_id, clock, settings, stalled_after=stalled_after)

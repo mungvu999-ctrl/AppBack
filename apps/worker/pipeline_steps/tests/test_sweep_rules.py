@@ -518,6 +518,65 @@ async def test_sweep_keeps_waiting_behind_a_live_ml_worker(
     assert await read_count(db_sessionmaker, arranged.run_id) == 0
 
 
+@pytest.mark.parametrize("gap", ["empty_queue", "broker_error"])
+async def test_sweep_counts_only_unbroken_absence_of_the_ml_worker(
+    sweep_env: SyncRedis,
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+    gap: str,
+) -> None:
+    """Vắng ở phút 5, 10; phút 15 hàng rỗng (worker về làm hết) hay broker lỗi; vắng lại từ phút 20.
+
+    Mốc phải tính lại từ phút 20: phút 20-30 chưa phải là chết, phút 35 (bốn lượt vắng liền) mới là chết.
+    Lượt im từ phút 10 nên phút 15 chưa tới hạn gửi lại, phút 20 đã đủ im để bị đánh hỏng oan.
+    """
+    arranged = await arrange_run(db_sessionmaker, local_storage, fake_clock)
+    start = await set_idle(db_sessionmaker, arranged.run_id, fake_clock, seconds=0) - timedelta(minutes=10)
+    broken = False
+
+    def probe(queue: str, *, timeout_s: float) -> bool:
+        """Không ai trả lời, hay broker đứt kết nối khi `broken`."""
+        if broken:
+            raise RedisConnectionError("broker không phục vụ được")
+        return False
+
+    monkeypatch.setattr(sweep_core, "queue_has_worker", probe)
+    statuses = {}
+    for minute in range(5, 40, 5):
+        fake_clock.set(start + timedelta(minutes=minute))
+        broken = minute == 15 and gap == "broker_error"
+        sweep_env.delete(ML_QUEUE)
+        if not (minute == 15 and gap == "empty_queue"):
+            send_task("ml.infer.walls.segment", RunStepPayload(run_id=arranged.run_id))
+        await sweep(db_sessionmaker, fake_clock)
+        statuses[minute] = (await run_row(db_sessionmaker, arranged.run_id)).status
+
+    assert [minute for minute, status in statuses.items() if status == "failed"] == [35]
+
+
+async def test_sweep_fails_ml_run_of_dead_worker_while_cpu_queue_is_busy(
+    sweep_env: SyncRedis, db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
+) -> None:
+    """Worker ML chết và hàng `pipeline.cpu` lúc nào cũng còn việc: lượt vẫn hỏng, ở phút 30 chứ không phút 20.
+
+    Đợi lâu hơn vì kết quả ML đã xong có thể còn nằm trong hàng CPU. Lượt không ở bước ML vẫn được giữ.
+    """
+    arranged = await arrange_run(db_sessionmaker, local_storage, fake_clock)
+    quality = await arrange_run(db_sessionmaker, local_storage, fake_clock, step="qualityCheck")
+    for run in (arranged, quality):
+        start = await set_idle(db_sessionmaker, run.run_id, fake_clock, seconds=0)
+    send_task("ml.infer.walls.segment", RunStepPayload(run_id=arranged.run_id))
+    send_task(BUILD_TASK, RunStepPayload(run_id=new_id("run", SystemClock())))
+
+    assert await _sweep_every_5_min(db_sessionmaker, fake_clock, start, count=12, run_id=arranged.run_id) == 30
+
+    assert (await run_row(db_sessionmaker, arranged.run_id)).error_code == PIPELINE_STALLED
+    assert (await run_row(db_sessionmaker, quality.run_id)).status == "running"
+    assert sweep_env.llen(CPU_QUEUE) == 1, "hàng CPU còn việc thì không gửi lại lượt nào"
+
+
 async def test_sweep_treats_unreachable_broker_as_live_worker(
     sweep_env: SyncRedis,
     db_sessionmaker: Maker,
@@ -545,7 +604,8 @@ def test_queue_has_worker_sees_only_the_queue_it_listens_to(
     """Worker thật nghe `ml.training` (như `ml-train`) không tính là worker của `ml.infer`; không worker → `False`."""
     assert not queue_has_worker(ML_QUEUE, timeout_s=helpers.ML_PING_TIMEOUT_S)
     with celery_worker_factory(["ml.training"]):
-        assert queue_has_worker("ml.training", timeout_s=ENTER_WAIT_S / 10)
+        # Máy bận có thể trễ một lượt trả lời (lịch quét cũng đòi nhiều lượt vắng liền): hỏi lại tới `ENTER_WAIT_S`.
+        assert any(queue_has_worker("ml.training", timeout_s=ENTER_WAIT_S / 10) for _ in range(10))
         assert not queue_has_worker(ML_QUEUE, timeout_s=helpers.ML_PING_TIMEOUT_S)
 
 

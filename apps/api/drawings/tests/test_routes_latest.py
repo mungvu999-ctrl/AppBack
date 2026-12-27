@@ -12,6 +12,7 @@ from datetime import timedelta
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.drawings.progress import FIRST_STEP
@@ -297,3 +298,23 @@ async def test_drawings_list_latest_uploads__C15_limit_out_of_range(
         latest_path(scene.project.id), headers=headers_of(scene.user), params={"limit": limit}
     )
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(("idle_min", "listed"), [(9, True), (11, False)])
+async def test_drawings_list_latest_uploads__C01_receiving_goes_stale(
+    db_session: AsyncSession, api_client: AsyncClient, fake_clock: FakeClock, idle_min: int, listed: bool
+) -> None:
+    """NO-1191: tầng chỉ có lượt tải đang nhận khúc → có mục; im quá 10 phút là bỏ dở, tầng về "chưa có bản vẽ"."""
+    scene = await make_scene(db_session)
+    upload = await make_upload(db_session, project=scene.project, floor=scene.floor)
+    await _tick(db_session, fake_clock)
+    await db_session.execute(
+        text("UPDATE uploads SET updated_at = now() - make_interval(mins => :idle) WHERE id = :id"),
+        {"idle": idle_min, "id": upload.id},
+    )
+    await db_session.commit()
+
+    response = await api_client.get(latest_path(scene.project.id), headers=headers_of(scene.user))
+    attach_floor_order(response, [scene.floor.level_id])
+    assert response.status_code == 200
+    assert [item["uploadId"] for item in response.json()["items"]] == ([upload.id] if listed else [])

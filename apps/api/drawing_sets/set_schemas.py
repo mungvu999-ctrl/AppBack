@@ -202,9 +202,13 @@ class CropOut(WireModel):
 
 
 class ViewQuestionOut(WireModel):
-    """Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt."""
+    """Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt.
+
+    `reason: "notRead"` chỉ ở `NO_TEXT`: máy chưa đọc trang này (worker ML không chạy, hết giờ, bộ đọc hỏng), khác
+    với "đã đọc mà không thấy chữ" (vắng `reason`) — bản vẽ không có lỗi, đừng khuyên tải bản rõ hơn (NO-1189)."""
 
     code: QuestionCode
+    reason: Literal["notRead"] | None = None
 
 
 class ViewTargetOut(WireModel):

@@ -10676,10 +10676,22 @@
       },
       "ViewQuestionOut": {
         "additionalProperties": false,
-        "description": "Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt.",
+        "description": "Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt.\n\n`reason: \"notRead\"` chỉ ở `NO_TEXT`: máy chưa đọc trang này (worker ML không chạy, hết giờ, bộ đọc hỏng), khác\nvới \"đã đọc mà không thấy chữ\" (vắng `reason`) — bản vẽ không có lỗi, đừng khuyên tải bản rõ hơn (NO-1189).",
         "properties": {
           "code": {
             "$ref": "#/components/schemas/QuestionCode"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "const": "notRead",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "required": [

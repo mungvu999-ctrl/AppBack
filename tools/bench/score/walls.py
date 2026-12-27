@@ -16,7 +16,7 @@ TIERS = (100, 150, 200, 220, 300, 400)  # các bậc bề dày tường chuẩn 
 _CELL = 50.0  # ô lưới tô vỏ (mm)
 _MAX_CELLS = 4e7
 _OUTDOOR = ("loggia", "balcony")
-_LOW_WALL_MM = 1800  # lan can, tường rào cao tới mức này (bằng `FENCE_MM` của `pipeline_build/low_walls.py`)
+_LOW_WALL_MM = (300, 1800)  # lan can, tường rào: từ ghi chú thấp nhất tới `FENCE_MM` của `pipeline_build/low_walls.py`
 _THICK_LIMIT = 450  # dày hơn mức này không còn là tường "thật" khi xét bậc (vách giả, cột)
 
 
@@ -124,7 +124,7 @@ def _height_ok(wall: dict[str, Any], storey_mm: float | None) -> bool:
     Không đối chiếu đáp án nên không thấy tường nhà bị hạ nhầm thành tường thấp; tường bao thấp vẫn trượt.
     """
     height = wall["heightMm"]
-    return height == storey_mm or (wall.get("kind") == "partition" and 0 < height <= _LOW_WALL_MM)
+    return height == storey_mm or (wall.get("kind") == "partition" and _LOW_WALL_MM[0] <= height <= _LOW_WALL_MM[1])
 
 
 def wall_marks(case: Case, c: dict[str, str]) -> WallFacts:

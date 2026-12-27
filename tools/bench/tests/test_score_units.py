@@ -13,12 +13,13 @@ import pytest
 from tools.bench.score import __main__ as score_cli
 from tools.bench.score import io as score_io
 from tools.bench.score import report
+from tools.bench.score.case import build_case
 from tools.bench.score.engine import score_case
 from tools.bench.score.geometry import band, count_crit, inside, sample, seg_dist, self_cross
 from tools.bench.score.openings import _host_length
 from tools.bench.score.reliability import _broken, has_nonfinite
 from tools.bench.score.verdict import finalize, is_silent, verdict_of
-from tools.bench.score.walls import _height_ok
+from tools.bench.score.walls import wall_marks
 
 # Fixture `synth_root` dùng chung (luật cổng: chỉ một conftest.py ở gốc repo).
 pytest_plugins = ["tools.bench.tests.fixtures"]
@@ -62,22 +63,24 @@ def test_polygon_helpers() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "height", "ok"),
+    ("kind", "height", "mark"),
     [
-        ("envelope", 3300, True),
-        ("partition", 3300, True),
-        ("partition", 1100, True),
-        ("partition", 1800, True),
-        ("partition", 1801, False),
-        ("partition", 0, False),
-        ("envelope", 1100, False),
-        (None, 1100, False),
+        ("envelope", 3300, "Đ"),
+        ("partition", 300, "Đ"),
+        ("partition", 1800, "Đ"),
+        ("partition", 299, "T"),
+        ("partition", 1801, "T"),
+        ("envelope", 1100, "T"),
+        (None, 1100, "T"),
     ],
 )
-def test_wall_height_accepts_low_partitions(kind: str | None, height: int, ok: bool) -> None:
-    """W3: chỉ tường ngăn cao tới 1800 được thấp hơn tầng; tường bao hay tường không rõ loại thì không (NO-1088)."""
-    wall = {"heightMm": height} if kind is None else {"heightMm": height, "kind": kind}
-    assert _height_ok(wall, 3300) is ok
+def test_w3_accepts_low_partitions(synth_root: Path, kind: str | None, height: int, mark: str) -> None:
+    """W3 qua `wall_marks`: chỉ tường ngăn cao 300-1800 được thấp hơn tầng, tường bao thấp vẫn trượt (NO-1088)."""
+    case = build_case(score_io.Bench(synth_root, synth_root / "run"), "v-base", cal=False)
+    case.walls = [{**case.walls[0], "heightMm": height, "kind": kind}, *case.walls[1:]]
+    marks: dict[str, str] = {}
+    wall_marks(case, marks)
+    assert marks["W3"] == mark
 
 
 def test_verdict_rules() -> None:

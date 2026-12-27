@@ -163,6 +163,11 @@ Còn chưa có phòng khách thì phòng không tên lớn nhất, rộng hơn s
 lang căn hộ, hành lang chung tầng điển hình rộng 1,2-2 m dù dài trên 18 m² hay gấp chữ L/T (hộp bao sâu ~6 m) vẫn là
 hành lang (BENCH3D-14)."""
 
+_DINING_CHAIRS = 4
+"""Bàn và từ 4 ghế là bộ bàn ăn (bàn làm việc có 1-2 ghế). Tầng có phòng ngủ, chưa có phòng khách, không phòng không tên
+nào rộng hơn `_OPEN_SPACE_M2`: phòng không tên có bộ bàn ăn, không giường, không thiết bị vệ sinh → phòng khách
+(bench-3d cn-09, f-04, f-09: khách + bếp + ăn 13,6-16,4 m² thành "phòng chưa rõ tên")."""
+
 _LIVING_OVER_BEDROOM = 1.3
 """Còn chưa có phòng khách mà tầng có ≥ 2 phòng ngủ suy từ đồ đạc, phòng ngủ lớn nhất rộng hơn `_OPEN_SPACE_M2` và
 ≥ 1,3 lần phòng ngủ thứ hai → phòng khách (BENCH3D-23): căn hộ luôn có phòng khách; "phòng ngủ" lớn gấp rưỡi phòng
@@ -1364,6 +1369,7 @@ def _open_space_labels(
     texted: Sequence[bool] = (),
     terrace: RoomLabel | None = None,
     area_factor: float = 1.0,
+    dining: Sequence[bool] = (),
 ) -> list[RoomLabel | None]:
     """Phòng khách cho tầng chưa có phòng khách (`_OPEN_SPACE_M2`).
 
@@ -1373,7 +1379,8 @@ def _open_space_labels(
 
     "Bếp" rộng, "hành lang" rộng và không hẹp (`_roomy`) → phòng khách; không có thì phòng không tên lớn nhất, không
     hẹp, khi tầng đã đọc được (`read_level`: nhãn chữ hay tên suy từ đồ đạc; lô gia rìa, hộp kỹ thuật chỉ suy từ hình
-    học nên không tính); không có nữa thì phòng ngủ suy từ đồ lớn hẳn (`_LIVING_OVER_BEDROOM`).
+    học nên không tính), rồi phòng không tên có bộ bàn ăn (`dining`, `_DINING_CHAIRS`); không có nữa thì phòng
+    ngủ suy từ đồ lớn hẳn (`_LIVING_OVER_BEDROOM`).
     `area_factor`: `areas_m2` x số này = m² ở tỉ lệ ghi ra lớp.
     """
     named = list(labels)
@@ -1394,6 +1401,8 @@ def _open_space_labels(
         if unnamed:
             named[max(unnamed, key=lambda i: areas_m2[i])] = terrace
         return named
+    if not unnamed and any(label.usage == "bedroom" for label in known):
+        unnamed = [i for i, table in enumerate(dining) if table and named[i] is None and _roomy(outlines[i])]
     if not opened and unnamed and read_level:
         opened = [max(unnamed, key=lambda i: areas_m2[i])]
     if not opened:
@@ -1422,8 +1431,9 @@ def _fixtures_in(
     outlines: Sequence[Sequence[Point]], detections: Sequence[DetectionPx], scaling: Scaling
 ) -> list[set[str]]:
     """Nhãn đồ đạc có tâm trong mỗi `outline`; tủ bếp dài ≥ `_KITCHEN_RUN_MM` → `kitchen_run`, tủ áo ngắn hơn
-    `_WARDROBE_MIN_MM` → `wardrobe_short`."""
+    `_WARDROBE_MIN_MM` → `wardrobe_short`; bàn và ≥ `_DINING_CHAIRS` ghế → thêm `dining_set`."""
     found_in: list[set[str]] = [set() for _ in outlines]
+    chairs = Counter[int]()
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines]
     tree = shapely.STRtree(polygons)
     for d in detections:
@@ -1437,6 +1447,10 @@ def _fixtures_in(
             label = label if long_side >= _WARDROBE_MIN_MM else "wardrobe_short"
         for room in tree.query(shapely.Point(centre.x, centre.y), predicate="within"):
             found_in[int(room)].add(label)
+            chairs[int(room)] += label == "chair"
+    for room, count in chairs.items():
+        if count >= _DINING_CHAIRS and "table" in found_in[room]:
+            found_in[room].add("dining_set")
     return found_in
 
 
@@ -1879,6 +1893,7 @@ def build_rooms(
         texted=[text is not None for text in from_text],
         terrace=next((label for label in parsed if label is not None and label.name.startswith(_ROOF_TERRACES)), None),
         area_factor=(scaling.final / scaling.build) ** 2,
+        dining=["dining_set" in found and not found & _NOT_LOGGIA for found in found_in],
     )
     labels = name_rooms(merged)
     # Tên đổi khác nhãn chữ (bếp/sảnh rộng → phòng khách) là suy đoán, không mang tin cậy của chữ trên bản vẽ (B12).

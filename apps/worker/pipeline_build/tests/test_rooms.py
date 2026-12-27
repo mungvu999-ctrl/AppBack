@@ -1002,6 +1002,38 @@ def test_wide_kitchen_or_hall_is_the_living_room_unless_the_level_has_one(fake_c
     assert _usages(_two_20_m2_rooms(fake_clock), living, run, fake_clock) == ["kitchen", "livingRoom"]
 
 
+@pytest.mark.parametrize(
+    ("left", "chairs", "extra", "usage"),
+    [
+        ("bed", 4, (), "livingRoom"),
+        ("bed", 3, (), "other"),  # bàn làm việc, bàn trà
+        ("bed", 4, ("sanitary_fixture",), "other"),
+        ("washing_machine", 4, (), "other"),  # tầng không có phòng ngủ: sân thượng, tầng kỹ thuật
+    ],
+)
+def test_unnamed_room_with_a_dining_set__is_the_living_room(
+    left: str, chairs: int, extra: tuple[str, ...], usage: str, fake_clock: FakeClock
+) -> None:
+    """Không gian khách-bếp-ăn 15 m² (dưới `_OPEN_SPACE_M2`) không tên, có bàn và 4 ghế, trên tầng có phòng ngủ mà chưa
+    có phòng khách → phòng khách; thiếu một điều kiện thì vẫn chưa rõ tên."""
+    segments = [
+        ((0, 0), (8000, 0)),
+        ((0, 3000), (8000, 3000)),
+        ((0, 0), (0, 3000)),
+        ((3000, 0), (3000, 3000)),
+        ((8000, 0), (8000, 3000)),
+    ]
+    labels = [(left, 1500), ("table", 5500), *(("chair", 4500 + 400 * i) for i in range(chairs))]
+    labels += [(label, 7000) for label in extra]
+    boxes = [
+        DetectionPx.model_validate({"label": label, "box": _box(x - 150, 1350, x + 150, 1650), "confidence": 0.8})
+        for label, x in labels
+    ]
+    walls = [_wall(fake_clock, start, end) for start, end in segments]
+    rooms = _rooms_with(walls, (), fake_clock, *boxes)
+    assert [room.usage for room in _holding(rooms, 5500, 1500)] == [usage]
+
+
 def test_largest_unnamed_room_of_a_read_level_is_the_living_room(fake_clock: FakeClock) -> None:
     """Tầng có phòng ngủ (giường) mà không phòng khách: phòng không tên 20 m² → phòng khách; tầng chưa đọc được gì
     thì giữ "phòng chưa rõ tên" (`test_bed_in_a_merged_region_over_25_m2_is_not_a_bedroom`)."""

@@ -953,18 +953,18 @@ def _boxy(face: shapely.Polygon) -> bool:
 
 def _entered(face: shapely.Polygon, near_walls: BaseGeometry, openings: shapely.STRtree) -> bool:
     """Có hộp cửa đi/cửa sổ nằm dọc cạnh tường của `face` không (≥ nửa cạnh dài hộp): người ở trong nhà ra được lô gia
-    qua đó. Hốc ngoài nhà giữa hai khối cũng có ba mặt tường nhưng không có cửa (bench-3d cn-08, cn-19)."""
+    qua đó. Hốc ngoài nhà giữa hai khối cũng có ba mặt tường nhưng không có cửa (bench-3d cn-08, cn-19).
+
+    Hộp chỉ nới `ROOM_SNAP_MM` ngang tường và chiều dài chỉ đo dọc tường: cửa sổ phòng bên dừng sát góc hốc không tính.
+    """
     walled = face.exterior.intersection(near_walls)
-    boxes = (openings.geometries[int(i)] for i in openings.query(walled, predicate="dwithin", distance=ROOM_SNAP_MM))
-    return any(
-        walled.intersection(box.buffer(ROOM_SNAP_MM, join_style="mitre")).length >= _long_side(box) / 2 for box in boxes
-    )
-
-
-def _long_side(box: shapely.Polygon) -> float:
-    """Cạnh dài hộp bao của `box`."""
-    x0, y0, x1, y1 = box.bounds
-    return float(max(x1 - x0, y1 - y0))
+    for i in openings.query(walled, predicate="dwithin", distance=ROOM_SNAP_MM):
+        x0, y0, x1, y1 = openings.geometries[int(i)].bounds
+        across_y = walled.intersection(shapely.box(x0, y0 - ROOM_SNAP_MM, x1, y1 + ROOM_SNAP_MM)).bounds
+        across_x = walled.intersection(shapely.box(x0 - ROOM_SNAP_MM, y0, x1 + ROOM_SNAP_MM, y1)).bounds
+        if max(across_y[2] - across_y[0], across_x[3] - across_x[1]) >= max(x1 - x0, y1 - y0) / 2:
+            return True
+    return False
 
 
 def _near_walls(face: shapely.Polygon, lines: Sequence[shapely.LineString], line_tree: shapely.STRtree) -> BaseGeometry:

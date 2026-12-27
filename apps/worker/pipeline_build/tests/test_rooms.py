@@ -1245,16 +1245,17 @@ def test_envelope__recessed_loggia_open_on_one_side_is_a_loggia(fake_clock: Fake
 
 
 @pytest.mark.parametrize(
-    ("width", "depth", "glazed", "usages"),
+    ("width", "depth", "window", "usages"),
     [
-        (2500, 1200, True, ["loggia"]),  # 3 m²: lô gia căn hộ thường gặp
-        (3000, 400, True, []),  # dải mép vỏ, không ai đứng được
-        (1100, 1200, True, []),  # 1,3 m²: hốc nhỏ, hộp kỹ thuật
-        (2500, 1200, False, []),  # hốc ngoài nhà giữa hai khối: không có cửa nào ra
+        (2500, 1200, (3750, 4750), ["loggia"]),  # 3 m²: lô gia căn hộ thường gặp
+        (3000, 400, (4000, 5000), []),  # dải mép vỏ, không ai đứng được
+        (1100, 1200, (3050, 4050), []),  # 1,3 m²: hốc nhỏ, hộp kỹ thuật
+        (2500, 1200, None, []),  # hốc ngoài nhà giữa hai khối: không có cửa nào ra
+        (2500, 1200, (2550, 2950), []),  # cửa sổ phòng bên, dừng cách góc hốc 50 mm
     ],
 )
 def test_envelope__small_recessed_loggia(
-    width: int, depth: int, glazed: bool, usages: list[str], fake_clock: FakeClock
+    width: int, depth: int, window: tuple[int, int] | None, usages: list[str], fake_clock: FakeClock
 ) -> None:
     """Lô gia dưới 4 m² lõm vào mặt nhà, ba mặt tường, mặt ngoài là lan can, cách xa biên bao lồi, không nhãn: vẫn là
     `lô gia` khi đủ rộng, đủ sâu và có cửa ra; ghế dò nhầm thành thiết bị vệ sinh không đổi tên nó."""
@@ -1271,8 +1272,8 @@ def test_envelope__small_recessed_loggia(
     ]
     x, y = left + width // 2, 3000 - depth // 2
     detections = [DetectionPx(label="sanitary_fixture", box=_box(x - 200, y - 200, x + 200, y + 200), confidence=0.5)]
-    if glazed:
-        detections.append(DetectionPx(label="window", box=_box(x - 500, 2940, x + 500, 3060), confidence=0.5))
+    if window:
+        detections.append(DetectionPx(label="window", box=_box(window[0], 2920, window[1], 3080), confidence=0.5))
     rooms = _rooms_with([_wall(fake_clock, start, end) for start, end in segments], (), fake_clock, *detections)
     assert [room.usage for room in _holding(rooms, x, y)] == usages
 

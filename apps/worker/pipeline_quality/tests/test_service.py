@@ -459,6 +459,37 @@ async def test_run_quality_records_summary_clean(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(("floor_name", "flagged"), [("Tầng 2", True), ("Sân thượng", False)])
+async def test_run_quality__walls_without_rooms_are_not_ready_unless_a_terrace(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    local_storage: ObjectStorage,
+    fake_clock: FakeClock,
+    quality_env: None,
+    floor_name: str,
+    flagged: bool,
+) -> None:
+    """NO-1185: tầng có tường, không phòng → tóm tắt có `NO_ROOMS` critical; tên tầng là sân thượng thì không."""
+    arranged = await open_run_at_quality(db_sessionmaker, local_storage, fake_clock)
+    async with db_sessionmaker() as db:
+        document = await load_document(db, arranged.floor_pk)
+        assert document is not None
+        bare = document.layer.model_copy(update={"rooms": ()})
+        wire = document_to_json(bare, (), document.dimensions)
+        await db.execute(
+            update(FloorDocumentRow).where(FloorDocumentRow.floor_pk == arranged.floor_pk).values(document=wire)
+        )
+        await db.execute(update(FloorRow).where(FloorRow.pk == arranged.floor_pk).values(name=floor_name))
+        await db.commit()
+
+    outcome = await run_quality(arranged.payload, sessionmaker=db_sessionmaker, storage=local_storage, clock=fake_clock)
+
+    assert outcome == "completed"
+    summary, _ = await _summary_and_artifact(db_sessionmaker, local_storage, arranged)
+    critical = cast("dict[str, list[str]]", summary)["criticalChecks"]
+    assert ("NO_ROOMS" in critical) is flagged
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_run_quality_records_scale_basis_from_layer_json(
     db_sessionmaker: async_sessionmaker[AsyncSession],
     local_storage: ObjectStorage,

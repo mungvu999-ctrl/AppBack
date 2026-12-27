@@ -13,7 +13,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Literal
 
 from sqlalchemy import Select, cast, literal, select
@@ -104,8 +104,14 @@ def scale_history_to_json(history: Sequence[ScaleChange]) -> list[dict[str, obje
 
 
 def _scale_history_of(raw: Sequence[Mapping[str, Any]] | None, scale: Decimal | None) -> tuple[ScaleChange, ...]:
-    """Giải cột `scale_history`; mục cuối không dẫn tới tỉ lệ đang lưu (bản mã cũ ghi chen lúc triển khai) → bỏ hết."""
-    history = tuple(ScaleChange(Decimal(c["from"]), Decimal(c["to"]), frozenset(c["kept"])) for c in raw or ())
+    """Giải cột `scale_history`; mục cuối không dẫn tới tỉ lệ đang lưu (bản mã cũ ghi chen lúc triển khai) → bỏ hết.
+
+    Lệch hình dạng (thiếu khoá, tỉ lệ không phải số) → `DocumentCorruptError`, như cột `document`.
+    """
+    try:
+        history = tuple(ScaleChange(Decimal(c["from"]), Decimal(c["to"]), frozenset(c["kept"])) for c in raw or ())
+    except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+        raise DocumentCorruptError(f"scale_history hỏng: {error!r}") from error
     return history if history and history[-1].new == scale else ()
 
 
@@ -121,6 +127,7 @@ def document_from_row(row: FloorDocumentRow) -> FloorDocument:
         raise DocumentCorruptError(f"floor_pk={row.floor_pk} có schema_version={row.schema_version}")
     try:
         envelope = decode_document(row.document)
+        history = _scale_history_of(row.scale_history, row.scale_mm_per_px)
     except DocumentCorruptError:
         _log.error("tài liệu không gian hỏng", extra={"floor_pk": row.floor_pk})
         raise
@@ -135,7 +142,7 @@ def document_from_row(row: FloorDocumentRow) -> FloorDocument:
         scale_mm_per_px=row.scale_mm_per_px,
         scale_source=scale_source_of(row.scale_source),
         scale_page_key=row.scale_page_key,
-        scale_history=_scale_history_of(row.scale_history, row.scale_mm_per_px),
+        scale_history=history,
         last_writer_id=row.last_writer_id,
         last_body_sha256=row.last_body_sha256,
         last_base_revision=row.last_base_revision,

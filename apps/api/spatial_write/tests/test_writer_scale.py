@@ -877,3 +877,47 @@ async def test_scale_history_dropped_when_it_no_longer_applies(
         db_session.expire_all()
 
     assert (await reread(db_session, floor_pk)).scale_history == ()
+
+
+async def test_undo_moves_reviewed_items_redrawn_after_the_calibration(
+    db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """10 đã đo → 20 giữ mm tường và kích thước đã duyệt; người vẽ lại chúng trên hệ 20 (kể cả trong thân hoàn tác) thì
+    chúng thuộc hệ 20, hoàn tác về 10 phải đưa theo. Tường đã duyệt không ai vẽ lại vẫn đứng yên."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    level = floor.level_id
+    line = make_dimension(level).model_copy(update={"source": "human", "reviewed": True})
+    await _prepared(
+        db_session,
+        floor,
+        fake_clock,
+        scale=Decimal("10"),
+        scale_source="human",
+        reviewed_wall=True,
+        dimensions=(line,),
+    )
+    third = make_wall(level, entity_id="W-TESTWALL03", source="human", reviewed=True)
+    before = (await reread(db_session, floor.pk)).layer
+    layer = before.model_copy(update={"walls": (*before.walls, third)})
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=1, layer=layer)
+    done = await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, scale=Decimal("20"))
+    assert _lengths(done.layer) == [2000, 1000, 1000]
+    redrawn = make_wall(level, entity_id="W-TESTWALL02", length=2400, source="human", reviewed=True)
+    layer = done.layer.model_copy(update={"walls": (done.layer.walls[0], redrawn, done.layer.walls[2])})
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=3, layer=layer)
+
+    moved = make_dimension(level, length=2400).model_copy(update={"source": "human", "reviewed": True})
+    undone = await write(
+        db_session,
+        floor=floor,
+        actor=owner,
+        clock=fake_clock,
+        base_revision=4,
+        scale=Decimal("10"),
+        dimensions=(moved,),
+        evidence="measured",
+    )
+
+    assert _lengths(undone.layer) == [1000, 1200, 1000]
+    assert (await reread(db_session, floor.pk)).dimensions[0].line.end.x == 1200

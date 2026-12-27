@@ -20,7 +20,7 @@ Python** truyền sai đối số (không bao giờ do dây gửi lên).
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -110,6 +110,19 @@ _TOUCH_FIELD: Final[Mapping[ChangeEntityType, str]] = {
 _SCALE_HISTORY_MAX: Final = 20
 """Số lần đổi tỉ lệ còn hoàn tác được; lần cũ hơn bị bỏ, quay về nó thì theo luật K21 thường."""
 
+_PLAN_FIELDS: Final = (
+    "centreline",
+    "curve_offset_mm",
+    "offset_mm",
+    "width_mm",
+    "outline",
+    "centre",
+    "bounding_box",
+    "line",
+    "nodes",
+)
+"""Trường hình học **trên mặt bằng** của mọi loại mục: thứ `rescale_*` co giãn, và mái."""
+
 _LOG_CHUNK_ROWS: Final = 20_000
 """Dòng nhật ký mỗi câu `INSERT`: ~1 s một câu trên máy cổng, xa `statement_timeout` 10 s."""
 
@@ -183,6 +196,7 @@ class _Request:
     scale_source: ScaleWriter
     page_key: str | None
     may_approve: bool
+    drop_scale_history: bool
     project_id: str
     level_id: str
 
@@ -269,12 +283,16 @@ async def write_layer(
     scale_source: ScaleWriter = "human",
     page_key: str | None = None,
     may_approve: bool = False,
+    drop_scale_history: bool = False,
 ) -> WriteResult:
     """Ghi lớp (và/hoặc tỉ lệ) của một tầng trong giao dịch của người gọi; **không** `commit`.
 
     `may_approve`: người ghi có `qc.approve` (NFR-02). Thiếu mà lượt ghi làm một thực thể hay
     kích thước **mới** mang `reviewed=True` (tức là duyệt) → `FORBIDDEN`. Mặc định `False` (đóng):
     pipeline không bao giờ duyệt, route của người truyền `can(role, "qc.approve")`.
+
+    `drop_scale_history`: lớp gửi lên thay cả hình học (phục hồi phiên bản) nên các lần đổi tỉ lệ đã ghi không còn nói
+    về nó; đổi tỉ lệ sau đó theo luật K21 thường.
 
     Ném `NOT_FOUND` (`resource="floor"`), `FORBIDDEN`, `VALIDATION`, `REVIEW_BY_AI_FORBIDDEN`,
     `LAYER_LEVEL_MISMATCH`, `LAYER_INTEGRITY_BROKEN`, `VersionConflictError` (W20), hay
@@ -300,6 +318,7 @@ async def write_layer(
         scale_source=scale_source,
         page_key=page_key,
         may_approve=may_approve,
+        drop_scale_history=drop_scale_history,
         project_id=floor.project_id,
         level_id=floor.level_id,
     )
@@ -464,6 +483,7 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
     settled = await _settle_base(db, request, current)
     if isinstance(settled, WriteResult):
         return settled
+    current = replace(current, scale_history=_live_history(request, current))
     scale = await _target_scale(db, request, current)
     nxt = _next_layer(request, current, scale)
     dimensions = _next_dimensions(request, current, scale, nxt)
@@ -578,8 +598,29 @@ async def _target_scale(db: AsyncSession, request: _Request, current: FloorDocum
     return _Scale(target, request.scale_source, page_key, steps=steps, include_reviewed=provisional, accepted=accepted)
 
 
+def _plan(item: _Reviewable) -> tuple[object, ...]:
+    """Hình học trên mặt bằng của một mục, để so "có ai vẽ lại không" (đổi tên, bề dày, dấu duyệt không tính)."""
+    return tuple(getattr(item, field, None) for field in _PLAN_FIELDS)
+
+
+def _live_history(request: _Request, current: FloorDocument) -> tuple[ScaleChange, ...]:
+    """Lịch sử tỉ lệ còn đúng với hình học của thân: mục người vừa vẽ lại nằm trên hệ hiện tại nên rời mọi `kept`.
+
+    So với lớp đang lưu **trước** khi co giãn, nên vẽ lại và hoàn tác trong cùng một thân cũng đúng.
+    """
+    if request.drop_scale_history or not current.scale_history:
+        return ()
+    sent = (*(request.body.layer.entities() if request.body.layer else ()), *(request.body.dimensions or ()))
+    before = {item.id: item for item in (*current.layer.entities(), *current.dimensions)}
+    redrawn = {item.id for item in sent if item.id in before and _plan(item) != _plan(before[item.id])}
+    return tuple(replace(change, kept=change.kept - redrawn) for change in current.scale_history)
+
+
 def _undone(request: _Request, current: FloorDocument, target: Decimal | None) -> tuple[ScaleChange, ...]:
     """Các lần đổi tỉ lệ (cũ trước) mà đưa tầng về `target` sẽ đảo ngược; rỗng = tỉ lệ mới, không phải hoàn tác.
+
+    Đo độc lập mà ra đúng số cũ cũng vào đây, và đúng: cùng bản vẽ, cùng mm/px thì mục đã co giãn phải về mm cũ mới khớp
+    nét vẽ; giữ mm của tỉ lệ vừa bị bác là để một tầng lẫn hai tỉ lệ.
 
     Nhận ra bằng **con số** vì thân hoàn tác của FE không khác một lần hiệu chỉnh; `scaleEvidence` không dùng được, FE
     gửi `machineAccepted` cả khi nó không biết nguồn cũ. Có thể đảo nhiều lần một lượt: FE gộp mấy lần Ctrl+Z liền nhau.

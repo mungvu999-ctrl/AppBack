@@ -297,6 +297,7 @@ async def _apply_restore(
         actor_name=actor_name,
         clock=clock,
         may_approve=may_approve,
+        drop_scale_history=True,
     )
     after = await record_version(
         db,

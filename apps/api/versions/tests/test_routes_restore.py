@@ -696,3 +696,23 @@ async def test_versions_restore_version__keeps_scale_accepted(
     assert document.scale_accepted is not None
     read = await _read_layer(api_client, stage)
     assert read["scaleReasons"] == ["basisUnknown", "userAccepted"]
+
+
+async def test_versions_restore_version__drops_scale_history(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """Phục hồi bỏ lịch sử tỉ lệ: nó nói về hình học vừa bị thay. Tường W chưa có ở lần 10 → 20 về từ ảnh chụp cũ với mm
+    đã duyệt (K21); đưa tỉ lệ về 10 mà theo lịch sử cũ thì W bị co một nửa."""
+    stage = await make_stage(db_session)
+    human = make_wall(stage.level_id, source="human", reviewed=True)
+    both = simple_layer(stage.level_id, walls=(human,))
+    await put_layer(db_session, stage, fake_clock, both, base=0, scale=Decimal(10))
+    first = (await commit_snap(db_session, stage, fake_clock)).id
+    await put_layer(db_session, stage, fake_clock, simple_layer(stage.level_id, walls=()), base=1)
+    await put_layer(db_session, stage, fake_clock, None, base=2, scale=Decimal(20))
+    assert (await restore(api_client, stage, first, 3)).status_code == 201
+
+    await put_layer(db_session, stage, fake_clock, None, base=4, scale=Decimal(10))
+
+    read = await _read_layer(api_client, stage)
+    assert [wall["centreline"]["end"]["x"] for wall in read["layer"]["walls"]] == [1000]

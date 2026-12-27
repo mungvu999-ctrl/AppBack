@@ -26,7 +26,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.drawings.errors import FLOOR_DELETED
-from apps.api.drawings.progress import FIRST_STEP, progress_wire
+from apps.api.drawings.progress import FIRST_STEP, LAST_STEP, progress_wire
 from apps.api.floors.settings import get_floors_settings
 from apps.api.notifications.messages import ai_failed
 from apps.api.notifications.service import notify
@@ -306,7 +306,9 @@ async def _floor_has_completed_run(db: AsyncSession, floor_pk: int) -> bool:
     return (await db.execute(stmt)).first() is not None
 
 
-async def cancel_upload_runs(db: AsyncSession, *, upload_id: str, clock: Clock) -> tuple[str, ...]:
+async def cancel_upload_runs(
+    db: AsyncSession, *, upload_id: str, clock: Clock, keep_saved: bool = False
+) -> tuple[str, ...]:
     """Huỷ mọi lượt `pending|running` của **một** lượt tải; trả id các lượt đã huỷ (rỗng = không có gì để huỷ).
 
     Cùng khoá với `start_run`/`record_step` (`floors` → `pipeline_runs`, id tăng dần), nên một
@@ -316,6 +318,9 @@ async def cancel_upload_runs(db: AsyncSession, *, upload_id: str, clock: Clock) 
     vẫn dùng được), ngược lại `none` — tầng không bao giờ kẹt "đang xử lý" (`PIPELINE_STATES` không có
     "cancelled"). Sau commit: cắm cờ huỷ cho worker `ml` (`packages.messaging.run_cancel`) và phát
     `Progress` `failed` `PIPELINE_CANCELLED` (đóng stream). Không báo người tải (`_SILENT_FAILURES`).
+
+    `keep_saved=True` (nút Huỷ, NO-1190): lượt đã tới bước cuối thì để chạy nốt — lớp AI đã lưu và đã báo "AI xong",
+    huỷ lúc đó để lại tầng vừa có tường vừa ghi "chưa có bản vẽ". Lượt gỡ bản vẽ xoá luôn lớp nên vẫn huỷ hết.
     """
     floor_pk = (await db.execute(select(UploadRow.floor_pk).where(UploadRow.id == upload_id))).scalar_one_or_none()
     if floor_pk is None:
@@ -329,6 +334,8 @@ async def cancel_upload_runs(db: AsyncSession, *, upload_id: str, clock: Clock) 
         .order_by(PipelineRunRow.id)
         .with_for_update()
     )
+    if keep_saved:
+        stmt = stmt.where(PipelineRunRow.current_step != LAST_STEP)
     run_ids = tuple((await db.execute(stmt)).scalars())
     if not run_ids:
         return ()

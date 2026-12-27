@@ -551,7 +551,17 @@ def test_walls_without_any_room__no_rooms() -> None:
 
 @pytest.mark.parametrize(
     ("floor_name", "flagged"),
-    [("Mái", False), ("Tầng mái", False), ("Sân thượng", False), ("Tầng 2", True), ("Tầng tum", True), ("", True)],
+    [
+        ("Mái", False),
+        ("Tầng mái", False),
+        ("Sân thượng", False),
+        ("Terrace", False),
+        ("Roof", False),
+        ("Tầng 2", True),
+        ("Tầng tum", True),
+        ("Trệt", True),
+        ("", True),
+    ],
 )
 def test_roof_or_terrace_level_may_have_no_rooms(floor_name: str, flagged: bool) -> None:
     """Tầng mái, sân thượng vốn không có phòng; tầng khác thì phải có."""

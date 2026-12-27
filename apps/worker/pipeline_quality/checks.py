@@ -389,7 +389,7 @@ def _no_rooms(layer: SpatialLayer, floor_name: str) -> GeometryCheck | None:
     """
     if layer.rooms or all(wall.height_mm <= FENCE_MM for wall in layer.walls):
         return None
-    title = parse_title(floor_name)
+    title = parse_title(floor_name) or parse_title(f"MẶT BẰNG {floor_name}")  # "Terrace" trơ không nêu loại hình
     if title is not None and (title.kind == "roof" or title.storey == "roof_terrace"):
         return None
     return GeometryCheck("NO_ROOMS", True, {"walls": len(layer.walls)})

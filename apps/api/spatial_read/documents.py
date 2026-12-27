@@ -10,11 +10,11 @@ của `apps.api.core`.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from sqlalchemy import Select, cast, literal, select
 from sqlalchemy.dialects.postgresql import JSONPATH
@@ -41,6 +41,18 @@ _HUMAN_GEOMETRY_PATH: Final = '$.layer.*[*] ? (@.reviewed == true || @.source ==
 
 
 @dataclass(frozen=True)
+class ScaleChange:
+    """Một lần người đổi tỉ lệ `old → new` (NO-1179); `kept` = id mục lần ấy giữ nguyên mm (đã duyệt, K21).
+
+    Đủ để đảo ngược đúng lần ấy: mọi mục khác đã co giãn, hay được vẽ sau đó trên hệ `new`.
+    """
+
+    old: Decimal
+    new: Decimal
+    kept: frozenset[str]
+
+
+@dataclass(frozen=True)
 class FloorDocument:
     """Tài liệu của một tầng đã giải mã; bất biến để người gọi truyền đi mà không sợ bị sửa."""
 
@@ -60,6 +72,8 @@ class FloorDocument:
     """Gốc toạ độ màn Trục (mm, G4b-17); `None` = chưa đặt."""
     scale_accepted: ScaleAcceptance | None = None
     """Tỉ lệ `human` này là chấp nhận số máy (ML-ACC-R10 K4): ảnh chụp căn cứ máy lúc chấp nhận; `None` = đo thật."""
+    scale_history: tuple[ScaleChange, ...] = ()
+    """Các lần người đổi tỉ lệ còn hoàn tác được, cũ trước; mục cuối luôn kết thúc ở `scale_mm_per_px`."""
 
 
 def empty_document(floor_pk: int) -> FloorDocument:
@@ -82,6 +96,17 @@ def empty_document(floor_pk: int) -> FloorDocument:
         last_base_revision=None,
         updated_at=None,
     )
+
+
+def scale_history_to_json(history: Sequence[ScaleChange]) -> list[dict[str, object]] | None:
+    """Cột `scale_history`; rỗng → NULL. Tỉ lệ ghi dạng chuỗi `Decimal` (K20)."""
+    return [{"from": str(c.old), "to": str(c.new), "kept": sorted(c.kept)} for c in history] or None
+
+
+def _scale_history_of(raw: Sequence[Mapping[str, Any]] | None, scale: Decimal | None) -> tuple[ScaleChange, ...]:
+    """Giải cột `scale_history`; mục cuối không dẫn tới tỉ lệ đang lưu (bản mã cũ ghi chen lúc triển khai) → bỏ hết."""
+    history = tuple(ScaleChange(Decimal(c["from"]), Decimal(c["to"]), frozenset(c["kept"])) for c in raw or ())
+    return history if history and history[-1].new == scale else ()
 
 
 def document_from_row(row: FloorDocumentRow) -> FloorDocument:
@@ -110,6 +135,7 @@ def document_from_row(row: FloorDocumentRow) -> FloorDocument:
         scale_mm_per_px=row.scale_mm_per_px,
         scale_source=scale_source_of(row.scale_source),
         scale_page_key=row.scale_page_key,
+        scale_history=_scale_history_of(row.scale_history, row.scale_mm_per_px),
         last_writer_id=row.last_writer_id,
         last_body_sha256=row.last_body_sha256,
         last_base_revision=row.last_base_revision,

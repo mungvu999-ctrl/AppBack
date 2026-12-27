@@ -11,6 +11,7 @@ from decimal import Decimal
 from hashlib import sha256
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.spatial_read.tests._helpers import make_scene
@@ -703,3 +704,176 @@ def test_body_sha_unchanged_without_evidence() -> None:
     assert body_sha256(old) == sha256(canonical.encode()).hexdigest()
     accepted = LayerWrite(layer=None, scale_mm_per_px=Decimal("12.000000"), scale_evidence="machineAccepted")
     assert body_sha256(accepted) != body_sha256(old)
+
+
+def _lengths(layer: SpatialLayer) -> list[int]:
+    """Chiều dài mọi tường theo thứ tự trong lớp."""
+    return [_wall_length(layer, index) for index in range(len(layer.walls))]
+
+
+@pytest.mark.parametrize("evidence", ["machineAccepted", "measured", None])
+async def test_undo_calibration_brings_reviewed_back(
+    db_session: AsyncSession, fake_clock: FakeClock, evidence: ScaleEvidence | None
+) -> None:
+    """NO-1179: tỉ lệ máy 10 → người đo 20 co giãn cả tường đã duyệt; gửi lại 10 (thân "Hoàn tác" của FE) trả cả hai."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    await _prepared(db_session, floor, fake_clock, scale=Decimal("10"), scale_source="pipeline", reviewed_wall=True)
+    done = await write(
+        db_session,
+        floor=floor,
+        actor=owner,
+        clock=fake_clock,
+        base_revision=1,
+        scale=Decimal("20"),
+        evidence="measured",
+    )
+    assert _lengths(done.layer) == [2000, 2000]
+
+    undone = await write(
+        db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, scale=Decimal("10"), evidence=evidence
+    )
+
+    assert _lengths(undone.layer) == [1000, 1000]
+    assert (await reread(db_session, floor.pk)).scale_history == ()
+
+
+async def test_undo_calibration_keeps_later_edits_on_the_drawing(
+    db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """NO-1179: tường người sửa dài hay vẽ thêm (đã duyệt) **sau** lần hiệu chỉnh nằm trên hệ 20 mm/px, nên hoàn tác
+    về 10 cũng đưa chúng theo: vẫn đúng chỗ trên bản vẽ, đúng tỉ lệ với tường cũ, không mất lần sửa; bề dày giữ."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    await _prepared(db_session, floor, fake_clock, scale=Decimal("10"), scale_source="pipeline", reviewed_wall=True)
+    done = await write(
+        db_session,
+        floor=floor,
+        actor=owner,
+        clock=fake_clock,
+        base_revision=1,
+        scale=Decimal("20"),
+        evidence="measured",
+    )
+    edited = make_wall(floor.level_id, entity_id="W-TESTWALL02", length=3000, thickness=130, source="human")
+    added = make_wall(floor.level_id, entity_id="W-TESTWALL03", length=5000, thickness=220, source="human")
+    approved = tuple(wall.model_copy(update={"reviewed": True}) for wall in (edited, added))
+    layer = simple_layer(floor.level_id, walls=(done.layer.walls[0], *approved))
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, layer=layer)
+
+    undone = await write(
+        db_session,
+        floor=floor,
+        actor=owner,
+        clock=fake_clock,
+        base_revision=3,
+        scale=Decimal("10"),
+        evidence="machineAccepted",
+    )
+
+    assert _lengths(undone.layer) == [1000, 1500, 2500]
+    assert [wall.thickness_mm for wall in undone.layer.walls[1:]] == [130, 220]
+    assert all(wall.reviewed for wall in undone.layer.walls[1:])
+
+
+@pytest.mark.parametrize("evidence", ["measured", "machineAccepted"])
+async def test_undo_measured_replacement_reverses_only_what_moved(
+    db_session: AsyncSession, fake_clock: FakeClock, evidence: ScaleEvidence
+) -> None:
+    """K21 giữ: 10 đã đo → 20 (đo lại, hay "áp mọi tầng" gửi `machineAccepted`) không đụng tường đã duyệt, nên hoàn tác
+    cũng không đụng nó — kể cả khi 20 chỉ là số chấp nhận. Tường duyệt **sau** đó thì đã co giãn nên phải về."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    await _prepared(db_session, floor, fake_clock, scale=Decimal("10"), scale_source="human", reviewed_wall=True)
+    done = await write(
+        db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=1, scale=Decimal("20"), evidence=evidence
+    )
+    assert _lengths(done.layer) == [2000, 1000]
+    approved = done.layer.walls[0].model_copy(update={"source": "human", "reviewed": True})
+    layer = done.layer.model_copy(update={"walls": (approved, done.layer.walls[1])})
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, layer=layer)
+
+    undone = await write(
+        db_session,
+        floor=floor,
+        actor=owner,
+        clock=fake_clock,
+        base_revision=3,
+        scale=Decimal("10"),
+        evidence="measured",
+    )
+
+    assert _lengths(undone.layer) == [1000, 1000]
+
+
+async def test_undo_two_calibrations_in_one_write(db_session: AsyncSession, fake_clock: FakeClock) -> None:
+    """FE gộp hai lần Ctrl+Z thành một thân: 10 (máy) → 20 → 40 (đo, tường duyệt đứng yên) → về thẳng 10 trả mọi tường,
+    cả kích thước gửi kèm (ở tỉ lệ cũ như `layer`)."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    await _prepared(db_session, floor, fake_clock, scale=Decimal("10"), scale_source="pipeline", reviewed_wall=True)
+    for base, scale in ((1, "20"), (2, "40")):
+        done = await write(
+            db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=base, scale=Decimal(scale)
+        )
+    assert _lengths(done.layer) == [4000, 2000]
+
+    undone = await write(
+        db_session,
+        floor=floor,
+        actor=owner,
+        clock=fake_clock,
+        base_revision=3,
+        scale=Decimal("10"),
+        layer=done.layer,
+        dimensions=(make_dimension(floor.level_id, length=4000),),
+        evidence="machineAccepted",
+    )
+
+    assert _lengths(undone.layer) == [1000, 1000]
+    assert (await reread(db_session, floor.pk)).dimensions[0].line.end.x == 1000
+
+
+async def test_new_measurement_after_undoable_change_keeps_reviewed(
+    db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """K21 không bị nới: sau 10 (máy) → 20 (đo), đo ra số **mới** 30 thì tường đã duyệt vẫn giữ mm."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    await _prepared(db_session, floor, fake_clock, scale=Decimal("10"), scale_source="pipeline", reviewed_wall=True)
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=1, scale=Decimal("20"))
+
+    result = await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, scale=Decimal("30"))
+
+    assert _lengths(result.layer) == [3000, 2000]
+
+
+@pytest.mark.parametrize("how", ["other_drawing", "old_code"])
+async def test_scale_history_dropped_when_it_no_longer_applies(
+    db_session: AsyncSession, fake_clock: FakeClock, how: str
+) -> None:
+    """Lịch sử tỉ lệ hết nghĩa khi pipeline trộn bản vẽ khác, hay bản mã cũ (không biết cột này) vừa đổi tỉ lệ."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    floor_pk = floor.pk
+    await _prepared(db_session, floor, fake_clock, scale=Decimal("10"), scale_source="human", scale_page_key=PAGE_1)
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=1, scale=Decimal("20"))
+    assert len((await reread(db_session, floor_pk)).scale_history) == 1
+
+    if how == "other_drawing":
+        await write(
+            db_session,
+            floor=floor,
+            actor=owner,
+            clock=fake_clock,
+            scale=Decimal("20"),
+            scale_source="pipeline",
+            page_key=PAGE_2,
+            merge=RecordingMerge(lambda base: base),
+        )
+    else:
+        update_scale = text("UPDATE floor_documents SET scale_mm_per_px = 15 WHERE floor_pk = :pk")
+        await db_session.execute(update_scale, {"pk": floor_pk})
+        db_session.expire_all()
+
+    assert (await reread(db_session, floor_pk)).scale_history == ()

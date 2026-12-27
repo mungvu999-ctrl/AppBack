@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import inspect
 import io
+import re
 import smtplib
 import socket
+import struct
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -17,7 +19,9 @@ import httpx
 import pytest
 import redis
 import yaml
+from docker.errors import NotFound  # type: ignore[import-untyped]  # không có stub
 from minio import Minio
+from testcontainers.core.docker_client import DockerClient  # type: ignore[import-untyped]  # không có stub
 
 from packages.db.engine import GATE_CONNECT_TIMEOUT_S
 from packages.testing.fixtures.services import (
@@ -27,14 +31,55 @@ from packages.testing.fixtures.services import (
     refused_url,
 )
 
-# Bản ephemeral đi cổng map của máy chủ Docker ở mọi nơi (FIX-009: IP bridge bị cấp lại ngay), nên bản đã
-# dừng hỏng ngay: cổng host bị từ chối (111), IPv6 không tới (101) — đo 2026-09-22: 9/9 lượt, 0,0 s.
+# Bản ephemeral đi cổng map của máy chủ Docker ở mọi nơi (FIX-009: IP bridge bị cấp lại ngay). Cổng đã đóng thì
+# nối hỏng ngay: bị từ chối (111), IPv6 không tới (101). Nhưng bộ chuyển tiếp cổng của Docker Desktop đóng cổng
+# **sau** khi `stop()` trả về: đo 2026-12-27, container đã bị xoá mà cổng còn nhận kết nối thêm 0,5 tới 1 s rồi
+# đóng ngay, không trả byte nào (NO-1005). Nối TCP được vì thế không nói dịch vụ còn sống; byte trả lời thì có.
 _STOPPED = r"^$|timed out|Errno (101|111)"
 """Lỗi hợp lệ của bản đã dừng: 111/101 (cổng host đóng), `''` (hết giờ của asyncpg) và `timed out`
 (socket) khi chặng `host.docker.internal` kẹt (NO-007). Đều là `OSError`."""
 _STOPPED_TIMEOUT_S = 5
 """Trần bắt tay tới bản **đã dừng**: chỉ để test không treo; mọi đường đều hỏng trong trần này."""
+_HELLO = {
+    6379: b"PING\r\n",
+    5432: struct.pack("!ii", 8, 80877103),  # SSLRequest: Postgres luôn trả `S` hoặc `N`
+    9000: b"GET /minio/health/live HTTP/1.0\r\n\r\n",
+}
+"""Câu chào theo cổng trong container: dịch vụ còn chạy luôn trả ít nhất một byte."""
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _answer(conn: socket.socket, port: int) -> bytes:
+    """Byte đầu dịch vụ trả cho câu chào của `port`; bên kia đóng mà không trả gì → `b""`; treo → `TimeoutError`."""
+    try:
+        conn.sendall(_HELLO[port])
+        return conn.recv(64)
+    except ConnectionError:
+        return b""
+
+
+def _stop_and_check(eph: Any, port: int) -> tuple[str, int]:
+    """Dừng `eph`, trả địa chỉ cũ: trước khi dừng nó trả lời câu chào, dừng xong Docker không còn container ấy."""
+    endpoint = (eph.get_container_host_ip(), int(eph.get_exposed_port(port)))
+    container_id = eph.get_wrapped_container().id
+    with socket.create_connection(endpoint, timeout=GATE_CONNECT_TIMEOUT_S) as conn:
+        assert _answer(conn, port)
+    eph.stop()
+    with pytest.raises(NotFound):
+        DockerClient().client.containers.get(container_id)
+    return endpoint
+
+
+def _assert_silent(endpoint: tuple[str, int], port: int) -> None:
+    """Không dịch vụ nào trả lời ở `endpoint`: nối hỏng như cổng đóng, hoặc nối được mà bị đóng, không một byte."""
+    try:
+        conn = socket.create_connection(endpoint, timeout=_STOPPED_TIMEOUT_S)
+    except OSError as exc:
+        if not re.search(_STOPPED, str(exc)):
+            raise
+        return
+    with conn:
+        assert _answer(conn, port) == b""
 
 
 def _pg_dsn(url: str) -> str:
@@ -111,8 +156,10 @@ async def test_ephemeral_postgres_dừng_xong_bản_dùng_chung_vẫn_chạy(pos
     eph = ephemeral_postgres()
     url = eph.get_connection_url()
     assert await _select_one(url) == 1
-    eph.stop()
-    with pytest.raises(OSError, match=_STOPPED):
+    endpoint = _stop_and_check(eph, 5432)
+    _assert_silent(endpoint, 5432)
+    # `connection_lost`: lời của asyncpg khi bên kia đóng mà chưa trả lời câu chào (NO-1005)
+    with pytest.raises(OSError, match=rf"{_STOPPED}|unexpected connection_lost\(\) call"):
         await _select_one(url, connect_timeout_s=_STOPPED_TIMEOUT_S)
     assert await _select_one(postgres_url) == 1
 
@@ -122,10 +169,7 @@ def test_ephemeral_minio_dừng_xong_hỏng_kết_nối() -> None:
     cfg = eph.get_config()
     client = Minio(cfg["endpoint"], access_key=cfg["access_key"], secret_key=cfg["secret_key"], secure=False)
     assert client.bucket_exists("khong-co") is False
-    host, port = cfg["endpoint"].rsplit(":", 1)
-    eph.stop()
-    with pytest.raises(OSError, match=_STOPPED):
-        socket.create_connection((host, int(port)), timeout=2)
+    _assert_silent(_stop_and_check(eph, 9000), 9000)
 
 
 def test_refused_url_bị_từ_chối() -> None:
@@ -174,12 +218,10 @@ def test_ephemeral_dừng_xong_địa_chỉ_không_về_tay_bản_dựng_sau(fac
     mặc định), và test C13 thấy dịch vụ đã dừng "vẫn sống".
     """
     first = factory()
-    endpoint = (first.get_container_host_ip(), int(first.get_exposed_port(port)))
-    first.stop()
+    endpoint = _stop_and_check(first, port)
     second = factory()
     try:
         assert (second.get_container_host_ip(), int(second.get_exposed_port(port))) != endpoint
-        with pytest.raises(OSError, match=_STOPPED):
-            socket.create_connection(endpoint, timeout=_STOPPED_TIMEOUT_S)
+        _assert_silent(endpoint, port)
     finally:
         second.stop()

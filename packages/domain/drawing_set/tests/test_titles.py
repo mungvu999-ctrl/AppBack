@@ -793,3 +793,77 @@ def test_repair_budget_serves_short_lines_first() -> None:
     assert sum(len(n.text.split()) for n in noise) > titles._REPAIR_WORDS
     picked = pick_title([*noise, Ocr("MAT BANH TUNG 2", (600.0, 1130.0, 1200.0, 1170.0))], SIZE)
     assert picked.text == "MAT BANG TANG 2"
+
+
+# ---------------------------------------------------------------- tên nêu nhiều tầng (NO-1182)
+@pytest.mark.parametrize(
+    "name",
+    [
+        "TẦNG 2-4",
+        "TẦNG 2–4",
+        "TẦNG 2,3,4",
+        "TẦNG 2.3.4",
+        "TẦNG 2 3 4",
+        "TẦNG 9,10",
+        "TẦNG 02-05",
+        "TẦNG 2 VÀ 3",
+        "TANG 2VA3",
+        "TẦNG 2 & 3",
+        "TẦNG 2 ĐẾN TẦNG 4",
+        "TẦNG 2, TẦNG 3",
+        "TẦNG 2-4 (TL 1/100)",
+        "TẦNG 2-4 1/100",
+        "LẦU 1÷3",
+        "LẦU 1 ÷ 3",
+        "LẦU 1:3",
+        "HẦM B1-B2",
+        "TRỆT VÀ LẦU 1",
+        "FLOORS 2-4",
+        "2ND-4TH FLOOR PLAN",
+        "SECOND AND THIRD FLOOR PLAN",
+    ],
+)
+def test_title_naming_many_storeys_is_marked(name: str) -> None:
+    """Dải hay danh sách tầng, cả bản không dấu và dấu nối OCR đọc khác đi."""
+    info = parse_title(f"MẶT BẰNG {name}")
+    assert info is not None
+    assert info.many_storeys
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "TẦNG 2",
+        "TẦNG 12",
+        "TẦNG TRỆT",
+        "TẦNG 1 (TRỆT)",
+        "TẦNG TRỆT - TẦNG 1",
+        "TẦNG 2 (LẦU 1)",
+        "LẦU 1 - TẦNG 2",
+        "TẦNG 1-1",
+        "TẦNG 2 TRỤC 1-5",
+        "TẦNG 2 - TL 1/100",
+        "TẦNG 2 1/100",
+        "TẦNG 1:50",
+        "TẦNG 2 - 100M2",
+        "TẦNG 2 - 85,5 M2",
+        "TẦNG 2 - 5X20M",
+        "TẦNG 2 - 27/12/2026",
+        "TẦNG 2 27-12-2026",
+        "TẦNG 2 27/12/26",
+        "TẦNG 2 - 12/2026",
+        "TẦNG 2 +3.600",
+        "TẦNG 2 +3,6",
+        "TẦNG 2 3.60",
+        "TẦNG 2 - 05",
+        "TẦNG 2 KT-03",
+        "TẦNG 2 - 3 PHÒNG NGỦ",
+        "TẦNG 2 - 3D",
+        "01 - 2ND FLOOR PLAN",
+    ],
+)
+def test_second_number_that_is_not_a_storey_is_not_a_range(name: str) -> None:
+    """Tỉ lệ, số tờ, diện tích, ngày, cốt, số phòng, trục và hai cách gọi một tầng không phải nhiều tầng."""
+    info = parse_title(f"MẶT BẰNG {name}")
+    assert info is not None
+    assert not info.many_storeys

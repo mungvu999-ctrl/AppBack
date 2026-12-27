@@ -320,6 +320,14 @@ def test_plan_without_storey_in_title_is_asked() -> None:
     assert "STOREY_UNSURE" in guess.machine["questions"]
 
 
+def test_title_naming_many_storeys_is_asked_with_the_reason() -> None:
+    """NO-1182: "MẶT BẰNG TẦNG 2-4" hỏi `STOREY_UNSURE` và lưu `manyStoreys`; tên một tầng thì không có khoá."""
+    one, many = guess_views([plan_page("MẶT BẰNG TẦNG 1"), plan_page("MẶT BẰNG TẦNG 2-4")])
+    assert "STOREY_UNSURE" in many.machine["questions"]
+    assert many.machine["manyStoreys"] is True
+    assert "manyStoreys" not in one.machine
+
+
 def test_duplicate_storey_asks_conflict_once() -> None:
     """Hai mặt bằng cùng tên tầng: câu hỏi tầng thêm vào, mã không lặp; `storeyQuestions` giữ câu hỏi gốc."""
     guesses = guess_views([plan_page("MẶT BẰNG TẦNG 2"), plan_page("MẶT BẰNG TẦNG 2")])

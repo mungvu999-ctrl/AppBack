@@ -202,9 +202,12 @@ class CropOut(WireModel):
 
 
 class ViewQuestionOut(WireModel):
-    """Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt."""
+    """Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt.
+
+    `reason` chỉ có ở `STOREY_UNSURE` khi tên hình nêu nhiều tầng ("TẦNG 2-4", NO-1182); mã khác vắng (W2)."""
 
     code: QuestionCode
+    reason: Literal["manyStoreys"] | None = None
 
 
 class ViewTargetOut(WireModel):

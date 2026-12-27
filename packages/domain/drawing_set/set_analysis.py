@@ -293,6 +293,8 @@ def _with_storey(guess: ViewGuess, floor: FloorProposal) -> ViewGuess:
     asked = guess.machine["questions"]
     questions = [*asked, *(q for q in floor.questions if q in _STOREY_QUESTIONS and q not in asked)]
     machine = guess.machine | {"questions": questions, "storeyQuestions": list(floor.questions)}
+    if floor.many_storeys:
+        machine["manyStoreys"] = True  # lý do của `STOREY_UNSURE` trên dây (NO-1182)
     proposed = floor.storey_no is not None or floor.storey_label is not None
     return replace(
         guess,

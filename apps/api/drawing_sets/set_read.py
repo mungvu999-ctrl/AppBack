@@ -32,6 +32,7 @@ from apps.api.drawing_sets.settings import get_drawing_set_settings
 from apps.api.drawings.drawings import drawing_urls
 from packages.db.models.drawing_sets import DrawingSetFileRow, DrawingSetRow, DrawingSetViewRow
 from packages.db.models.floors import FloorRow
+from packages.domain.drawing_set.proposal import STOREY_UNSURE
 from packages.domain.drawing_set.set_title_block import common_title_block, sheet_no_of
 from packages.storage.keys import drawing_set_page
 from packages.storage.port import ObjectStorage
@@ -108,7 +109,12 @@ def _unit(value: float | None) -> float | None:
 def _questions(machine: Any) -> list[ViewQuestionOut]:
     """Câu hỏi máy để lại trong `machine.questions`; mã ngoài bộ mã N52 bị bỏ (không 500 cả bộ)."""
     codes = machine.get("questions", []) if isinstance(machine, dict) else []
-    return [ViewQuestionOut(code=code) for code in codes if code in _CODES]
+    many = isinstance(machine, dict) and machine.get("manyStoreys") is True
+    return [
+        ViewQuestionOut(code=code, reason="manyStoreys" if many and code == STOREY_UNSURE else None)
+        for code in codes
+        if code in _CODES
+    ]
 
 
 def _view_code(view: DrawingSetViewRow) -> str | None:

@@ -330,9 +330,12 @@ _WHITE_LINES = tuple((60.0 + 90 * k, 60.0, 4.0, 700.0, (1.0, 1.0, 1.0)) for k in
 def test_render_pdf_page_dark_background_is_inverted(margin: float) -> None:
     """PDF nền đen nét trắng ra giấy sáng nét tối như ảnh nền đen (`load_raster`), kể cả khi in chừa lề trắng."""
     paper = (margin, margin, 595 - 2 * margin, 842 - 2 * margin, (0.05, 0.05, 0.05))
-    pixels = render_pdf_page(synthetic.make_pdf(1, rects=[paper, *_WHITE_LINES]), 0, dpi=72).pixels
+    data = synthetic.make_pdf(1, rects=[paper, *_WHITE_LINES])
+    pixels = render_pdf_page(data, 0, dpi=72).pixels
     assert int(pixels[400, 100].min()) > 200
     assert int(pixels[400, 62].max()) < 50
+    (thumbnail,) = render_pdf_thumbnails(data, max_pixels=80_000, max_pages=1)
+    assert float(np.median(thumbnail.pixels)) > 200
 
 
 def test_render_pdf_page_white_page_with_large_dark_area_is_kept() -> None:

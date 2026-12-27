@@ -86,7 +86,7 @@ if [[ "$VERIFY_TASK" == verify && " $* " == *" --fast "* ]]; then
     # Nhánh đã gộp thêm `main` hay một nhánh khác có nhiều gốc gần nhất ngang hàng: lấy gốc cho ít tệp đổi nhất.
     stacked_base="$merge_base" fewest=-1
     for base in $(git merge-base --all HEAD "$merge_base" "${pushed[@]}" 2>/dev/null); do
-      count="$(git diff --name-only "$base" | wc -l)"
+      count="$(git diff --name-only --no-renames "$base" | wc -l)"
       if (( fewest < 0 || count < fewest )); then fewest=$count stacked_base=$base; fi
     done
     if [[ "$stacked_base" != "$merge_base" ]]; then
@@ -96,7 +96,7 @@ if [[ "$VERIFY_TASK" == verify && " $* " == *" --fast "* ]]; then
   fi
 fi
 VERIFY_CHANGED="$(
-  { git diff --name-only "$merge_base" 2>/dev/null; git ls-files --others --exclude-standard; } \
+  { git diff --name-only --no-renames "$merge_base" 2>/dev/null; git ls-files --others --exclude-standard; } \
     | sort -u
 )"
 export VERIFY_CHANGED

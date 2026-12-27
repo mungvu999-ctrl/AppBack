@@ -324,6 +324,23 @@ async def test_scan_corrupt_finds_broken_document_column(db_session: AsyncSessio
     assert await scan_corrupt(db_session, after_pk=0, limit=10) == ([floor.pk], None)
 
 
+@pytest.mark.parametrize("entry", ['{"from": "1", "to": "2"}', '{"from": "x", "to": "2", "kept": []}', "7"])
+async def test_scan_corrupt_finds_broken_scale_history(
+    db_session: AsyncSession, fake_clock: FakeClock, entry: str
+) -> None:
+    """`scale_history` lệch hình dạng cũng là tài liệu hỏng: CLI báo dòng ấy và đi tiếp, không vỡ giữa chừng."""
+    scene = await make_scene(db_session)
+    floor_pk = scene.floors[0].pk
+    await make_floor_document(db_session, floor_pk=floor_pk, clock=fake_clock)
+    await db_session.execute(
+        text("UPDATE floor_documents SET scale_history = CAST(:raw AS jsonb) WHERE floor_pk = :pk"),
+        {"raw": f"[{entry}]", "pk": floor_pk},
+    )
+    db_session.expire_all()
+
+    assert await scan_corrupt(db_session, after_pk=0, limit=10) == ([floor_pk], None)
+
+
 def test_settings_defaults_and_cache_reset(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mặc định đúng [5], và `reset_spatial_read_settings_cache` cho phép test đổi bằng biến môi trường."""
     reset_spatial_read_settings_cache()

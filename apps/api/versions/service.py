@@ -197,15 +197,17 @@ async def _replayed(
 def _rescaled(decoded: DecodedSnapshot, doc: FloorDocument) -> tuple[SpatialLayer, tuple[Dimension, ...]]:
     """Đưa ảnh chụp về tỉ lệ hiện tại: chỉ khi hai tỉ lệ cùng có và khác nhau (W, HOP-DONG-MOI §5).
 
-    Mục đã duyệt giữ nguyên (K21). `RescaleError` (tường dài 0…) → 422 `VALIDATION`, giao dịch rollback.
+    Ảnh chụp lúc tỉ lệ còn tạm: mọi mục đổi theo, kể cả đã duyệt, không thì một tầng lẫn hai tỉ lệ (NO-1180).
+    Chụp ở tỉ lệ đo thật, hay ảnh chụp cũ không ghi điều đó: mục đã duyệt giữ nguyên (K21).
+    `RescaleError` (tường dài 0…) → 422 `VALIDATION`, giao dịch rollback.
     """
     old, new = decoded.scale_mm_per_px, doc.scale_mm_per_px
     if old is None or new is None or old == new:
         return decoded.layer, decoded.dimensions
     try:
         return (
-            rescale_unreviewed(decoded.layer, float(old), float(new)),
-            rescale_dimensions(decoded.dimensions, float(old), float(new)),
+            rescale_unreviewed(decoded.layer, float(old), float(new), include_reviewed=decoded.scale_provisional),
+            rescale_dimensions(decoded.dimensions, float(old), float(new), include_reviewed=decoded.scale_provisional),
         )
     except RescaleError as exc:
         raise VALIDATION.error() from exc
@@ -295,6 +297,7 @@ async def _apply_restore(
         actor_name=actor_name,
         clock=clock,
         may_approve=may_approve,
+        drop_scale_history=True,
     )
     after = await record_version(
         db,

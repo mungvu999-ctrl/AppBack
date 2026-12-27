@@ -68,6 +68,8 @@ class FloorDocumentRow(Base, TimestampMixin):
     scale_mm_per_px: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
     scale_source: Mapped[str] = mapped_column(Text)
     scale_page_key: Mapped[str | None] = mapped_column(Text, default=None)
+    # Các lần người đổi tỉ lệ còn hoàn tác được: `[{from, to, kept}]`, cũ trước (NO-1179); NULL = không có.
+    scale_history: Mapped[Any | None] = mapped_column(JSONB(none_as_null=True), default=None)
     last_writer_id: Mapped[str | None] = mapped_column(Text, default=None)
     last_body_sha256: Mapped[str | None] = mapped_column(CHAR(64), default=None)
     last_base_revision: Mapped[int | None] = mapped_column(BigInteger, default=None)

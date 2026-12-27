@@ -498,10 +498,23 @@ async def test_versions_restore_version__purged(
     assert len(await versions_of(db_sessionmaker, stage.floor.pk)) == 2
 
 
+@pytest.mark.parametrize(
+    ("scale_source", "recorded", "reviewed_length"),
+    [("pipeline", True, 20_000), ("human", True, 2000), ("pipeline", False, 2000)],
+    ids=["provisional", "measured", "old_snapshot"],
+)
 async def test_versions_restore_version__restore_rescales_to_current_scale(
-    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    fake_clock: FakeClock,
+    scale_source: str,
+    recorded: bool,
+    reviewed_length: int,
 ) -> None:
-    """Chụp ở tỉ lệ 1, hiệu chỉnh 10, phục hồi → mục AI và `line` kích thước dài gấp 10, mục đã duyệt giữ nguyên.
+    """Chụp ở tỉ lệ 1, hiệu chỉnh 10, phục hồi → mục AI và `line` kích thước dài gấp 10.
+
+    Mục đã duyệt: đổi theo khi tỉ lệ lúc chụp còn tạm (NO-1180, không thì một tầng lẫn hai tỉ lệ); giữ mm khi tỉ lệ ấy
+    đo thật (K21), hay ảnh chụp cũ không ghi `scaleProvisional`.
 
     Hàng catalog: [B06-G-172].
     """
@@ -518,9 +531,14 @@ async def test_versions_restore_version__restore_rescales_to_current_scale(
     dimension = make_dimension(stage.level_id, refs=[WALL_ID], length=1000)
     both = simple_layer(stage.level_id, walls=(ai, human))
     await put_layer(
-        db_session, stage, fake_clock, both, base=0, scale=Decimal(1), dimensions=[dimension], scale_source="pipeline"
+        db_session, stage, fake_clock, both, base=0, scale=Decimal(1), dimensions=[dimension], scale_source=scale_source
     )
     first = (await commit_snap(db_session, stage, fake_clock)).id
+    if not recorded:
+        await db_session.execute(
+            text("UPDATE versions SET snapshot = snapshot - 'scaleProvisional' WHERE id = :id"), {"id": first}
+        )
+        await db_session.commit()
     await put_layer(db_session, stage, fake_clock, None, base=1, scale=Decimal(10))
     await put_layer(db_session, stage, fake_clock, simple_layer(stage.level_id, walls=(human,)), base=2, dimensions=[])
 
@@ -530,7 +548,7 @@ async def test_versions_restore_version__restore_rescales_to_current_scale(
     read = await _read_layer(api_client, stage)
     walls = {wall["id"]: wall for wall in read["layer"]["walls"]}
     assert walls[WALL_ID]["centreline"]["end"]["x"] == 10_000
-    assert walls["W-HUMANWALL1"]["centreline"]["end"]["x"] == 2000
+    assert walls["W-HUMANWALL1"]["centreline"]["end"]["x"] == reviewed_length
     assert [item["line"]["end"]["x"] for item in read["dimensions"]] == [10_000]
     assert read["level"]["scaleMillimetresPerPixel"] == 10
 
@@ -678,3 +696,23 @@ async def test_versions_restore_version__keeps_scale_accepted(
     assert document.scale_accepted is not None
     read = await _read_layer(api_client, stage)
     assert read["scaleReasons"] == ["basisUnknown", "userAccepted"]
+
+
+async def test_versions_restore_version__drops_scale_history(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, fake_clock: FakeClock
+) -> None:
+    """Phục hồi bỏ lịch sử tỉ lệ: nó nói về hình học vừa bị thay. Tường W chưa có ở lần 10 → 20 về từ ảnh chụp cũ với mm
+    đã duyệt (K21); đưa tỉ lệ về 10 mà theo lịch sử cũ thì W bị co một nửa."""
+    stage = await make_stage(db_session)
+    human = make_wall(stage.level_id, source="human", reviewed=True)
+    both = simple_layer(stage.level_id, walls=(human,))
+    await put_layer(db_session, stage, fake_clock, both, base=0, scale=Decimal(10))
+    first = (await commit_snap(db_session, stage, fake_clock)).id
+    await put_layer(db_session, stage, fake_clock, simple_layer(stage.level_id, walls=()), base=1)
+    await put_layer(db_session, stage, fake_clock, None, base=2, scale=Decimal(20))
+    assert (await restore(api_client, stage, first, 3)).status_code == 201
+
+    await put_layer(db_session, stage, fake_clock, None, base=4, scale=Decimal(10))
+
+    read = await _read_layer(api_client, stage)
+    assert [wall["centreline"]["end"]["x"] for wall in read["layer"]["walls"]] == [1000]

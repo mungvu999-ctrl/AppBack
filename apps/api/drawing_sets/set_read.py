@@ -9,7 +9,7 @@ Lượt phân tích treo quá `drawing_set_analysis_stall_s` được chốt `fa
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Any, Final, get_args
+from typing import Any, Final, Literal, get_args
 
 from sqlalchemy import Row, func, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,7 +32,7 @@ from apps.api.drawing_sets.settings import get_drawing_set_settings
 from apps.api.drawings.drawings import drawing_urls
 from packages.db.models.drawing_sets import DrawingSetFileRow, DrawingSetRow, DrawingSetViewRow
 from packages.db.models.floors import FloorRow
-from packages.domain.drawing_set.proposal import NO_TEXT
+from packages.domain.drawing_set.proposal import NO_TEXT, STOREY_UNSURE
 from packages.domain.drawing_set.set_title_block import common_title_block, sheet_no_of
 from packages.storage.keys import drawing_set_page
 from packages.storage.port import ObjectStorage
@@ -108,14 +108,17 @@ def _unit(value: float | None) -> float | None:
 
 def _questions(machine: Any) -> list[ViewQuestionOut]:
     """Câu hỏi máy để lại trong `machine.questions`; mã ngoài bộ mã N52 bị bỏ (không 500 cả bộ).
-    `NO_TEXT` của trang máy chưa đọc (`machine.read` là `False`) kèm `reason: "notRead"` (NO-1189)."""
+    `reason`: `NO_TEXT` của trang máy chưa đọc (`machine.read` là `False`) → "notRead" (NO-1189); `STOREY_UNSURE` khi
+    tên hình nêu nhiều tầng → "manyStoreys" (NO-1182)."""
     if not isinstance(machine, dict):
         return []
-    unread = machine.get("read") is False
+    reasons: dict[str, Literal["manyStoreys", "notRead"]] = {}
+    if machine.get("read") is False:
+        reasons[NO_TEXT] = "notRead"
+    if machine.get("manyStoreys") is True:
+        reasons[STOREY_UNSURE] = "manyStoreys"
     return [
-        ViewQuestionOut(code=code, reason="notRead" if unread and code == NO_TEXT else None)
-        for code in machine.get("questions", [])
-        if code in _CODES
+        ViewQuestionOut(code=code, reason=reasons.get(code)) for code in machine.get("questions", []) if code in _CODES
     ]
 
 

@@ -205,10 +205,11 @@ class ViewQuestionOut(WireModel):
     """Một câu hỏi cho người duyệt: chỉ mã (bộ mã N52), FE viết câu tiếng Việt.
 
     `reason: "notRead"` chỉ ở `NO_TEXT`: máy chưa đọc trang này (worker ML không chạy, hết giờ, bộ đọc hỏng), khác
-    với "đã đọc mà không thấy chữ" (vắng `reason`) — bản vẽ không có lỗi, đừng khuyên tải bản rõ hơn (NO-1189)."""
+    với "đã đọc mà không thấy chữ" (vắng `reason`) — bản vẽ không có lỗi, đừng khuyên tải bản rõ hơn (NO-1189).
+    `reason: "manyStoreys"` chỉ ở `STOREY_UNSURE`: tên hình nêu nhiều tầng ("TẦNG 2-4", NO-1182); mã khác vắng (W2)."""
 
     code: QuestionCode
-    reason: Literal["notRead"] | None = None
+    reason: Literal["manyStoreys", "notRead"] | None = None
 
 
 class ViewTargetOut(WireModel):

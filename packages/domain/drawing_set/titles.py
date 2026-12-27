@@ -22,6 +22,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from itertools import pairwise
 from typing import Final, Literal, Protocol
 
 from packages.domain.drawing_set.legacy_text import decode_legacy
@@ -42,6 +43,7 @@ class TitleInfo:
     (`StoreyWord`), None khi không có; `numbering` cho biết số đó đếm theo kiểu nào (None với từ).
     `norm` là tên đã gấp chữ. `storey_rejected`: tên CÓ viết số tầng nhưng số đó bị loại (tầng suy ra
     ngoài 1..MAX_FLOOR) -> `storey=None`; khác với "không viết số" ở chỗ nó vẫn là một lời khai về tầng.
+    `many_storeys`: tên nêu một dải hay danh sách tầng ("TẦNG 2-4", NO-1182); `storey` chỉ là một trong số đó.
     """
 
     kind: Kind
@@ -50,6 +52,7 @@ class TitleInfo:
     variant: Variant
     norm: str
     storey_rejected: bool = False
+    many_storeys: bool = False
 
 
 @dataclass(frozen=True)
@@ -263,6 +266,41 @@ def _storey_number(n: str) -> tuple[int, Numbering] | None:
     return (_ORDINALS[match.group(1)], "floor_ordinal") if match else None
 
 
+# Con số trên tên hình không phải tầng: tỉ lệ, ngày tháng, cốt cao độ, diện tích, khổ đất.
+_NOT_STOREY_NUMBER: Final = re.compile(
+    r"\b1\s*[/:]\s*\d{2,4}\b"
+    r"|\b\d{1,2}\s*/\s*\d{1,2}\s*/\s*\d{2,4}\b|\b(?:\d{1,2}\s*[-./]\s*){1,2}\d{4}\b"
+    r"|\+\s*\d+[.,]\d+|\b\d+[.,]\d{3}\b|\b\d\.\d\d\b"
+    r"|\b\d+(?:[.,]\d+)?\s*M2?\b|\b\d+(?:[.,]\d+)?\s*X\s*\d+"
+)
+# Dấu nối giữa hai số tầng trên chữ đã gấp: `fold` đổi "÷" thành U (mã TCVN3 của "ữ"), gạch dài và mũi tên thành cách.
+_JOIN: Final = r"\s*(?:[-~&+,;/.:=>]+|VA|V|DEN|TOI|AND|TO|U)\s*"
+_STOREY_RUN: Final = re.compile(
+    r"\b(TANG|LAU|HAM|FLOORS?)\s*B?\d{1,2}(?:(?:" + _JOIN + r"|\s+)(?:\1\s*)?B?\d{1,2})+(?![0-9A-Z])"
+    r"(?!\s*(?:PHONG|PN|CAN|HO|WC|NGUOI|XE|GIUONG|LO|BED\w*|ROOMS?|MM|CM)\b)"
+)
+_STOREY_PAIR: Final = re.compile(
+    r"\bTRET(?:" + _JOIN + r"LAU|\s*(?:VA|[&+,])\s*TANG)\s*\d"
+    r"|\b\d{1,2}(?:ST|ND|RD|TH)" + _JOIN + r"\d{1,2}(?:ST|ND|RD|TH)\s+FLOOR"
+    r"|\b(?:" + "|".join(_ORDINALS) + r")" + _JOIN + r"(?:" + "|".join(_ORDINALS) + r")\s+FLOOR"
+)
+
+
+def _names_many_storeys(n: str) -> bool:
+    """Tên nêu nhiều tầng: "TẦNG 2-4", "2,3,4", "2 VÀ 3", "LẦU 1÷3", "TRỆT + LẦU 1" (NO-1182).
+
+    Các số phải tăng dần; số sau viết kiểu "05" mà số đầu không ("TẦNG 2 - 05") là số tờ. Chỉ để hỏi người dùng, không
+    suy ra danh sách tầng: nhận nhầm tốn một câu hỏi, bỏ sót thì nhà thiếu tầng mà không ai biết.
+    """
+    n = _NOT_STOREY_NUMBER.sub("|", n)
+    for run in _STOREY_RUN.finditer(n):
+        digits = re.findall(r"\d+", run[0])
+        sheet_no = not digits[0].startswith("0") and any(d.startswith("0") for d in digits[1:])
+        if not sheet_no and all(int(a) < int(b) for a, b in pairwise(digits)):
+            return True
+    return _STOREY_PAIR.search(n) is not None
+
+
 def _plausible(number: int, numbering: Numbering) -> bool:
     """Số viết >= 1 và tầng suy ra (cộng một với lầu/"Nth floor", như `_storey_key`) <= MAX_FLOOR.
 
@@ -298,7 +336,7 @@ def parse_title(text: str) -> TitleInfo | None:
         return None
     if kind == "plan":
         storey, numbering, rejected = _storey_of(n)
-        return TitleInfo(kind, storey, numbering, _variant_of(n), n, rejected)
+        return TitleInfo(kind, storey, numbering, _variant_of(n), n, rejected, _names_many_storeys(n))
     return TitleInfo(kind, None, None, "other" if kind in ("detail", "other") else "plain", n)
 
 

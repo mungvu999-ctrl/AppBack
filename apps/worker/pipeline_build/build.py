@@ -138,6 +138,13 @@ _AXIS_AGREEMENT: Final = 0.15
 """Cụm chuỗi chung hoà nhưng cụm chữ ngang và chữ dọc đều suy được, lệch <= 15 % → ảnh giãn không đều (scan/in
 lệch trục vài %, f-23 7 %, ch-13 13 %), lấy trung bình nhân hai trục; lệch hơn (1:100 vs 1:50 là 2 lần) → không đoán.
 Tỉ lệ cứu bằng luật này luôn ghi `scaleChecks.anisotropic` (cụm khác vẫn cạnh tranh) nên vẫn báo `scaleUnresolved`."""
+_CONFLICT_WALL_LIMIT: Final = 3.0
+"""Không có ước cửa: tỉ lệ đo lệch ước bề dày tường quá 3 lần mới nghi (NO-1183/1184). Đo trên 135 bản vẽ thật đọc đúng
+tỉ lệ: ước tường lệch nhiều nhất 2,95 lần, ước cửa 1,52 lần (dưới `_DOOR_WALL_LIMIT`)."""
+_RIVAL_MIN: Final = 3
+_RIVAL_SPREAD: Final = 1.5
+"""Cụm chuỗi ≥ 3 mẫu lệch tỉ lệ đã chọn > 1,5 lần là hình vẽ thứ hai trên tờ (1:100 cạnh 1:50); ít mẫu hay lệch ít hơn
+là chữ đọc nhầm, số đo lọt lòng (hay gặp ở mặt bằng thật: 7-10 %)."""
 _ROOT_KEYS: Final = frozenset({"schemaVersion", "layer", "dimensions", "scaleMmPerPx", "scaleSource", "dropped"})
 _SUGGESTION_CONFIDENCE: Final = 0.5
 """Gợi ý mực dư chưa có điểm của mô hình: lấy đúng trần "kém tin" `LOW_CONFIDENCE_CAP` nên luật 2 không hạ nữa."""
@@ -173,9 +180,9 @@ _OPTIONAL_KEYS: Final = frozenset(
 
 ScaleChecks = Mapping[str, Mapping[str, float]]
 """Nghi vấn về tỉ lệ cho bước kiểm chất lượng (chưa lên API): `anisotropic` {x, y} mm/px của hai trục chữ,
-`estimateSpread` {door, wallThickness} mm/px của hai ước. Chỉ ghi khi có; `anisotropic` đổi tỉ lệ chuỗi thành
-trung bình nhân hai trục khi hai cụm trục cùng sát khung tường chính (`_anisotropy`), `estimateSpread` không đổi
-tỉ lệ."""
+`estimateSpread` {door, wallThickness} mm/px của hai ước, `sourceConflict` {measured, estimate} mm/px khi tỉ lệ đo từ
+chữ mâu thuẫn ước từ cửa/tường (`_source_conflict`). Chỉ ghi khi có; `anisotropic` đổi tỉ lệ chuỗi thành trung bình
+nhân hai trục khi hai cụm trục cùng sát khung tường chính (`_anisotropy`), hai nghi vấn kia không đổi tỉ lệ."""
 
 
 class AreaLabel(NamedTuple):
@@ -190,6 +197,7 @@ _AREA_LABEL_KEYS: Final = frozenset({"x", "y", "m2"})
 _SCALE_CHECK_KEYS: Final = {
     "anisotropic": frozenset({"x", "y"}),
     "estimateSpread": frozenset({"door", "wallThickness"}),
+    "sourceConflict": frozenset({"measured", "estimate"}),
 }
 
 
@@ -652,6 +660,29 @@ def _door_scale(
     return _single_leaf_scale(rects, sides, wall_scale) or door
 
 
+def _source_conflict(
+    measured: float, texts: Sequence[TextPx], detections: Sequence[DetectionPx], walls: Sequence[WallPx]
+) -> dict[str, float]:
+    """`{measured, estimate}` khi tỉ lệ đo từ chữ không thể đúng với cửa và tường trên cùng bản vẽ, không thì `{}`.
+
+    Hai lỗi im lặng nó bắt: chi tiết cùng tờ có nhiều số đo hơn mặt bằng (NO-1183), và số nguyên ghi bằng cm đọc như mm
+    (NO-1184, nhỏ đi 10 lần). Chỉ báo để người dùng hiệu chỉnh, không chọn tỉ lệ khác. Nghi khi lệch ước cửa (thiếu
+    cửa: ước bề dày tường) quá ngưỡng, hay khi trên tờ còn cụm chuỗi khớp ước đó hơn mà mm/px lớn hơn tỉ lệ đã chọn:
+    chi tiết luôn vẽ to hơn mặt bằng, nên cụm mm/px nhỏ hơn chỉ là chi tiết cạnh một mặt bằng đọc đúng.
+    """
+    if not walls:
+        return {}
+    wall = _build_scale(walls, measured)
+    door = _door_scale(detections, walls, wall)
+    estimate, limit = (wall, _CONFLICT_WALL_LIMIT) if door is None else (door, _DOOR_WALL_LIMIT)
+    off = _spread(measured, estimate)
+    rival = _largest_cluster([s for s in _chain_samples(texts) if _ratio(s) > _RIVAL_SPREAD * measured])
+    closer = len(rival) >= _RIVAL_MIN and _spread(_ratio(rival[0]), estimate) < off
+    if off <= limit and not closer:
+        return {}
+    return {"measured": round(measured, 6), "estimate": round(estimate, 6)}
+
+
 def _single_leaf_scale(rects: np.ndarray, sides: np.ndarray, wall_scale: float) -> float | None:
     """R6 (sửa sau phản biện): hộp `door` đa số là cửa lùa/cửa đôi -> tỉ lệ từ cụm cửa một cánh, hay `None`.
 
@@ -1094,6 +1125,8 @@ def build_layer(
         checks["anisotropic"] = anisotropic
         if basis == "chain" and same_plan:  # cụm đông nhất chỉ là một trục; trung bình nhân chia đều phần giãn
             scale = Decimal(repr(math.sqrt(anisotropic["x"] * anisotropic["y"]))).quantize(_QUANTUM)
+    if basis != "default" and (conflict := _source_conflict(float(scale), texts, detections, walls_px)):
+        checks["sourceConflict"] = conflict
     noted = _note_scale(walls_px, texts, px_per_paper_mm) if basis == "default" else None
     noted = _trusted_note(noted, vector_page=vector_page, detections=detections, walls=walls_px)
     if noted is not None:

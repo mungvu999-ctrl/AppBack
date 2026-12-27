@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.api.drawing_sets import router as router_module
 from apps.api.drawing_sets.schemas import FloorKind, LevelSource, QuestionCode, StoreyLabel, house_proposal_out
 from apps.api.drawing_sets.service import HouseProposalRead
+from apps.api.drawing_sets.set_read import _questions
 from apps.api.drawing_sets.settings import reset_drawing_set_settings_cache
 from apps.api.projects.tests.test_routes_common import headers_of
 from apps.api.spatial_read.tests._helpers import make_scene
@@ -278,6 +279,17 @@ def test_house_proposal_out__every_question_code(code: str) -> None:
     floor = FloorProposal("L", "plan", 0.9, questions=(code,), order_conflict=OrderConflict("level"))
     expected = {"code": code, "reason": "level"} if code == "ORDER_TEXT_CONFLICT" else {"code": code}
     assert _wire(floor)["questions"] == [expected]
+    many = {"code": code, "reason": "manyStoreys"} if code == "STOREY_UNSURE" else {"code": code}
+    assert _wire(FloorProposal("L", "plan", 0.9, questions=(code,), many_storeys=True))["questions"] == [many]
+
+
+def test_set_question_carries_the_many_storeys_reason() -> None:
+    """NO-1182: câu hỏi của bộ hồ sơ chỉ gắn `reason` vào `STOREY_UNSURE`, và chỉ khi máy lưu `manyStoreys`."""
+    codes = ["NOT_A_PLAN", "STOREY_UNSURE"]
+    plain = [{"code": code} for code in codes]
+    assert [q.model_dump(by_alias=True) for q in _questions({"questions": codes})] == plain
+    many = [q.model_dump(by_alias=True) for q in _questions({"questions": codes, "manyStoreys": True})]
+    assert many == [plain[0], {"code": "STOREY_UNSURE", "reason": "manyStoreys"}]
 
 
 @pytest.mark.parametrize(

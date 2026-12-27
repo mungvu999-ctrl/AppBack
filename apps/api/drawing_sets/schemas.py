@@ -13,7 +13,7 @@ from apps.api.core.wire import WireModel
 from apps.api.floors.schemas import ELEVATION_MAX, ELEVATION_MIN, HEIGHT_MAX, HEIGHT_MIN
 from packages.domain.drawing_set import FloorProposal, HouseProposal
 from packages.domain.drawing_set.heights import LevelSource as DomainLevelSource
-from packages.domain.drawing_set.proposal import ORDER_TEXT_CONFLICT
+from packages.domain.drawing_set.proposal import ORDER_TEXT_CONFLICT, STOREY_UNSURE
 
 type FloorKind = Literal["plan", "section", "elevation", "roof", "site", "detail", "other"]
 type StoreyLabel = Literal["ground", "basement", "mezzanine", "tum", "attic", "roof_terrace", "floor"]
@@ -28,6 +28,7 @@ type QuestionCode = Literal[
     "NO_TEXT",
 ]
 type OrderReason = Literal["title", "level"]
+type QuestionReason = Literal["title", "level", "manyStoreys"]
 
 _log: Final = logging.getLogger(__name__)
 
@@ -36,11 +37,12 @@ class QuestionOut(WireModel):
     """Một câu hỏi cho người dùng: chỉ mã, FE viết câu tiếng Việt.
 
     `ORDER_TEXT_CONFLICT` kèm lý do: `reason` = tên hình ("title") hay cốt ("level") mâu thuẫn thứ tự tầng của
-    dự án, và `textStoreyNo` = số tầng chữ ghi (khi đọc được). Các mã khác không có hai trường này (vắng, W2).
+    dự án, và `textStoreyNo` = số tầng chữ ghi (khi đọc được). `STOREY_UNSURE` kèm `reason` "manyStoreys" khi tên
+    hình nêu nhiều tầng ("TẦNG 2-4", NO-1182). Các mã khác không có hai trường này (vắng, W2).
     """
 
     code: QuestionCode
-    reason: OrderReason | None = None
+    reason: QuestionReason | None = None
     text_storey_no: int | None = None
 
 
@@ -113,6 +115,8 @@ def _question(code: str, floor: FloorProposal) -> dict[str, str | int | None]:
     if code == ORDER_TEXT_CONFLICT and conflict is not None:
         out["reason"] = _wire(conflict.reason, _REASONS, None, "order_reason")
         out["text_storey_no"] = conflict.text_number
+    elif code == STOREY_UNSURE and floor.many_storeys:
+        out["reason"] = "manyStoreys"
     return out
 
 

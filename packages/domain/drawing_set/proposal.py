@@ -113,6 +113,7 @@ class FloorProposal:
     height_source: str | None = None
     questions: tuple[str, ...] = ()
     order_conflict: OrderConflict | None = None  # lý do của `ORDER_TEXT_CONFLICT`
+    many_storeys: bool = False  # tên hình nêu nhiều tầng: lý do của `STOREY_UNSURE` (NO-1182)
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,11 @@ class _Read:
     guess: KindGuess | None
     plan: PlanView | None
     title_conflict: bool = False  # tên dưới hình và tên khung tên lệch nhau (`pick_title` báo bất đồng)
+
+    @property
+    def many_storeys(self) -> bool:
+        """Tên của mặt bằng nêu một dải hay danh sách tầng ("TẦNG 2-4")."""
+        return self.plan is not None and self.plan.title is not None and self.plan.title.many_storeys
 
 
 @dataclass(frozen=True)
@@ -165,14 +171,17 @@ def _read(view: HouseView) -> _Read:
     return _Read(view, guess, plan, picked.sources_disagree)
 
 
-def _cap_title_conflicts(reads: Sequence[_Read], choices: dict[str, StoreyChoice]) -> dict[str, StoreyChoice]:
-    """Hình có hai nguồn tên lệch nhau: độ tin tầng không quá 0,65, bất kể `solve_storeys` nói gì.
+def _cap_unclear_titles(reads: Sequence[_Read], choices: dict[str, StoreyChoice]) -> dict[str, StoreyChoice]:
+    """Hình có hai nguồn tên lệch nhau, hay tên nêu nhiều tầng ("TẦNG 2-4": chỉ một tầng được đề xuất, NO-1182): độ tin
+    tầng không quá 0,65, bất kể `solve_storeys` nói gì, nên người dùng luôn được hỏi.
 
     Làm trước khi tính cốt/chiều cao để độ tin của chúng theo luật min.
     """
     out = dict(choices)
     for read in reads:
-        if read.title_conflict and read.plan is not None:
+        if read.plan is None:
+            continue
+        if read.title_conflict or read.many_storeys:
             choice = choices[read.plan.view_id]
             out[read.plan.view_id] = replace(choice, confidence=min(choice.confidence, _CONFLICT_CAP))
     return out
@@ -181,7 +190,7 @@ def _cap_title_conflicts(reads: Sequence[_Read], choices: dict[str, StoreyChoice
 def _pin_reviewed(choices: dict[str, StoreyChoice], storey_nos: Mapping[str, int]) -> dict[str, StoreyChoice]:
     """Số tầng người duyệt đặt (NHA-20) thay số máy đọc: độ tin 1, hết bất đồng; nhãn theo số (`order.number_label`).
 
-    Làm sau `follow_order` và `_cap_title_conflicts` (người duyệt thắng cả thứ tự dự án lẫn chữ), trước khi tính
+    Làm sau `follow_order` và `_cap_unclear_titles` (người duyệt thắng cả thứ tự dự án lẫn chữ), trước khi tính
     cốt/chiều cao để đại diện tầng và chuỗi chiều cao theo số mới. Mã không có trong bài toán tầng bị bỏ qua.
     """
     out = dict(choices)
@@ -380,6 +389,7 @@ def _plan_floor(
         values.height_source,
         (*asked, *values.questions),
         order,
+        read.many_storeys,
     )
 
 
@@ -439,7 +449,7 @@ def _propose(
     if follow:
         choices, order = follow_order(_slots(reads, choices))
     pinned = storey_nos or {}
-    choices = _pin_reviewed(_cap_title_conflicts(reads, choices), pinned)
+    choices = _pin_reviewed(_cap_unclear_titles(reads, choices), pinned)
     sides = [found for s in sections if (found := side_levels(s.texts, s.size))]
     values = _values_by_view(plans, choices, sides)
     return HouseProposal(tuple(_floor(r, choices, values, order, pinned) for r in reads))

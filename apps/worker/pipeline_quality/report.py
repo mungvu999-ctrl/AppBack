@@ -90,11 +90,12 @@ def build_report(
     area_labels: Sequence[AreaLabel] = (),
     page_unavailable: bool = False,
     text_shape: Mapping[str, int] | None = None,
+    floor_name: str = "",
 ) -> RunQualityReport:
     """Dựng báo cáo theo B5-07 [6]: toàn vẹn (`check_integrity`) + đếm tin cậy thấp bốn danh sách + kiểm hình học
     (`scale_basis`, `label_orientation` của `layer.json`, BENCH3D-14; `area_notes`, BENCH3D-24; `area_labels`, K-16;
     `page_unavailable` → `PAGE_RASTER_UNAVAILABLE` đứng cuối, L2-N02; `text_shape` cho `NOT_A_FLOOR_PLAN_LIKELY`,
-    BUG-26)."""
+    BUG-26; `floor_name` cho `NO_ROOMS`, NO-1185)."""
     issues = tuple(check_integrity(layer, level_id=level_id))
     checks = geometry_checks(
         layer,
@@ -103,6 +104,7 @@ def build_report(
         area_notes=area_notes,
         area_labels=area_labels,
         text_shape=text_shape,
+        floor_name=floor_name,
     )
     if page_unavailable:
         checks = (*checks, GeometryCheck(code=PAGE_RASTER_UNAVAILABLE, critical=True, detail={}))

@@ -30,6 +30,7 @@ from packages.domain.drawing_set.page_kind import PageKind, classify_page
 from packages.domain.drawing_set.proposal import (
     NO_TEXT,
     NOT_A_PLAN,
+    SINGLE_SOURCE,
     STOREY_CONFLICT,
     STOREY_UNSURE,
     FloorProposal,
@@ -40,7 +41,7 @@ from packages.domain.drawing_set.proposal import (
 from packages.domain.drawing_set.sections import side_levels
 from packages.domain.drawing_set.storeys import StoreyLabel
 from packages.domain.drawing_set.title_block import TitleBlock, caption_kinds, read_title_block
-from packages.domain.drawing_set.titles import Kind, PickedTitle, is_heading, pick_title, sheet_title
+from packages.domain.drawing_set.titles import Kind, PickedTitle, is_heading, parse_title, pick_title, sheet_title
 from packages.domain.drawing_set.view_code import view_code
 
 NOT_PLAN_SURE: Final = 0.8
@@ -289,16 +290,27 @@ def _guess(view: _View, page: PageReading, block: dict[str, Any]) -> ViewGuess:
 
 
 def _with_storey(guess: ViewGuess, floor: FloorProposal) -> ViewGuess:
-    """Gắn tầng `solve_house` đề xuất cho một mặt bằng và câu hỏi tầng của nó (mã lặp không thêm lần hai)."""
+    """Gắn tầng `solve_house` đề xuất cho một mặt bằng và câu hỏi tầng của nó (mã lặp không thêm lần hai).
+
+    Tên nêu nhiều tầng (NO-1182) xét trên tên đã chọn của hình: tên ở khung tên nằm ngoài khung nên `solve_house` không
+    thấy. Luôn hỏi `STOREY_UNSURE` (dây kèm lý do `manyStoreys`), cả khi đã hỏi bất đồng.
+    """
     asked = guess.machine["questions"]
     questions = [*asked, *(q for q in floor.questions if q in _STOREY_QUESTIONS and q not in asked)]
+    title = parse_title(guess.title_text or "")
+    many = floor.many_storeys or (title is not None and title.many_storeys)
+    if many and STOREY_UNSURE not in questions:
+        questions.append(STOREY_UNSURE)
     machine = guess.machine | {"questions": questions, "storeyQuestions": list(floor.questions)}
+    if many:
+        machine["manyStoreys"] = True
+    confidence = min(floor.storey_confidence, SINGLE_SOURCE) if many else floor.storey_confidence
     proposed = floor.storey_no is not None or floor.storey_label is not None
     return replace(
         guess,
         storey_label=floor.storey_label,
         storey_no=floor.storey_no,
-        storey_confidence=floor.storey_confidence if proposed else None,
+        storey_confidence=confidence if proposed else None,
         machine=machine,
     )
 

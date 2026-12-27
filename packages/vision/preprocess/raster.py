@@ -36,6 +36,10 @@ _WHITE: Final = (255, 255, 255)
 _DARK_PAPER_MEDIAN: Final = 128
 """Trung vị độ sáng (kênh lớn nhất, như V của HSV) dưới số này là bản vẽ nền tối nét sáng
 (bản in âm, ảnh chụp màn hình CAD nền đen, bench nt-05): đảo lại."""
+_FLAT_TOLERANCE: Final = 8
+_FLAT_PAPER_SHARE: Final = 0.7
+"""Trang PDF (`flat_only`): ≥ 70 % điểm ảnh cách màu nền ≤ 8 mức mới là nền tối (nét chiếm 5-20 %, bản in chừa lề).
+Trang giấy trắng có mảng đen lớn hay ảnh chụp phủ kín không đạt: ảnh chụp có nhiều mức sáng."""
 _PAPER_SAMPLE_STRIDE: Final = 4
 _STROKE_CONTRAST: Final = 32
 """Điểm ảnh lệch trung vị hơn ngần này mức xám mới tính là nét (bỏ nhiễu nền, vân giấy)."""
@@ -114,7 +118,7 @@ def _to_rgb_array(image: Image.Image) -> NDArray[np.uint8]:
     return np.asarray(image.convert("RGB"), dtype=np.uint8)
 
 
-def _light_paper(pixels: NDArray[np.uint8]) -> NDArray[np.uint8]:
+def light_paper(pixels: NDArray[np.uint8], *, flat_only: bool = False) -> NDArray[np.uint8]:
     """Đảo màu bản vẽ nền tối (bench nt-05) để mọi bước sau luôn thấy nét tối trên giấy sáng.
 
     Độ sáng = kênh lớn nhất nên mảng màu bão hoà (đỏ, lam) vẫn là sáng; chỉ nền đen/xám tối mới bị đảo.
@@ -122,10 +126,14 @@ def _light_paper(pixels: NDArray[np.uint8]) -> NDArray[np.uint8]:
     Chỉ đảo khi điểm ảnh sáng hơn nền rõ (> `_STROKE_CONTRAST`) nhiều hơn điểm ảnh tối hơn nền rõ: nét sáng trên
     nền tối. Trung vị lấy trên lưới thưa mỗi 4 điểm ảnh (đủ đại diện cho nền, không sắp xếp cả ảnh); hai tỉ lệ
     đếm trên cả ảnh vì nét mảnh có thể lọt giữa các ô lưới.
+    `flat_only` (trang PDF, NO-1186): nền tối còn phải là một màu phẳng phủ gần cả trang (`_FLAT_PAPER_SHARE`).
     """
     brightness = pixels.max(axis=2)
-    median = float(np.median(brightness[::_PAPER_SAMPLE_STRIDE, ::_PAPER_SAMPLE_STRIDE]))
+    sample = brightness[::_PAPER_SAMPLE_STRIDE, ::_PAPER_SAMPLE_STRIDE]
+    median = float(np.median(sample))
     if median >= _DARK_PAPER_MEDIAN:
+        return pixels
+    if flat_only and float(np.mean(np.abs(sample - median) <= _FLAT_TOLERANCE)) < _FLAT_PAPER_SHARE:
         return pixels
     lighter = np.count_nonzero(brightness > median + _STROKE_CONTRAST)
     darker = np.count_nonzero(brightness < median - _STROKE_CONTRAST)
@@ -155,7 +163,7 @@ def load_raster(data: bytes, *, max_pixels: int = DEFAULT_MAX_PIXELS) -> RgbImag
             # JPEG cụt → "Truncated File Read". Pillow ném cả ba dưới dạng `OSError`.
             raise VisionError("FILE_CORRUPT") from exc
         pixels = _to_rgb_array(ImageOps.exif_transpose(image) or image)
-        return RgbImage(np.ascontiguousarray(_light_paper(pixels)))
+        return RgbImage(np.ascontiguousarray(light_paper(pixels)))
 
 
 def load_raster_fit(data: bytes, *, max_pixels: int, decode_max_pixels: int) -> RgbImage:
@@ -184,7 +192,7 @@ def load_raster_fit(data: bytes, *, max_pixels: int, decode_max_pixels: int) -> 
                 image = Image.fromarray(_to_rgb_array(image), mode="RGB")
             image = image.resize(size, Image.Resampling.BOX, reducing_gap=_REDUCING_GAP)
         pixels = _to_rgb_array(image)
-        return RgbImage(np.ascontiguousarray(_light_paper(pixels)))
+        return RgbImage(np.ascontiguousarray(light_paper(pixels)))
 
 
 def encode_png(img: RgbImage, *, compress_level: int = 1) -> bytes:

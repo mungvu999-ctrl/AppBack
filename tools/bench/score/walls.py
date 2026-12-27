@@ -16,6 +16,7 @@ TIERS = (100, 150, 200, 220, 300, 400)  # các bậc bề dày tường chuẩn 
 _CELL = 50.0  # ô lưới tô vỏ (mm)
 _MAX_CELLS = 4e7
 _OUTDOOR = ("loggia", "balcony")
+_LOW_WALL_MM = (300, 1800)  # lan can, tường rào: từ ghi chú thấp nhất tới `FENCE_MM` của `pipeline_build/low_walls.py`
 _THICK_LIMIT = 450  # dày hơn mức này không còn là tường "thật" khi xét bậc (vách giả, cột)
 
 
@@ -117,6 +118,15 @@ def _overlaps(segs: Arr, lengths: Arr) -> int:
     return over
 
 
+def _height_ok(wall: dict[str, Any], storey_mm: float | None) -> bool:
+    """W3 của một tường: cao đúng bằng tầng, hoặc là tường ngăn thấp (lan can, tường rào dựng đúng, NO-1088).
+
+    Không đối chiếu đáp án nên không thấy tường nhà bị hạ nhầm thành tường thấp; tường bao thấp vẫn trượt.
+    """
+    height = wall["heightMm"]
+    return height == storey_mm or (wall.get("kind") == "partition" and _LOW_WALL_MM[0] <= height <= _LOW_WALL_MM[1])
+
+
 def wall_marks(case: Case, c: dict[str, str]) -> WallFacts:
     """W1-W4 (đặt vào `c`); không có tường thì cả bốn là T."""
     segs = case.wsegs
@@ -126,7 +136,7 @@ def wall_marks(case: Case, c: dict[str, str]) -> WallFacts:
         return WallFacts(None, None, None, [], 0, 0)
     enclosed, outside, leaked = _envelope(case, c)
     ok = _tier_mark(case, c)
-    c["W3"] = "Đ" if all(w["heightMm"] == case.level.get("heightMm") for w in case.walls) else "T"
+    c["W3"] = "Đ" if all(_height_ok(w, case.level.get("heightMm")) for w in case.walls) else "T"
     lengths = np.linalg.norm(segs[:, 2:] - segs[:, :2], axis=1)
     frag, over = _fragments(segs, lengths), _overlaps(segs, lengths)
     c["W4"] = band(frag + over, 0, 2)

@@ -1,6 +1,10 @@
 """Test hợp đồng của N5 `settings_read_settings` (B2-02 [8]): Đ — C01 C06 C08 C17."""
 
+import logging
+from typing import Any
+
 import httpx
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.project_settings.tests.support import (
@@ -12,6 +16,7 @@ from apps.api.project_settings.tests.support import (
     settings_path,
 )
 from packages.testing.factories.auth import make_user
+from packages.testing.factories.drawing_sets import make_drawing_set
 from packages.testing.fixtures.clock import FakeClock
 
 
@@ -43,6 +48,36 @@ async def test_settings_read_settings__C01(api_client: httpx.AsyncClient, db_ses
     read = await api_client.get(settings_path(project.id), headers=headers_of(owner))
     assert read.json() == written.json()
     assert read.json()["revision"] == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown", "dropped"),
+    [
+        ({"source": "both", "frame": "bronze", "shutters": True}, {"source": "both", "shutters": True}, ["frame"]),
+        ({"source": "text", "wallColor": "red", "gutter": "zinc"}, {"source": "text"}, ["gutter", "wallColor"]),
+        ({"source": "video", "wallColor": "#e2c9ac"}, None, ["source"]),
+        ({}, None, ["source"]),
+    ],
+)
+async def test_settings_read_settings__C01_unknown_look(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    stored: dict[str, Any],
+    shown: dict[str, Any] | None,
+    dropped: list[str],
+) -> None:
+    """NO-1124: màu do bản mới hơn ghi (giá trị, trường lạ) → chỉ bỏ trường ấy kèm log; `source` lạ → vắng cả khối."""
+    owner, project = await seed_engineer_project(db_session)
+    await make_drawing_set(db_session, project=project, appearance=stored)
+    await db_session.commit()
+    with caplog.at_level(logging.WARNING, logger="apps.api.project_settings.schemas"):
+        response = await api_client.get(settings_path(project.id), headers=headers_of(owner))
+    assert response.status_code == 200, response.text
+    expected = None if shown is None else {"woodSlats": False, "shutters": False} | shown
+    assert response.json().get("documentLook") == expected
+    (record,) = [r for r in caplog.records if r.name == "apps.api.project_settings.schemas"]
+    assert (record.message, record.__dict__["fields"]) == ("document_look_unknown_value", dropped)
 
 
 async def test_settings_read_settings__C06(api_client: httpx.AsyncClient, db_session: AsyncSession) -> None:

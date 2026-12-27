@@ -5,16 +5,19 @@ Sai số cho phép: mép 30 mm (hơn 2 px), cốt 40 mm, dốc 0,5°. Bộ nhà 
 """
 
 import math
+import random
+from typing import Any
 
 import cv2
 import numpy as np
 import pytest
 
+from packages.vision.roofs import faces
 from packages.vision.roofs.sheet import decode_page, grid_lines, roof_sheet
 from packages.vision.roofs.tests.roof_drawing import AXES_X, FULL, MM, WIDTH, RoofDrawing, gable, hip
 
 
-def read(page: RoofDrawing) -> dict[str, object]:
+def read(page: RoofDrawing) -> dict[str, Any]:
     """Đọc cả trang như lúc phân tích bộ bản vẽ."""
     return roof_sheet(decode_page(page.png())[0], FULL, [(*item, 1.0) for item in page.texts])
 
@@ -166,6 +169,30 @@ def test_flat_roof_and_missing_scale_are_not_guessed() -> None:
     bare = gable()
     bare.texts = [item for item in bare.texts if not item[0].isdigit()]
     assert read(bare) == {"status": "noScale"}
+
+
+def test_noisy_page_is_refused_instead_of_read_for_minutes() -> None:
+    """NO-1121: tờ mái đọc được, thêm 400 nét xiên rải khắp trang → `tooDense`, không so từng cặp nét."""
+    page, rng = gable(), random.Random(1)  # noqa: S311 - nét nhiễu cho test
+    for _ in range(400):
+        x, y, angle = rng.uniform(0, 30000), rng.uniform(-4000, 20000), rng.uniform(0, 7)
+        page.line((x, y), (x + 1500 * math.cos(angle), y + 1500 * math.sin(angle)))
+    refused = read(page)
+    assert refused["status"] == "tooDense"
+    assert refused["counts"]["slantedEnds"] > faces._MAX_SLANTED_ENDS
+
+
+@pytest.mark.parametrize(
+    ("cap", "counted", "enough"),
+    [("_MAX_STROKES", "strokes", 16), ("_MAX_SLANTED_ENDS", "slantedEnds", 16), ("_MAX_CELLS", "cells", 4)],
+)
+def test_each_work_cap_is_inclusive(monkeypatch: pytest.MonkeyPatch, cap: str, counted: str, enough: int) -> None:
+    """Đúng trần vẫn đọc, quá một là dừng và báo số đếm: đếm nét, đầu nét xiên và ô của mái bốn dốc."""
+    monkeypatch.setattr(faces, cap, enough)
+    assert read(hip())["status"] == "ok"
+    monkeypatch.setattr(faces, cap, enough - 1)
+    refused = read(hip())
+    assert (refused["status"], refused["counts"][counted]) == ("tooDense", enough)
 
 
 def test_page_is_scaled_to_a3_and_grid_is_page_ratio() -> None:

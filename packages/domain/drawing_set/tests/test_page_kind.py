@@ -278,6 +278,19 @@ def test_drawing_index_beats_a_title_its_own_header_confirmed() -> None:
         line(f"KT-{i:02d}", 300 * i, 300, 300 * i + 60, 325) for i in range(1, 11)
     ]  # số tờ chi tiết rải trên hình
     assert classify_page([*spread, *filler(70)], SIZE, picked=confirmed).kind == "plan"
+    # NO-1122: khung tên chưa xác nhận tên thì số tờ rải trên hình vẫn không phải bảng danh mục
+    unconfirmed = PickedTitle("MAT BANG TANG 1", "title_block", 0.6)
+    assert classify_page([*spread, *filler(70)], SIZE, picked=unconfirmed).kind == "plan"
+
+
+@pytest.mark.parametrize("row", ["{0} KT-{0:02d} MAT BANG", "{0:02d}. KC-{0:02d} CHI TIET", "{0} | KT {0:02d}"])
+def test_drawing_index_rows_may_start_with_a_row_number(row: str) -> None:
+    """OCR gộp cột số thứ tự vào dòng ("1 KT-01 MAT BANG…"): vẫn là bìa; cùng chữ ấy rải trên hình thì không."""
+    unconfirmed = PickedTitle("MAT BANG TANG 1", "title_block", 0.6)
+    table = [line(row.format(i), 200, 300 + 40 * i, 700, 325 + 40 * i) for i in range(1, 13)]
+    assert classify_page([*table, *filler(70)], SIZE, picked=unconfirmed).kind == "cover"
+    spread = [line(row.format(i), 200 * i, 300, 200 * i + 150, 325) for i in range(1, 13)]
+    assert classify_page([*spread, *filler(70)], SIZE, picked=unconfirmed).kind == "plan"
 
 
 def schedule(sizes: int, *extra: str) -> list[Ocr]:

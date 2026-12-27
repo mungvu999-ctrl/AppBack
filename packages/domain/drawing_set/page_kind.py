@@ -60,6 +60,7 @@ _COVER: Final = re.compile(
 )
 _COVER_LINE: Final = re.compile(r"^(?:BIA|COVER)$")  # cả dòng chỉ là "BÌA"
 _SHEET_NO: Final = re.compile(r"\b(?:KT|KC)[-. ]?(\d{2})\b")  # không nhận "D01", "S01": ký hiệu cửa
+_INDEX_ROW: Final = re.compile(r"(?:\d{1,3}\W+)?" + _SHEET_NO.pattern)  # dòng danh mục, số thứ tự ở đầu hay không
 
 _SCHEDULE: Final = re.compile(r"\bBANG THONG KE\b|\b(?:DOOR|WINDOW)S? SCHEDULE\b")
 _SIZE_HEADS: Final = (re.compile(r"RONG\b"), re.compile(r"CAO\b"))  # đầu cột rộng, cao của bảng thống kê cửa
@@ -205,7 +206,7 @@ def _index_table(texts: Sequence[OcrText]) -> bool:
     Mạnh hơn cả tên đã xác nhận, vì đầu cột "TÊN BẢN VẼ" của bảng bị đọc như nhãn khung tên rồi tự xác nhận tên hình
     đầu bảng (căn anh04, anh10: bìa thành mặt bằng tầng 1). Mặt bằng thật cũng dẫn nhiều số tờ chi tiết (DM-447: 7 số)
     nhưng rải khắp hình."""
-    cells = [(t.box[0], t.box[3] - t.box[1], m[1]) for t in texts if (m := _SHEET_NO.match(fold(t.text)))]
+    cells = [(t.box[0], t.box[3] - t.box[1], m[1]) for t in texts if (m := _INDEX_ROW.match(fold(t.text)))]
     return any(len({no for x, _, no in cells if abs(x - left) <= high}) >= COVER_MIN_SHEETS for left, high, _ in cells)
 
 
@@ -242,15 +243,15 @@ def _is_schedule(title: PickedTitle, texts: Sequence[OcrText]) -> bool:
 
 
 def _is_cover(texts: Sequence[OcrText]) -> bool:
-    """Bảng danh mục liệt kê nhiều số tờ (bao nhiêu chữ cũng được), hoặc trang ngắn có chữ bìa/mục lục/danh mục.
+    """Trang có bảng danh mục (`_index_table`, bao nhiêu chữ cũng được), hoặc trang ngắn có chữ bìa/mục lục/danh mục.
 
     Bìa thật có bảng danh mục dài 70-112 dòng, đông hơn `COVER_MAX_TEXTS`; tên các hình trong bảng từng bị chọn làm
     tên trang và chiếm chỗ mặt bằng thật (NO-1015)."""
-    folded = [fold(t.text) for t in texts]
-    if len({no for f in folded for no in _SHEET_NO.findall(f)}) >= COVER_MIN_SHEETS:
+    if _index_table(texts):
         return True
     if len(texts) > COVER_MAX_TEXTS:
         return False
+    folded = [fold(t.text) for t in texts]
     return any(_COVER_LINE.match(f) for f in folded) or _COVER.search(" | ".join(folded)) is not None
 
 

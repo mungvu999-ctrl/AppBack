@@ -35,6 +35,9 @@ _AXIS_TOL_MM: Final = 25.0
 _MIN_AXES: Final = 2
 _ONE_AXIS_MM: Final = 300.0
 _AXIS_SHARE: Final = 0.5
+_MAX_AXIS_PAIRS: Final = 60 * 60
+"""Trần số cặp trục của `axis_shift` (NO-1125): việc tăng theo bình phương số cặp và chạy trong giao dịch. Tờ thật nhiều
+nhất 43 trục mỗi bên; nhiều hơn 60 là nét gạch bị đọc nhầm thành trục."""
 _ABOVE_FLOOR: Final = 1000.0
 _STEEP_BELOW: Final = 1500.0
 _STEEP: Final = math.tan(math.radians(50.0))
@@ -162,7 +165,9 @@ def _axes_count(lines: Sequence[float]) -> int:
 def axis_shift(roof: Sequence[float], plan: Sequence[float], near: float) -> float | None:
     """Độ dời (cộng vào toạ độ tờ mái để ra toạ độ mặt bằng, mm) khớp được nhiều trục nhất; hoà thì lấy độ dời gần
     `near` (nhà có các bước trục bằng nhau khớp được ở nhiều vị trí). Khớp dưới hai trục hay dưới nửa số trục →
-    `None`, trừ khi tờ mái chỉ thấy một trục và trục ấy khớp ngay cạnh `near`."""
+    `None`, trừ khi tờ mái chỉ thấy một trục và trục ấy khớp ngay cạnh `near`. Quá `_MAX_AXIS_PAIRS` cặp → `None`."""
+    if len(roof) * len(plan) > _MAX_AXIS_PAIRS:
+        return None
     best: tuple[int, float, float] | None = None
     for first in roof:
         for second in plan:

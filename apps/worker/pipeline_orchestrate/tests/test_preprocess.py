@@ -474,6 +474,20 @@ async def test_prepare_page__stored_pdf_page_keeps_paper_scale(
     assert again.vectors_key == _vectors_key(rerun.source)
 
 
+async def test_prepare_page__stored_pdf_page_rendered_at_another_dpi(
+    local_storage: ObjectStorage, fake_clock: Clock
+) -> None:
+    """Trang dựng ở 150 DPI rồi cấu hình đổi sang 300: tỉ số giấy theo ảnh đang có, không theo cấu hình mới."""
+    source = _source("pdf")
+    assert source.original_key is not None
+    await _put(local_storage, source.original_key, make_pdf(1))
+    plan = PagePlan(source=source, kind="auto")
+    first = await _prepare(local_storage, fake_clock, plan, _settings(pipeline_pdf_dpi=150.0))
+    again = await _prepare(local_storage, fake_clock, plan, _settings(pipeline_pdf_dpi=300.0))
+    assert again.width_px == first.width_px
+    assert again.px_per_paper_mm == pytest.approx(first.px_per_paper_mm, rel=1e-3)
+
+
 async def test_prepare_page__stored_page_survives_broken_original(
     local_storage: ObjectStorage, fake_clock: Clock
 ) -> None:

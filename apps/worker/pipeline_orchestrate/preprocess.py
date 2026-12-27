@@ -42,6 +42,7 @@ from packages.vision.preprocess import (
     rectify,
     render_pdf_page,
 )
+from packages.vision.preprocess.pdf import POINTS_PER_INCH
 from packages.vision.preprocess.pdf_vector import PdfPageVectors, pdf_page_vectors
 from packages.vision.preprocess.sheet import drawing_quad
 from packages.vision.quality.assess import QualityReport, assess
@@ -291,6 +292,17 @@ def _source_quad(plan: PagePlan, page: RgbImage) -> Quad | None:
     return drawing_quad(page, find_frame(page))
 
 
+def _page_dpi(page: RgbImage, size_pt: tuple[float, float], settings: OrchestrateSettings) -> float:
+    """DPI thật của trang chưa nắn: theo cấu hình nếu khớp khổ ảnh, không thì đo từ chính ảnh.
+
+    Trang đọc lại từ kho có thể đã dựng ở DPI hay trần điểm ảnh cũ (NO-1187).
+    """
+    dpi = effective_dpi(*size_pt, settings.pipeline_pdf_dpi, settings.pipeline_max_pixels)
+    measured = page.width_px * POINTS_PER_INCH / size_pt[0]
+    # Dựng và thu về trần làm tròn vài pixel: trong mức đó số của cấu hình chính xác hơn số đo.
+    return dpi if abs(measured - dpi) * size_pt[0] <= 2 * POINTS_PER_INCH else measured
+
+
 def _corners_of(plan: PagePlan, quad: Quad | None, page: RgbImage) -> Corners | None:
     """Góc lưu vào `quality_assessments`: giữ góc người dùng ở (ii), đổi khung tìm được sang tỉ lệ ở (iii)."""
     if plan.kind == "user":
@@ -375,15 +387,13 @@ async def prepare_page(
     del base  # bỏ tham chiếu cuối tới PNG trang chưa nắn trước khi cấp phát trang nắn
     quad = await _offload(partial(_source_quad, plan, page))
     corners = _corners_of(plan, quad, page)
+    dpi = None if size_pt is None else _page_dpi(page, size_pt, settings)
     done = await _offload(partial(_finish, page, quad, settings))
     del page
     created_key = None
     if done.png is not None:
         created_key = await _put_rectified_page(plan, done.png, storage=storage, settings=settings, clock=clock)
-    px_per_paper_mm = None
-    if size_pt is not None:
-        dpi = effective_dpi(*size_pt, settings.pipeline_pdf_dpi, settings.pipeline_max_pixels)
-        px_per_paper_mm = dpi / MM_PER_INCH * done.quad_scale
+    px_per_paper_mm = None if dpi is None else dpi / MM_PER_INCH * done.quad_scale
     vectors_key = await _put_vectors(plan, vectors, done.homography, px_per_paper_mm, storage=storage)
     return PreparedPage(
         page_key=created_key or page_key,

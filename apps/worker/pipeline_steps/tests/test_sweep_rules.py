@@ -17,6 +17,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Final, cast
 
 import pytest
@@ -26,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
 
+from apps.api.drawings.errors import PIPELINE_STALLED
 from apps.worker.pipeline_orchestrate.pins import record_used
 from apps.worker.pipeline_steps import sweep as sweep_core
 from apps.worker.pipeline_steps.errors import PIPELINE_RESULT_INVALID
@@ -48,7 +50,7 @@ from packages.core.clock import SystemClock
 from packages.core.ids import new_id
 from packages.db.engine import create_engine, create_sessionmaker
 from packages.db.settings import DatabaseSettings
-from packages.messaging.celery_app import send_task
+from packages.messaging.celery_app import queue_has_worker, send_task
 from packages.messaging.payloads.drawings import PipelineStartPayload
 from packages.messaging.payloads.pipeline import RunStepPayload
 from packages.messaging.redis import SyncRedis
@@ -57,7 +59,7 @@ from packages.ml_contracts.families import MODEL_FAMILIES
 from packages.ml_contracts.payloads import InferStepPayload
 from packages.storage.local import LocalDiskStorage
 from packages.testing.fixtures.clock import FakeClock
-from packages.testing.fixtures.messaging import queued_payloads, queued_tasks
+from packages.testing.fixtures.messaging import WorkerFactory, queued_payloads, queued_tasks
 
 clean_queues = helpers.clean_queues
 sweep_env = helpers.sweep_env
@@ -451,3 +453,97 @@ async def test_sweep_fails_build_step_without_matching_drawing(
     row = await run_row(db_sessionmaker, arranged.run_id)
     assert (row.status, row.error_code, row.current_step) == ("failed", PIPELINE_RESULT_INVALID, BUILD_STEP)
     assert (sweep_env.llen(ML_QUEUE), sweep_env.llen(CPU_QUEUE)) == (0, 0)
+
+
+# --------------------------------------------------------------------------- worker ML chết (NO-1188)
+
+SWEEP_STEP_S: Final = 300
+"""Nhịp của lịch quét (`jobs.SWEEP_EVERY`)."""
+
+
+async def _sweep_every_5_min(maker: Maker, clock: FakeClock, start: datetime, *, count: int, run_id: str) -> int | None:
+    """Quét `count` nhịp từ `start`; trả số phút lúc lượt `run_id` hết `running`, hay `None` khi vẫn chạy."""
+    for tick in range(1, count + 1):
+        clock.set(start + timedelta(seconds=SWEEP_STEP_S * tick))
+        await sweep(maker, clock)
+        if (await run_row(maker, run_id)).status != "running":
+            return tick * SWEEP_STEP_S // 60
+    return None
+
+
+async def test_sweep_fails_ml_run_when_no_worker_listens(
+    sweep_env: SyncRedis, db_sessionmaker: Maker, local_storage: LocalDiskStorage, fake_clock: FakeClock
+) -> None:
+    """Hàng ML còn việc mà không worker nào nghe: lượt hỏng `PIPELINE_STALLED` sau 20 phút, không phải hơn 8 giờ.
+
+    Lượt đã gửi lại đủ ba lần cũng không phải đợi ngưỡng lùi x 8 (80 phút). Sau đó lượt ở `qualityCheck`, không cần
+    worker ML, vẫn được gửi lại như thường chứ không bị đánh hỏng lây.
+    """
+    fresh = await arrange_run(db_sessionmaker, local_storage, fake_clock)
+    worn = await arrange_run(db_sessionmaker, local_storage, fake_clock, requeue_count=3)
+    for run in (fresh, worn):
+        start = await set_idle(db_sessionmaker, run.run_id, fake_clock, seconds=0)
+    send_task("ml.infer.walls.segment", RunStepPayload(run_id=fresh.run_id))
+
+    assert await _sweep_every_5_min(db_sessionmaker, fake_clock, start, count=12, run_id=fresh.run_id) == 20
+
+    for run in (fresh, worn):
+        row = await run_row(db_sessionmaker, run.run_id)
+        assert (row.status, row.error_code, row.current_step) == ("failed", PIPELINE_STALLED, "wallSegmentation")
+    assert sweep_env.llen(ML_QUEUE) == 1, "không gửi lại cho worker đã chết"
+
+    quality = await arrange_run(db_sessionmaker, local_storage, fake_clock, step="qualityCheck")
+    await set_idle(db_sessionmaker, quality.run_id, fake_clock, seconds=SWEEP_STEP_S * 5)
+    await sweep(db_sessionmaker, fake_clock)
+    assert (await run_row(db_sessionmaker, quality.run_id)).status == "running"
+    assert queued_tasks(sweep_env, CPU_QUEUE) == [QUALITY_TASK]
+
+
+async def test_sweep_keeps_waiting_behind_a_live_ml_worker(
+    sweep_env: SyncRedis,
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Worker còn trả lời thì hàng dài mấy cũng đợi; một lượt trả lời xoá mốc vắng cũ nên hai lần vắng rời nhau
+    không cộng dồn thành "chết"."""
+    arranged = await arrange_run(db_sessionmaker, local_storage, fake_clock)
+    start = await set_idle(db_sessionmaker, arranged.run_id, fake_clock, seconds=0)
+    send_task("ml.infer.walls.segment", RunStepPayload(run_id=arranged.run_id))
+    answers = iter([False, False, False, True] * 6)
+    monkeypatch.setattr(sweep_core, "queue_has_worker", lambda queue, *, timeout_s: next(answers))
+
+    assert await _sweep_every_5_min(db_sessionmaker, fake_clock, start, count=24, run_id=arranged.run_id) is None
+    assert await read_count(db_sessionmaker, arranged.run_id) == 0
+
+
+async def test_sweep_treats_unreachable_broker_as_live_worker(
+    sweep_env: SyncRedis,
+    db_sessionmaker: Maker,
+    local_storage: LocalDiskStorage,
+    fake_clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Không hỏi được worker (broker lỗi) → coi như còn sống: lượt vẫn đợi, không bị đánh hỏng oan."""
+    arranged = await arrange_run(db_sessionmaker, local_storage, fake_clock)
+    start = await set_idle(db_sessionmaker, arranged.run_id, fake_clock, seconds=0)
+    send_task("ml.infer.walls.segment", RunStepPayload(run_id=arranged.run_id))
+
+    def broken(queue: str, *, timeout_s: float) -> bool:
+        """Lượt hỏi gặp broker đứt kết nối."""
+        raise RedisConnectionError("broker không phục vụ được")
+
+    monkeypatch.setattr(sweep_core, "queue_has_worker", broken)
+
+    assert await _sweep_every_5_min(db_sessionmaker, fake_clock, start, count=12, run_id=arranged.run_id) is None
+
+
+def test_queue_has_worker_sees_only_the_queue_it_listens_to(
+    clean_queues: SyncRedis, celery_worker_factory: WorkerFactory
+) -> None:
+    """Worker thật nghe `ml.training` (như `ml-train`) không tính là worker của `ml.infer`; không worker → `False`."""
+    assert not queue_has_worker(ML_QUEUE, timeout_s=helpers.ML_PING_TIMEOUT_S)
+    with celery_worker_factory(["ml.training"]):
+        assert queue_has_worker("ml.training", timeout_s=ENTER_WAIT_S / 10)
+        assert not queue_has_worker(ML_QUEUE, timeout_s=helpers.ML_PING_TIMEOUT_S)

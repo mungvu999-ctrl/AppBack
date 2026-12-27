@@ -25,7 +25,7 @@ from apps.ml.runtime.gpu import GPU_LOCK_NAME, SafeLockOps
 from apps.ml.training_runner.keys import SLOT_KEY, cancel_key, claim_key
 from apps.ml.training_runner.redis_sync import delete_if_owner, renew_if_owner
 from deploy.tests.support import REPO_ROOT, require_path
-from packages.messaging.celery_app import QUEUES, create_celery, install_masked_logging
+from packages.messaging.celery_app import QUEUES, create_celery, install_masked_logging, queue_has_worker
 from packages.messaging.redis import (
     SAFE_DB,
     STREAM_DB,
@@ -186,6 +186,8 @@ def test_ml_acl_runs_celery_worker_and_healthcheck_ping(ml_broker: tuple[str, st
             with redis.Redis.from_url(admin_url) as admin:
                 assert _wait_for(lambda: sync_result(admin.llen("pipeline.cpu"), int) == 1)
             assert app.control.ping(timeout=WAIT_S, limit=1), "worker ml không trả lời ping"
+            # Lịch quét bù hỏi đúng câu này để biết còn worker ML không (NO-1188).
+            assert queue_has_worker("ml.infer", timeout_s=2.0)
     finally:
         setup_logging.disconnect(_keep_root_logger)
         setup_logging.connect(install_masked_logging)

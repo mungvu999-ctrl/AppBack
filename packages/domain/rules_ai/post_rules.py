@@ -23,7 +23,6 @@ from packages.domain.rules_ai.constants import (
     SLIDING_DOOR_MIN_WIDTH_MM,
     SLIDING_LOGGIA_MIN_DEPTH_MM,
     SLIDING_PANE_GAP_MM,
-    SLIDING_PANE_TOLERANCE,
     WALL_HUGGING_KINDS,
     WALL_HUGGING_TOLERANCE_MM,
 )
@@ -254,28 +253,16 @@ def _sliding_door(
 
 
 def _pane_runs(row: Sequence[Opening], host: Wall) -> list[list[Opening]]:
-    """Các nhóm ≥ 2 hộp cửa sổ liền nhau trên `host` (`row` xếp theo `offset_mm`) là cánh của cùng một vách kính.
-
-    Liền nhau: cách ≤ `SLIDING_PANE_GAP_MM`. Hoặc tường chỉ có đúng hai hộp và chúng là hai cánh ngoài của vách bốn
-    cánh (`SLIDING_PANE_TOLERANCE`). Cách xa hơn là có trụ tường, và ô mở khác xen giữa cũng tách nhóm.
-    """
-
-    def gap(left: Opening, right: Opening) -> int:
-        """Khoảng tường (mm) giữa hai ô mở."""
-        return right.offset_mm - left.offset_mm - left.width_mm
-
+    """Các nhóm ≥ 2 hộp cửa sổ liền nhau trên `host` (`row` xếp theo `offset_mm`), cách ≤ `SLIDING_PANE_GAP_MM`: cánh
+    của cùng một vách kính. Cách xa hơn là có thể có trụ tường; ô mở khác xen giữa cũng tách nhóm."""
     runs: list[list[Opening]] = []
     for opening in row:
         last = runs[-1][-1] if runs else None
-        if last and _is_target(last, host) and _is_target(opening, host) and gap(last, opening) <= SLIDING_PANE_GAP_MM:
+        near = last is not None and opening.offset_mm - last.offset_mm - last.width_mm <= SLIDING_PANE_GAP_MM
+        if last is not None and near and _is_target(last, host) and _is_target(opening, host):
             runs[-1].append(opening)
         else:
             runs.append([opening])
-    if len(row) == len(runs) == 2 and all(_is_target(o, host) for o in row):
-        pane = (row[0].width_mm + row[1].width_mm) / 2
-        off = max(abs(row[0].width_mm - row[1].width_mm), abs(gap(*row) - 2 * pane) / 2)
-        if off <= SLIDING_PANE_TOLERANCE * pane:
-            return [list(row)]
     return [run for run in runs if len(run) > 1]
 
 

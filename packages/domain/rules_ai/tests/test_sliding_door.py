@@ -124,8 +124,8 @@ def _panes(*spans: tuple[int, int]) -> tuple[Opening, ...]:
     [
         (_panes((400, 970), (1440, 970)), (400, 2010)),  # hai cánh, đố ở giữa
         (_panes((1440, 970), (400, 970)), (400, 2010)),  # hộp không theo thứ tự dọc tường
-        (_panes((200, 700), (2320, 720)), (200, 2840)),  # bốn cánh, hai cánh giữa không có hộp
         (_panes((300, 600), (950, 600), (1600, 600)), (300, 1900)),  # ba cánh liền
+        (_panes((50, 900), (1050, 900), (2050, 900), (3050, 900)), (50, 3900)),  # kính suốt mặt lô gia, chỉ có đố
     ],
 )
 def test_glazing_detected_as_panes__becomes_one_sliding_door(panes: tuple[Opening, ...], span: tuple[int, int]) -> None:
@@ -141,6 +141,8 @@ def test_glazing_detected_as_panes__becomes_one_sliding_door(panes: tuple[Openin
     [
         _panes((300, 1000), (1700, 1000)),  # trụ tường 400 giữa hai cửa sổ
         _panes((300, 700), (1700, 700)),  # trụ rộng bằng cửa sổ
+        _panes((500, 600), (2300, 600)),  # trụ rộng gấp đôi cửa sổ
+        _panes((400, 970), (1480, 970)),  # trụ gạch 110
         _panes((300, 700), (2400, 900)),  # hai cửa sổ khác cỡ
         _panes((100, 500), (1600, 500), (3100, 500)),  # dãy ba cửa sổ đều nhau, khe hai lần cửa sổ
         _panes((300, 600), (950, 600)),  # cả vách vẫn hẹp hơn cửa lùa

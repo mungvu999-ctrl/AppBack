@@ -99,8 +99,8 @@ def _ref_sliding(op: Opening, host: Wall, layer: SpatialLayer) -> bool:
 
 
 def _ref_glazed(layer: SpatialLayer) -> tuple[dict[str, Opening], set[str]]:
-    """Vách kính nhiều cánh: mọi đoạn liên tiếp của ô mở trên từng tường, đoạn dài nhất trước; mọi khe ≤ 150, hoặc tường
-    chỉ có hai hộp rộng w1, w2 với khe bằng hai cánh (±15 %). Mọi cánh kề cùng hai phòng, cả vách đạt `_ref_sliding`."""
+    """Vách kính nhiều cánh: mọi đoạn liên tiếp dài nhất của ô mở trên từng tường có mọi khe ≤ 100, mọi cánh kề cùng hai
+    phòng và cả vách đạt `_ref_sliding`."""
     doors: dict[str, Opening] = {}
     gone: set[str] = set()
     for wall_id in {o.wall_id for o in layer.openings}:
@@ -108,11 +108,7 @@ def _ref_glazed(layer: SpatialLayer) -> tuple[dict[str, Opening], set[str]]:
         row = sorted((o for o in layer.openings if o.wall_id == wall_id), key=lambda o: o.offset_mm)
         ok = [host is not None and host.kind != "envelope" and o.kind == "window" and _can_edit(o) for o in row]
         gaps = [b.offset_mm - a.offset_mm - a.width_mm for a, b in itertools.pairwise(row)]
-        links = [gap <= 150 for gap in gaps]
-        if len(row) == 2:
-            pane = (row[0].width_mm + row[1].width_mm) / 2
-            same = abs(row[0].width_mm - row[1].width_mm) <= 0.15 * pane
-            links[0] |= same and abs(gaps[0] - 2 * pane) / 2 <= 0.15 * pane
+        links = [gap <= 100 for gap in gaps]
         for i in range(len(row)):
             for j in range(i + 1, len(row)):
                 whole_run = all(ok[i : j + 1]) and all(links[i:j])

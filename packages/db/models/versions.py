@@ -23,7 +23,7 @@ VERSIONS: Final = "versions"
 
 
 class VersionRecord(Base, TimestampMixin):
-    """Một phiên bản tầng; `snapshot` lồng `{schemaVersion, scaleMmPerPx?, document}` hoặc NULL khi đã gỡ."""
+    """Một phiên bản tầng; `snapshot` lồng `{schemaVersion, scaleMmPerPx?, scaleProvisional?, document}`; NULL = gỡ."""
 
     __tablename__ = VERSIONS
 

@@ -191,6 +191,19 @@ def test_axis_shift_prefers_most_axes_then_nearest() -> None:
     assert axis_shift([], [1.0], 0.0) is None
 
 
+def test_axis_shift_refuses_a_noisy_grid_but_keeps_the_largest_real_one() -> None:
+    """NO-1125: 43 trục (nhiều nhất từng gặp) vẫn khớp; 150 trục từng mất 21,6 s trong giao dịch, nay không khớp."""
+
+    def grid(count: int) -> list[float]:
+        """`count` trục bước không đều."""
+        return [4000.0 * k + 37.0 * k * k for k in range(count)]
+
+    assert axis_shift(grid(43), [x + 100 for x in grid(43)], 0.0) == pytest.approx(100)
+    assert axis_shift(grid(60), [x + 100 for x in grid(60)], 0.0) == pytest.approx(100)
+    assert axis_shift(grid(61), [x + 100 for x in grid(60)], 0.0) is None
+    assert axis_shift(grid(4), [x + 100 for x in grid(150)], 0.0) == pytest.approx(100)
+
+
 def test_stored_json_is_validated() -> None:
     """JSONB sai dạng bị từ chối ở biên; khoá lạ của mã mới hơn được bỏ qua."""
     with pytest.raises(ValidationError):
@@ -221,5 +234,6 @@ def test_check_skips_the_eave_of_steep_or_unlevelled_blocks() -> None:
 def test_check_tells_unread_sheets_from_misfitting_ones() -> None:
     """Không tờ nào ra khối → `unread`; khối không giải thích được nét vẽ → `shape`; chưa đọc tờ nào → `None`."""
     assert check_sheets([{"status": "noScale"}, "rác"]) == SheetCheck(("unread",), None)
+    assert check_sheets([{"status": "tooDense"}]) == SheetCheck(("unread",), None)
     assert check_sheets([{"status": "noScale"}, _raw(MAIN, fit=0.5)]) == SheetCheck(("shape",), None)
     assert check_sheets([]) is None

@@ -320,3 +320,31 @@ def test_pick_plan_page_huge_scanned_page_stays_under_pixel_cap(monkeypatch: pyt
     assert len(shapes) == 2
     height, width, _ = shapes[1]
     assert height * width <= pdf_vector.PLAN_PICK_MAX_PIXELS * 1.01
+
+
+# ---------------------------------------------------------------- nền tối (NO-1186)
+_WHITE_LINES = tuple((60.0 + 90 * k, 60.0, 4.0, 700.0, (1.0, 1.0, 1.0)) for k in range(5))
+
+
+@pytest.mark.parametrize("margin", [0.0, 15.0], ids=["full-bleed", "white-margin"])
+def test_render_pdf_page_dark_background_is_inverted(margin: float) -> None:
+    """PDF nền đen nét trắng ra giấy sáng nét tối như ảnh nền đen (`load_raster`), kể cả khi in chừa lề trắng."""
+    paper = (margin, margin, 595 - 2 * margin, 842 - 2 * margin, (0.05, 0.05, 0.05))
+    pixels = render_pdf_page(synthetic.make_pdf(1, rects=[paper, *_WHITE_LINES]), 0, dpi=72).pixels
+    assert int(pixels[400, 100].min()) > 200
+    assert int(pixels[400, 62].max()) < 50
+
+
+def test_render_pdf_page_white_page_with_large_dark_area_is_kept() -> None:
+    """Trang giấy trắng có mảng đen 60 % diện tích: trung vị tối nhưng không phải nền tối → giữ nguyên."""
+    block = (0.0, 0.0, 595.0, 505.0, (0.0, 0.0, 0.0))
+    pixels = render_pdf_page(synthetic.make_pdf(1, rects=[block]), 0, dpi=72).pixels
+    assert (int(pixels[10, 300].min()), int(pixels[800, 300].max())) == (255, 0)
+
+
+def test_render_pdf_page_dark_photo_is_kept() -> None:
+    """Ảnh chụp tối phủ kín trang (nhiều mức sáng, phần sáng nhiều hơn phần tối) không bị đảo thành âm bản."""
+    photo = [(0.0, 8.42 * k, 595.0, 8.5, (level, level, level)) for k in range(100) for level in [(k / 100) ** 2]]
+    pixels = render_pdf_page(synthetic.make_pdf(1, rects=photo), 0, dpi=72).pixels
+    assert int(pixels[5, 300].min()) > 200
+    assert int(pixels[835, 300].max()) < 20

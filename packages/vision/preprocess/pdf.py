@@ -19,6 +19,7 @@ from numpy.typing import NDArray
 
 from packages.vision.preprocess.errors import VisionError
 from packages.vision.preprocess.geometry import cap_pixels
+from packages.vision.preprocess.raster import light_paper
 from packages.vision.preprocess.sniff import sniff_kind
 from packages.vision.preprocess.types import DEFAULT_DPI, DEFAULT_MAX_PIXELS, RgbImage
 
@@ -141,7 +142,8 @@ def render_pdf_page(
     dpi: float = DEFAULT_DPI,
     max_pixels: int = DEFAULT_MAX_PIXELS,
 ) -> RgbImage:
-    """Dựng một trang PDF thành ảnh RGB nền trắng, đã áp `/Rotate` của trang.
+    """Dựng một trang PDF thành ảnh RGB nền trắng, đã áp `/Rotate` của trang; bản vẽ nền tối được đảo về giấy sáng như
+    `load_raster` (NO-1186).
 
     `dpi` bị hạ theo `effective_dpi` trước khi dựng (khỏi cấp phát bitmap khổng lồ),
     rồi ảnh đi qua Trần đầu ra `cap_pixels` vì pdfium làm tròn **lên** số điểm ảnh
@@ -155,7 +157,7 @@ def render_pdf_page(
             pixels = _render_page(pdf, page_index, scale)
         finally:
             pdf.close()
-    capped, _sx, _sy = cap_pixels(pixels, max_pixels)
+    capped, _sx, _sy = cap_pixels(light_paper(pixels, flat_only=True), max_pixels)
     return RgbImage(np.ascontiguousarray(capped, dtype=np.uint8))
 
 

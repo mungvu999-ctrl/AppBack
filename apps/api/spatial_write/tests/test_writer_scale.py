@@ -21,6 +21,7 @@ from apps.api.spatial_write.tests._helpers import (
     RecordingMerge,
     log_rows,
     make_dimension,
+    make_room,
     make_wall,
     reread,
     simple_layer,
@@ -30,7 +31,7 @@ from apps.api.spatial_write.writer import LayerWrite, ScaleEvidence, body_sha256
 from packages.core.errors import AppError
 from packages.db.models.auth import User
 from packages.db.models.floors import FloorRow
-from packages.domain.spatial import Dimension, ScaleAcceptance, SpatialLayer
+from packages.domain.spatial import Dimension, Opening, ScaleAcceptance, SpatialLayer
 from packages.storage.local import LocalDiskStorage
 from packages.storage.port import ObjectStorage
 from packages.testing.factories.drawings import make_drawing, make_upload, png_bytes
@@ -956,3 +957,92 @@ async def test_undo_scale_after_redrawing_a_kept_item(
 
     assert _lengths(undone.layer) == [1000, expected]
     assert (await reread(db_session, floor.pk)).dimensions[0].line.end.x == expected
+
+
+def _with_door(layer: SpatialLayer, *, offset: int, width: int, reviewed: bool = True) -> SpatialLayer:
+    """Lớp có một cửa người vẽ trên tường đầu tiên."""
+    host = layer.walls[0]
+    door = Opening.model_validate(
+        {
+            "id": "D-TESTOPEN01",
+            "wallId": host.id,
+            "kind": "door",
+            "offsetMm": offset,
+            "widthMm": width,
+            "heightMm": 2200,
+            "sillHeightMm": 0,
+            "swing": "left",
+            "confidence": 1.0,
+            "source": "human",
+            "reviewed": reviewed,
+        }
+    )
+    hosting = host.model_copy(update={"opening_ids": (door.id,)})
+    return layer.model_copy(update={"walls": (hosting, *layer.walls[1:]), "openings": (door,)})
+
+
+@pytest.mark.parametrize(("reviewed", "door"), [(True, (500, 400)), (False, (1000, 800))], ids=["approved", "draft"])
+async def test_undo_keeps_items_hosted_by_a_still_wall(
+    db_session: AsyncSession, fake_clock: FakeClock, reviewed: bool, door: tuple[int, int]
+) -> None:
+    """20 → 10 giữ tường đã duyệt; thêm cửa, phòng, kích thước đã duyệt gắn vào tường ấy rồi về 20: tường đứng yên thì
+    chúng đứng yên theo. Cửa chưa duyệt co giãn, như mọi lần đổi tỉ lệ thường."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    wall = make_wall(floor.level_id, source="human", reviewed=True)
+    await make_floor_document(
+        db_session,
+        floor_pk=floor.pk,
+        layer=simple_layer(floor.level_id, walls=(wall,)),
+        revision=1,
+        scale=Decimal("20"),
+        scale_source="human",
+        clock=fake_clock,
+    )
+    done = await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=1, scale=Decimal("10"))
+    room = make_room(floor.level_id, source="human", reviewed=True).model_copy(update={"wall_ids": (wall.id,)})
+    line = make_dimension(floor.level_id, refs=(wall.id,)).model_copy(update={"source": "human", "reviewed": True})
+    layer = _with_door(done.layer, offset=500, width=400, reviewed=reviewed).model_copy(update={"rooms": (room,)})
+    await write(
+        db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, layer=layer, dimensions=(line,)
+    )
+
+    undone = await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=3, scale=Decimal("20"))
+
+    opening = undone.layer.openings[0]
+    assert _lengths(undone.layer) == [1000]
+    assert (opening.offset_mm, opening.width_mm) == door
+    assert undone.layer.rooms[0].outline == room.outline
+    assert (await reread(db_session, floor.pk)).dimensions[0].line == line.line
+
+
+@pytest.mark.parametrize(
+    ("offset", "door"), [(500, (500, 400)), (1500, (750, 200))], ids=["still_fits", "moved_past_the_end"]
+)
+async def test_undo_keeps_kept_door_inside_a_moving_wall(
+    db_session: AsyncSession, fake_clock: FakeClock, offset: int, door: tuple[int, int]
+) -> None:
+    """Chiều ngược: 10 → 20 giữ cửa đã duyệt (500, rộng 400), co giãn tường chưa duyệt; tường duyệt sau đó nên hoàn tác
+    đưa nó về 1000. Cửa giữ mm khi còn lọt; đã dời tới chỗ tường ngắn lại không chứa nổi thì đi theo tường."""
+    scene = await make_scene(db_session)
+    floor, owner = scene.floors[0], scene.owner
+    await make_floor_document(
+        db_session,
+        floor_pk=floor.pk,
+        layer=_with_door(simple_layer(floor.level_id), offset=500, width=400),
+        revision=1,
+        scale=Decimal("10"),
+        scale_source="human",
+        clock=fake_clock,
+    )
+    done = await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=1, scale=Decimal("20"))
+    assert (done.layer.openings[0].offset_mm, _lengths(done.layer)) == (500, [2000])
+    approved = done.layer.walls[0].model_copy(update={"source": "human", "reviewed": True})
+    layer = _with_door(done.layer.model_copy(update={"walls": (approved,)}), offset=offset, width=400)
+    await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=2, layer=layer)
+
+    undone = await write(db_session, floor=floor, actor=owner, clock=fake_clock, base_revision=3, scale=Decimal("10"))
+
+    opening = undone.layer.openings[0]
+    assert _lengths(undone.layer) == [1000]
+    assert (opening.offset_mm, opening.width_mm) == door

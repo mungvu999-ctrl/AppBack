@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
+from math import dist
 from typing import Final, Literal, Protocol
 
 from sqlalchemy import BigInteger, DateTime, Insert, Text, cast, func, insert, literal, select, update
@@ -81,6 +82,7 @@ from packages.domain.spatial import (
     mark_edited_dimensions,
     polygon_area_m2,
 )
+from packages.domain.spatial.arc import arc_points
 
 _log: Final = logging.getLogger(__name__)
 
@@ -203,13 +205,6 @@ class _Step:
     new: float
     include_reviewed: bool
     kept: frozenset[str] = frozenset()
-
-    def moves(self, item: _Reviewable) -> bool:
-        """Mục `kept` đứng yên khi **lúc này** còn dấu duyệt: số mm đã duyệt là căn cứ (K21), kể cả sau khi sửa.
-
-        Không gỡ id khỏi `kept` lúc sửa: FE bỏ dấu duyệt khi kéo tường, và hoàn tác lần kéo trả lại cả hình lẫn dấu.
-        """
-        return not (item.reviewed and item.id in self.kept)
 
 
 @dataclass(frozen=True)
@@ -666,13 +661,47 @@ async def _page_of(db: AsyncSession, request: _Request, current: FloorDocument) 
     return None if drawing is None else drawing.page_key
 
 
+def _still(step: _Step, layer: SpatialLayer, dimensions: Sequence[Dimension] = ()) -> set[str]:
+    """Id mục đứng yên ở một bước hoàn tác; bước thường (`kept` rỗng) → rỗng.
+
+    Mục `kept` đứng yên khi **lúc này** còn dấu duyệt: số mm đã duyệt là căn cứ (K21), kể cả sau khi sửa. Không gỡ id
+    khỏi `kept` lúc sửa: FE bỏ dấu duyệt khi kéo tường, và hoàn tác lần kéo trả lại cả hình lẫn dấu.
+
+    Ô mở, phòng, kích thước đã duyệt mà mọi mục chúng gắn vào đều đứng yên thì đứng yên theo, dù thêm sau lần đổi tỉ lệ.
+    Mục chưa duyệt vẫn co giãn, như `rescale_unreviewed`. Ngược lại, cửa `kept` trên tường **đã duyệt** đang co lại mà
+    không còn lọt thì đi theo tường.
+    """
+    if not step.kept:
+        return set()
+    still = {item.id for item in (*layer.entities(), *dimensions) if item.reviewed and item.id in step.kept}
+    moving = {wall.id: wall for wall in layer.walls if wall.reviewed and wall.id not in still}
+    for opening in layer.openings:
+        if not opening.reviewed:
+            continue
+        if opening.wall_id in still:
+            still.add(opening.id)
+        elif opening.wall_id in moving and not _fits(opening, moving[opening.wall_id], step.new / step.old):
+            still.discard(opening.id)
+    hosted = [(room, room.wall_ids) for room in layer.rooms] + [(item, item.reference_ids) for item in dimensions]
+    still.update(item.id for item, hosts in hosted if item.reviewed and hosts and still.issuperset(hosts))
+    return still
+
+
+def _fits(opening: Opening, wall: Wall, k: float) -> bool:
+    """Ô mở giữ nguyên mm có còn nằm trong `wall` sau khi tường nhân `k` không (đo dọc cung, dung sai làm tròn 1 mm)."""
+    start, end = wall.centreline.start, wall.centreline.end
+    points = arc_points((start.x, start.y), (end.x, end.y), wall.curve_offset_mm)
+    return opening.offset_mm + opening.width_mm <= sum(map(dist, points, points[1:])) * k + 1
+
+
 def _rescaled_layer(layer: SpatialLayer, steps: Sequence[_Step]) -> SpatialLayer:
     """`rescale_unreviewed` qua từng bước, với lỗi đổi sang 422 của #35 (người dùng sửa bằng cách gửi tỉ lệ khác).
 
-    Mục đứng yên (`_Step.moves`) rút ra trước khi co giãn rồi đặt lại đúng chỗ.
+    Mục đứng yên (`_still`) rút ra trước khi co giãn rồi đặt lại đúng chỗ.
     """
     for step in steps:
-        moving = {name: tuple(item for item in getattr(layer, name) if step.moves(item)) for name in _LISTS}
+        still = _still(step, layer)
+        moving = {name: tuple(item for item in getattr(layer, name) if item.id not in still) for name in _LISTS}
         try:
             scaled = rescale_unreviewed(
                 layer.model_copy(update=moving), step.old, step.new, include_reviewed=step.include_reviewed
@@ -686,10 +715,13 @@ def _rescaled_layer(layer: SpatialLayer, steps: Sequence[_Step]) -> SpatialLayer
     return layer
 
 
-def _rescaled_dimensions(dimensions: tuple[Dimension, ...], steps: Sequence[_Step]) -> tuple[Dimension, ...]:
-    """`rescale_dimensions` với cùng cách đổi lỗi và cùng luật đứng yên như `_rescaled_layer`."""
+def _rescaled_dimensions(
+    dimensions: tuple[Dimension, ...], steps: Sequence[_Step], layer: SpatialLayer
+) -> tuple[Dimension, ...]:
+    """`rescale_dimensions` với cách đổi lỗi và luật đứng yên của `_rescaled_layer`; `layer`: lớp trước co giãn."""
     for step in steps:
-        moving = [item for item in dimensions if step.moves(item)]
+        still = _still(step, layer, dimensions)
+        moving = [item for item in dimensions if item.id not in still]
         try:
             scaled = rescale_dimensions(moving, step.old, step.new, include_reviewed=step.include_reviewed)
         except RescaleError as error:
@@ -754,7 +786,7 @@ def _next_dimensions(request: _Request, current: FloorDocument, scale: _Scale, n
     Đường người ghi lấy nguyên danh sách gửi, đã đánh `edited` trước khi co giãn (H1 §2.3): như `layer`, thân #35 mang
     kích thước ở tỉ lệ **cũ**.
     """
-    base = _rescaled_dimensions(current.dimensions, scale.steps)
+    base = _rescaled_dimensions(current.dimensions, scale.steps, request.body.layer or current.layer)
     sent = request.body.dimensions
     if sent is None:
         dimensions = base
@@ -764,7 +796,7 @@ def _next_dimensions(request: _Request, current: FloorDocument, scale: _Scale, n
     else:
         if request.actor_id != SYSTEM_PIPELINE:
             sent = mark_edited_dimensions(current.dimensions, sent)
-        dimensions = _rescaled_dimensions(sent, scale.steps)
+        dimensions = _rescaled_dimensions(sent, scale.steps, request.body.layer or current.layer)
     return _drop_missing_refs(dimensions, entity_ids(nxt.layer))
 
 
@@ -775,7 +807,8 @@ def _sent_dimensions(
     target = scale.value
     if sent_scale is None or target is None or sent_scale == target:
         return dimensions
-    return _rescaled_dimensions(dimensions, (_Step(float(sent_scale), float(target), scale.include_reviewed),))
+    step = _Step(float(sent_scale), float(target), scale.include_reviewed)
+    return _rescaled_dimensions(dimensions, (step,), _EMPTY_LAYER)
 
 
 def _drop_missing_refs(dimensions: tuple[Dimension, ...], live: frozenset[str]) -> tuple[Dimension, ...]:

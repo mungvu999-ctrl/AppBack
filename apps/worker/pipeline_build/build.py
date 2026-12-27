@@ -667,7 +667,8 @@ def _source_conflict(
 
     Hai lỗi im lặng nó bắt: chi tiết cùng tờ có nhiều số đo hơn mặt bằng (NO-1183), và số nguyên ghi bằng cm đọc như mm
     (NO-1184, nhỏ đi 10 lần). Chỉ báo để người dùng hiệu chỉnh, không chọn tỉ lệ khác. Nghi khi lệch ước cửa (thiếu
-    cửa: ước bề dày tường) quá ngưỡng, hay khi trên tờ còn cụm chuỗi của một hình vẽ khác khớp ước đó hơn.
+    cửa: ước bề dày tường) quá ngưỡng, hay khi trên tờ còn cụm chuỗi khớp ước đó hơn mà mm/px lớn hơn tỉ lệ đã chọn:
+    chi tiết luôn vẽ to hơn mặt bằng, nên cụm mm/px nhỏ hơn chỉ là chi tiết cạnh một mặt bằng đọc đúng.
     """
     if not walls:
         return {}
@@ -675,7 +676,7 @@ def _source_conflict(
     door = _door_scale(detections, walls, wall)
     estimate, limit = (wall, _CONFLICT_WALL_LIMIT) if door is None else (door, _DOOR_WALL_LIMIT)
     off = _spread(measured, estimate)
-    rival = _largest_cluster([s for s in _chain_samples(texts) if _spread(_ratio(s), measured) > _RIVAL_SPREAD])
+    rival = _largest_cluster([s for s in _chain_samples(texts) if _ratio(s) > _RIVAL_SPREAD * measured])
     closer = len(rival) >= _RIVAL_MIN and _spread(_ratio(rival[0]), estimate) < off
     if off <= limit and not closer:
         return {}

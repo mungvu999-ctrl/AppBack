@@ -586,6 +586,15 @@ def test_build_layer__detail_outvoting_the_plan_is_a_source_conflict(
     assert BuiltLayer.from_json(built.to_json()).scale_checks == built.scale_checks
 
 
+def test_build_layer__detail_matching_thick_walls_does_not_doubt_the_plan(fake_clock: FakeClock) -> None:
+    """Tỉ lệ đúng của mặt bằng 1:100 tường 300, không cửa: ước tường (coi là 150) khớp chi tiết 1:50, vẫn không nghi."""
+    walls = [_wall(w.start.x, w.start.y, w.end.x, w.end.y, 300 / 12.7) for w in _plan_10x8(12.7)[0]]
+    texts = [*_chains(_PLAN_MM, 12.7, y=200), *_chains((400, 600, 900), 6.35, y=1150)]
+    built = _run(walls, texts, fake_clock)
+    assert float(built.scale_mm_per_px) == pytest.approx(12.7, rel=0.01)
+    assert built.scale_checks == {}
+
+
 @pytest.mark.parametrize("with_doors", [True, False], ids=["doors", "walls-only"])
 def test_build_layer__centimetre_dimensions_are_a_source_conflict(with_doors: bool, fake_clock: FakeClock) -> None:
     """NO-1184: số nguyên ghi bằng cm đọc như mm (cố ý) → nhà nhỏ đi 10 lần; chỉ ghi `sourceConflict`."""
@@ -606,4 +615,5 @@ def test_build_layer__plan_outvoting_the_detail_has_no_conflict(
     walls = [wall.model_copy(update={"thickness_px": thickness_mm / 12.7}) for wall in walls]
     texts = [*_chains(_PLAN_MM, 12.7, y=200), *_chains((400, 600, 900), 12.7 / 4, y=1150)]
     built = _run(walls, texts, fake_clock, detections=doors if with_doors else ())
-    assert (float(built.scale_mm_per_px), built.scale_checks) == (pytest.approx(12.7, rel=0.01), {})
+    assert float(built.scale_mm_per_px) == pytest.approx(12.7, rel=0.01)
+    assert built.scale_checks == {}

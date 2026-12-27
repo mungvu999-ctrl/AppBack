@@ -110,19 +110,6 @@ _TOUCH_FIELD: Final[Mapping[ChangeEntityType, str]] = {
 _SCALE_HISTORY_MAX: Final = 20
 """Số lần đổi tỉ lệ còn hoàn tác được; lần cũ hơn bị bỏ, quay về nó thì theo luật K21 thường."""
 
-_PLAN_FIELDS: Final = (
-    "centreline",
-    "curve_offset_mm",
-    "offset_mm",
-    "width_mm",
-    "outline",
-    "centre",
-    "bounding_box",
-    "line",
-    "nodes",
-)
-"""Trường hình học **trên mặt bằng** của mọi loại mục: thứ `rescale_*` co giãn, và mái."""
-
 _LOG_CHUNK_ROWS: Final = 20_000
 """Dòng nhật ký mỗi câu `INSERT`: ~1 s một câu trên máy cổng, xa `statement_timeout` 10 s."""
 
@@ -201,14 +188,28 @@ class _Request:
     level_id: str
 
 
+type _Reviewable = Wall | Opening | Room | Furniture | Roof | Dimension | Axis
+"""Mục mang dấu duyệt và `id` trong một tài liệu tầng."""
+
+
 @dataclass(frozen=True)
 class _Step:
-    """Một phép co giãn `old → new`: mục đã duyệt chỉ đổi khi `include_reviewed`, mục trong `kept` không bao giờ đổi."""
+    """Một phép co giãn `old → new`: mục đã duyệt chỉ đổi khi `include_reviewed`.
+
+    `kept` (bước hoàn tác): id mà lần đổi tỉ lệ không co giãn vì đã duyệt.
+    """
 
     old: float
     new: float
     include_reviewed: bool
     kept: frozenset[str] = frozenset()
+
+    def moves(self, item: _Reviewable) -> bool:
+        """Mục `kept` đứng yên khi **lúc này** còn dấu duyệt: số mm đã duyệt là căn cứ (K21), kể cả sau khi sửa.
+
+        Không gỡ id khỏi `kept` lúc sửa: FE bỏ dấu duyệt khi kéo tường, và hoàn tác lần kéo trả lại cả hình lẫn dấu.
+        """
+        return not (item.reviewed and item.id in self.kept)
 
 
 @dataclass(frozen=True)
@@ -483,7 +484,8 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
     settled = await _settle_base(db, request, current)
     if isinstance(settled, WriteResult):
         return settled
-    current = replace(current, scale_history=_live_history(request, current))
+    if request.drop_scale_history:
+        current = replace(current, scale_history=())
     scale = await _target_scale(db, request, current)
     nxt = _next_layer(request, current, scale)
     dimensions = _next_dimensions(request, current, scale, nxt)
@@ -509,10 +511,6 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
         history=history,
         dimensions=dimensions,
     )
-
-
-type _Reviewable = Wall | Opening | Room | Furniture | Roof | Dimension | Axis
-"""Mục mang dấu duyệt và `id` trong một tài liệu tầng."""
 
 
 def _approves(before: Sequence[_Reviewable], after: Sequence[_Reviewable]) -> bool:
@@ -598,24 +596,6 @@ async def _target_scale(db: AsyncSession, request: _Request, current: FloorDocum
     return _Scale(target, request.scale_source, page_key, steps=steps, include_reviewed=provisional, accepted=accepted)
 
 
-def _plan(item: _Reviewable) -> tuple[object, ...]:
-    """Hình học trên mặt bằng của một mục, để so "có ai vẽ lại không" (đổi tên, bề dày, dấu duyệt không tính)."""
-    return tuple(getattr(item, field, None) for field in _PLAN_FIELDS)
-
-
-def _live_history(request: _Request, current: FloorDocument) -> tuple[ScaleChange, ...]:
-    """Lịch sử tỉ lệ còn đúng với hình học của thân: mục người vừa vẽ lại nằm trên hệ hiện tại nên rời mọi `kept`.
-
-    So với lớp đang lưu **trước** khi co giãn, nên vẽ lại và hoàn tác trong cùng một thân cũng đúng.
-    """
-    if request.drop_scale_history or not current.scale_history:
-        return ()
-    sent = (*(request.body.layer.entities() if request.body.layer else ()), *(request.body.dimensions or ()))
-    before = {item.id: item for item in (*current.layer.entities(), *current.dimensions)}
-    redrawn = {item.id for item in sent if item.id in before and _plan(item) != _plan(before[item.id])}
-    return tuple(replace(change, kept=change.kept - redrawn) for change in current.scale_history)
-
-
 def _undone(request: _Request, current: FloorDocument, target: Decimal | None) -> tuple[ScaleChange, ...]:
     """Các lần đổi tỉ lệ (cũ trước) mà đưa tầng về `target` sẽ đảo ngược; rỗng = tỉ lệ mới, không phải hoàn tác.
 
@@ -689,10 +669,10 @@ async def _page_of(db: AsyncSession, request: _Request, current: FloorDocument) 
 def _rescaled_layer(layer: SpatialLayer, steps: Sequence[_Step]) -> SpatialLayer:
     """`rescale_unreviewed` qua từng bước, với lỗi đổi sang 422 của #35 (người dùng sửa bằng cách gửi tỉ lệ khác).
 
-    Mục trong `kept` rút ra trước khi co giãn rồi đặt lại đúng chỗ: `rescale_unreviewed` không biết tới chúng.
+    Mục đứng yên (`_Step.moves`) rút ra trước khi co giãn rồi đặt lại đúng chỗ.
     """
     for step in steps:
-        moving = {name: tuple(item for item in getattr(layer, name) if item.id not in step.kept) for name in _LISTS}
+        moving = {name: tuple(item for item in getattr(layer, name) if step.moves(item)) for name in _LISTS}
         try:
             scaled = rescale_unreviewed(
                 layer.model_copy(update=moving), step.old, step.new, include_reviewed=step.include_reviewed
@@ -707,9 +687,9 @@ def _rescaled_layer(layer: SpatialLayer, steps: Sequence[_Step]) -> SpatialLayer
 
 
 def _rescaled_dimensions(dimensions: tuple[Dimension, ...], steps: Sequence[_Step]) -> tuple[Dimension, ...]:
-    """`rescale_dimensions` với cùng cách đổi lỗi và cùng luật `kept` như `_rescaled_layer`."""
+    """`rescale_dimensions` với cùng cách đổi lỗi và cùng luật đứng yên như `_rescaled_layer`."""
     for step in steps:
-        moving = [item for item in dimensions if item.id not in step.kept]
+        moving = [item for item in dimensions if step.moves(item)]
         try:
             scaled = rescale_dimensions(moving, step.old, step.new, include_reviewed=step.include_reviewed)
         except RescaleError as error:

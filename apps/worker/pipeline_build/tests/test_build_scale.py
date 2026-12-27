@@ -547,3 +547,63 @@ def test_build_layer__single_leaf_majority_keeps_prod_door_scale(fake_clock: Fak
     prod = 745 / statistics.median([side for side in sides if side <= 1.6 * statistics.median(sides)])
     assert wall / prod > 2
     assert (built.scale_mm_per_px, built.scale_basis) == (Decimal(repr(prod)).quantize(_Q), "door")
+
+
+def _plan_10x8(mm_per_px: float) -> tuple[list[WallPx], list[DetectionPx]]:
+    """Nhà 10 x 8 m tường 200, một vách giữa, ba cửa 900, vẽ ở `mm_per_px`; góc ở (300, 300)."""
+    x0, x1, x2 = (300 + mm / mm_per_px for mm in (0, 5000, 10000))
+    y0, y2 = 300, 300 + 8000 / mm_per_px
+    ends = [(x0, y0, x2, y0), (x2, y0, x2, y2), (x0, y2, x2, y2), (x0, y0, x0, y2), (x1, y0, x1, y2)]
+    door = 900 / mm_per_px
+    boxes = [(x0 + 60, y2 - 5, x0 + 60 + door, y2 + 5), (x2 - 200, y2 - 5, x2 - 200 + door, y2 + 5)]
+    boxes.append((x1 - 5, 500, x1 + 5, 500 + door))
+    doors = [
+        DetectionPx(label="door", box=BoxPx(x_min=a, y_min=b, x_max=c, y_max=d), confidence=0.9) for a, b, c, d in boxes
+    ]
+    return [_wall(*end, 200 / mm_per_px) for end in ends], doors
+
+
+def _chains(lengths_mm: Sequence[int], mm_per_px: float, *, y: float, unit: int = 1) -> list[TextPx]:
+    """Chuỗi kích thước: mỗi độ dài một chữ, ghi theo `unit` mm (10 = ghi bằng cm)."""
+    return [_chain_text(str(mm // unit), 320 + 90 * k, mm / mm_per_px, y) for k, mm in enumerate(lengths_mm)]
+
+
+_PLAN_MM: Final = (5000, 5000, 10000, 4000, 8000)
+
+
+@pytest.mark.parametrize("with_doors", [True, False], ids=["doors", "walls-only"])
+@pytest.mark.parametrize("detail_scale", [2, 4], ids=["detail-1:50", "detail-1:25"])
+def test_build_layer__detail_outvoting_the_plan_is_a_source_conflict(
+    detail_scale: int, with_doors: bool, fake_clock: FakeClock
+) -> None:
+    """NO-1183: chi tiết cùng tờ có 6 số đo, mặt bằng có 5 → tỉ lệ lấy của chi tiết; phải ghi `sourceConflict`."""
+    walls, doors = _plan_10x8(12.7)
+    detail = _chains((400, 600, 900, 1200, 500, 800), 12.7 / detail_scale, y=1150)
+    texts = [*_chains(_PLAN_MM, 12.7, y=200), *detail]
+    built = _run(walls, texts, fake_clock, detections=doors if with_doors else ())
+    assert float(built.scale_mm_per_px) == pytest.approx(12.7 / detail_scale, rel=0.01)
+    assert set(built.scale_checks) == {"sourceConflict"}
+    assert BuiltLayer.from_json(built.to_json()).scale_checks == built.scale_checks
+
+
+@pytest.mark.parametrize("with_doors", [True, False], ids=["doors", "walls-only"])
+def test_build_layer__centimetre_dimensions_are_a_source_conflict(with_doors: bool, fake_clock: FakeClock) -> None:
+    """NO-1184: số nguyên ghi bằng cm đọc như mm (cố ý) → nhà nhỏ đi 10 lần; chỉ ghi `sourceConflict`."""
+    walls, doors = _plan_10x8(12.7)
+    texts = _chains(_PLAN_MM, 12.7, y=200, unit=10)
+    built = _run(walls, texts, fake_clock, detections=doors if with_doors else ())
+    assert float(built.scale_mm_per_px) == pytest.approx(1.27, rel=0.01)
+    assert set(built.scale_checks) == {"sourceConflict"}
+
+
+@pytest.mark.parametrize("thickness_mm", [100, 200, 300])
+@pytest.mark.parametrize("with_doors", [True, False], ids=["doors", "walls-only"])
+def test_build_layer__plan_outvoting_the_detail_has_no_conflict(
+    with_doors: bool, thickness_mm: int, fake_clock: FakeClock
+) -> None:
+    """Mặt bằng đọc đúng, cạnh nó có chi tiết 1:25 ba số đo: ước tường lệch tới 2 lần vẫn không kêu."""
+    walls, doors = _plan_10x8(12.7)
+    walls = [wall.model_copy(update={"thickness_px": thickness_mm / 12.7}) for wall in walls]
+    texts = [*_chains(_PLAN_MM, 12.7, y=200), *_chains((400, 600, 900), 12.7 / 4, y=1150)]
+    built = _run(walls, texts, fake_clock, detections=doors if with_doors else ())
+    assert (float(built.scale_mm_per_px), built.scale_checks) == (pytest.approx(12.7, rel=0.01), {})

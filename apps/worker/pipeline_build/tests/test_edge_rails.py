@@ -1,5 +1,6 @@
 """Lan can nét mảnh ở mép ngoài tầng trên (`edge_rails`, KHUNG-02): đọc được; cặp nét mảnh không phải lan can thì bỏ."""
 
+from decimal import Decimal
 from typing import Final
 
 import numpy as np
@@ -7,7 +8,11 @@ import pytest
 from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.edge_rails import edge_rails
-from packages.ml_contracts.artifacts import BoxPx, PointPx, WallPx
+from apps.worker.pipeline_build.lost_walls import wall_mask
+from apps.worker.pipeline_build.residual import PageRaster
+from apps.worker.pipeline_build.tests.helpers import build_wrapped
+from packages.ml_contracts.artifacts import BoxPx, PointPx, TextPx, WallPx
+from packages.testing.fixtures.clock import FakeClock
 
 MM: Final = 12.7
 
@@ -42,6 +47,34 @@ def test_thin_rail_between_two_side_walls_is_read(vertical: bool) -> None:
     ends = (rail.start.x, rail.start.y, rail.end.x, rail.end.y)
     assert ends == pytest.approx((599.5, 110, 599.5, 690) if vertical else (110, 599.5, 690, 599.5), abs=4)
     assert rail.thickness_px == 9
+
+
+@pytest.mark.parametrize(
+    ("words", "read"),
+    [(["BAN CÔNG"], True), (["LÔ GIA 2"], True), (["HIÊN"], False), (["BAN CÔNG", "±0.000"], False)],
+)
+def test_flat_filed_as_the_ground_storey_keeps_its_balcony_rail(
+    fake_clock: FakeClock, words: list[str], read: bool
+) -> None:
+    """Căn hộ nạp vào "Tầng trệt": bản vẽ ghi ban công thì sàn ở trên cao, vẫn đọc lan can; cốt ±0.000 thì không."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 595, 110, 690)
+    mask = wall_mask(ink.shape, HOUSE)
+    built = build_wrapped(
+        walls=HOUSE,
+        texts=[
+            TextPx(text=word, box=BoxPx(x_min=300, y_min=530 + 30 * k, x_max=400, y_max=550 + 30 * k), confidence=0.9)
+            for k, word in enumerate(words)
+        ],
+        width_px=900,
+        height_px=900,
+        fallback_mm_per_px=Decimal(str(MM)),
+        clock=fake_clock,
+        page=PageRaster(gray=np.where(ink | mask, 0, 255).astype(np.uint8), walls=mask),
+        ground_storey=True,
+    )
+    fronts = [w for w in built.layer.walls if min(w.centreline.start.y, w.centreline.end.y) > 580 * MM]
+    assert bool(fronts) is read
 
 
 def test_rails_may_hold_each_other_up() -> None:

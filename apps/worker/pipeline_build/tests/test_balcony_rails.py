@@ -117,6 +117,23 @@ def test_hinged_door_gets_its_wall_but_no_second_door() -> None:
     assert balcony_rails(page > 0, walls, (), texts, MM, (swing,)) == (plain, [])
 
 
+@pytest.mark.parametrize(("thick_mm", "found"), [(36, 1), (100, 0)], ids=["net-kinh", "tuong"])
+def test_glass_read_as_a_scrap_of_wall_does_not_hide_the_door(thick_mm: float, found: int) -> None:
+    """Nét kính cửa lùa mô hình đọc thành mẩu tường mỏng, bước sau bỏ đi: khe vẫn phải có cửa (tt061)."""
+    page, walls, texts = _missed_door(closed=True)
+    ends = {"start": PointPx(x=270, y=WALL), "end": PointPx(x=430, y=WALL)}
+    scrap = WallPx(**ends, thickness_px=thick_mm / MM, confidence=1.0)
+    assert len(balcony_rails(page > 0, [*walls, scrap], (), texts, MM)[1]) == found
+
+
+def test_solid_wall_the_model_missed_gets_no_door() -> None:
+    """Đoạn giáp phòng tô đặc là tường hay trụ mô hình bỏ sót: thêm tường, không thêm cửa (tt031, tt061)."""
+    page, walls, texts = _missed_door(closed=True)
+    page[WALL - 2 * HALF : WALL + 1, 270:431] = 1
+    rails, doors = balcony_rails(page > 0, walls, (), texts, MM)
+    assert (len(rails), doors) == (4, [])
+
+
 def test_box_beside_the_gap_does_not_hide_the_missed_door() -> None:
     """Hộp cửa chỉ lấn một góc của khe: khe vẫn được cửa, không thành tường kín (tt076)."""
     page, walls, texts = _missed_door(closed=True)

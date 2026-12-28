@@ -666,3 +666,29 @@ def test_settle__sliding_door_without_jambs_needs_confidence(confidence: float, 
     _panels(plan, 250, 400)
     plan.box("door", 250, 400, confidence)
     assert len(_row(plan.settle()[1])) == kept
+
+
+def test_settle__short_sure_box_still_grows_to_its_jambs() -> None:
+    """Hộp 450 mm tin cao trong khe 900: nó không phải "hộp đứng cạnh" của chính nó, vẫn nới tới hai má."""
+    plan = _plan()
+    _sides(plan, 200, 290)
+    _panels(plan, 200, 290)
+    plan.box("door", 222, 267, 0.9)
+    ((label, low, high),) = _row(plan.settle()[1])
+    assert (label, abs(low - 200) <= 2, abs(high - 290) <= 2) == ("door", True, True)
+
+
+@pytest.mark.parametrize("ground", [False, True])
+def test_settle__named_balcony_gets_its_rails(ground: bool) -> None:
+    """Ban công có tên và số m² được lan can cả khi tầng bị xếp là tầng trệt (ở đó `edge_rails` không chạy)."""
+    plan = _plan()
+    plan.solid(40, 660)
+    plan.walls.append(_wall(40, ROW, 660, ROW))
+    for x in (200, 500):
+        plan.gray[ROW:451, x] = 0
+    plan.line(200, 500, 0, y=450)
+    plan.tag("BAN CONG", 350, 370)
+    plan.tag("4,1 m2", 350, 386)
+    page = PageRaster(gray=plan.gray, walls=plan.mask)
+    walls, _, _ = settle_openings(tuple(plan.walls), tuple(plan.boxes), plan.texts, page, MM, ground=ground)
+    assert len(walls) == len(plan.walls) + 3

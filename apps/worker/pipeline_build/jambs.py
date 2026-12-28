@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from apps.worker.pipeline_build.balcony_rails import balcony_rails
 from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
 from apps.worker.pipeline_build.edge_rails import REAL_WALL_MM, edge_rails
 from apps.worker.pipeline_build.lost_walls import lost_walls, without_filled
@@ -510,7 +511,9 @@ def _settle_boxes(
         if not hinged and (loose or reader.hatched(band)):
             continue
         # Khe có hộp khác đứng cạnh (cửa giữa hai ô kính) thì không nới trùm lên nó.
-        if any(_overlap(other, gap) > 0.5 and _adjoins(other, band, reader.mm_per_px) for other in sure):
+        if any(
+            other != band and _overlap(other, gap) > 0.5 and _adjoins(other, band, reader.mm_per_px) for other in sure
+        ):
             gap = band
         grown = gap.length > band.length * _LOOSE
         fits = 0.5 * band.length <= gap.length <= _GAP_MAX_MM / reader.mm_per_px
@@ -712,18 +715,26 @@ def _missed_walls(
     solid: Mask,
     page: PageRaster,
     boxes: Sequence[BoxPx],
+    texts: Sequence[TextPx],
     mm_per_px: float,
     *,
     ground: bool,
-) -> tuple[tuple[WallPx, ...], list[WallPx]]:
-    """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo; và lan can nét mảnh mép tầng trên."""
+) -> tuple[tuple[WallPx, ...], list[WallPx], list[DetectionPx]]:
+    """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo; và lan can nét mảnh mép tầng trên;
+    kèm cửa ban công mô hình không thấy (`balcony_rails`)."""
     found = lost_walls(solid, pen_ink(page, _FINE_PX), walls, boxes, mm_per_px)
     walls = (*without_filled(walls, found, mm_per_px), *found)
     dark = page.gray < _DARK_GRAY
     kept, corners = round_corners(dark, walls, mm_per_px)
-    rails = [] if ground else edge_rails(page.gray < _PEN_GRAY, (*kept, *corners), mm_per_px, boxes)
+    pen = page.gray < _PEN_GRAY
+    named, doors = balcony_rails(pen | page.walls, (*kept, *corners), boxes, texts, mm_per_px)
+    rails = [] if ground else edge_rails(pen, (*kept, *corners, *named), mm_per_px, boxes)
     real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
-    return (*kept, *tie_ends(corners, (*real, *rails))), tie_ends(rails, real, aligned=True)
+    return (
+        (*kept, *tie_ends(corners, (*real, *rails))),
+        [*named, *tie_ends(rails, [*real, *named], aligned=True)],
+        doors,
+    )
 
 
 def settle_openings(
@@ -750,12 +761,14 @@ def settle_openings(
     solid = _solid_ink(page, drawn, [band for band, _ in boxes])
     if solid is None:
         if drawn and _line_drawing(page, drawn):  # sân thượng: mọi tường vẽ nhạt nên không cỡ nét nào tách được
-            walls, rails = _missed_walls(
-                walls, pen_ink(page), page, [det.box for _, det in boxes], mm_per_px, ground=ground
+            walls, rails, doors = _missed_walls(
+                walls, pen_ink(page), page, [det.box for _, det in boxes], texts, mm_per_px, ground=ground
             )
-            walls = (*walls, *rails)
+            walls, detections = (*walls, *rails), (*detections, *doors)
         return walls, detections, page
-    walls, rails = _missed_walls(walls, solid, page, [det.box for _, det in boxes], mm_per_px, ground=ground)
+    walls, rails, doors = _missed_walls(
+        walls, solid, page, [det.box for _, det in boxes], texts, mm_per_px, ground=ground
+    )
     bands = [_wall_band(wall) for wall in walls]
     straight = [band for band in bands if band is not None]
     dark = page.gray < _DARK_GRAY
@@ -777,6 +790,6 @@ def settle_openings(
         settled = _bridge_gap(_clear_gap(settled, hole), hole, mm_per_px)
     read = {id(det) for _, det in boxes}
     others = [det for det in detections if id(det) not in read and not (tagged and _bare_square(det, notes, reader))]
-    found = (*(hole.detection() for hole in holes), *others)
+    found = (*(hole.detection() for hole in holes), *others, *doors)
     # Lan can đọc bù chỉ có nét mảnh: không qua `_is_wall`, vì ở đó tường không mực đậm bị coi là vách kính.
     return (*settled, *rails, *_stubs(holes, kept, reader)), found, lines

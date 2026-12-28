@@ -1,0 +1,115 @@
+"""`balcony_rails`: trang vẽ tổng hợp 10 mm/px, nhà ở trên, ban công viền nét 1 px ở dưới (NO-1233)."""
+
+import itertools
+import math
+
+import cv2
+import numpy as np
+import pytest
+
+from apps.worker.pipeline_build.balcony_rails import balcony_rails
+from packages.ml_contracts.artifacts import BoxPx, PointPx, TextPx, WallPx
+
+SIZE = 700
+MM = 10.0
+WALL = 300
+HALF = 11
+RECT = [(200, WALL), (200, 450), (500, 450), (500, WALL)]
+
+
+def _text(text: str, x: float, y: float) -> TextPx:
+    return TextPx(text=text, box=BoxPx(x_min=x - 30, y_min=y - 6, x_max=x + 30, y_max=y + 6), confidence=0.9)
+
+
+def _house(page: np.ndarray, *spans: tuple[int, int]) -> list[WallPx]:
+    """Tường nhà ngang tim `WALL`, các khúc `spans`."""
+    walls = []
+    for low, high in spans:
+        page[WALL - HALF : WALL + HALF + 1, low : high + 1] = 1
+        ends = {"start": PointPx(x=low, y=WALL), "end": PointPx(x=high, y=WALL)}
+        walls.append(WallPx(**ends, thickness_px=2 * HALF, confidence=0.9))
+    return walls
+
+
+def _draw(page: np.ndarray, *points: tuple[int, int]) -> None:
+    cv2.polylines(page, [np.array(points, np.int32)], isClosed=False, color=1)
+
+
+def _label(m2: str) -> list[TextPx]:
+    return [_text("BAN CONG", 350, 370), _text(m2, 350, 388)]
+
+
+def _spans(rails: list[WallPx]) -> list[tuple[int, ...]]:
+    return sorted(
+        tuple(round(v / 10) for v in (*sorted((w.start.x, w.end.x)), *sorted((w.start.y, w.end.y)))) for w in rails
+    )
+
+
+def test_three_open_sides_become_rails() -> None:
+    """Ban công 3 x 1,4 m tựa tường nhà: ba cạnh hở thành lan can chạm tới tường, cạnh nhà thì không."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    walls = _house(page, (100, 600))
+    _draw(page, *RECT)
+    rails, doors = balcony_rails(page > 0, walls, (), _label("4,1 m2"), MM)
+    assert (_spans(rails), doors) == ([(20, 20, 31, 45), (20, 50, 45, 45), (50, 50, 31, 45)], [])
+
+
+@pytest.mark.parametrize(
+    ("name", "m2"),
+    [("BAN CONG", "9,2 m2"), ("PHONG NGU", "4,1 m2"), ("BAN CONG", "D2")],
+    ids=["lech-so", "phong", "khong-so"],
+)
+def test_only_a_balcony_whose_printed_area_fits_is_read(name: str, m2: str) -> None:
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    walls = _house(page, (100, 600))
+    _draw(page, *RECT)
+    texts = [_text(name, 350, 370), _text(m2, 350, 388)]
+    assert balcony_rails(page > 0, walls, (), texts, MM) == ([], [])
+
+
+@pytest.mark.parametrize("y", [450, 900], ids=["tren-net", "ngoai-trang"])
+def test_label_without_a_region_is_skipped(y: int) -> None:
+    """Tâm chữ rơi đúng nét viền hay ngoài trang: không vùng nào, không lỗi."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    walls = _house(page, (100, 600))
+    _draw(page, *RECT)
+    texts = [_text("BAN CONG", 350, y), _text("4,1 m2", 350, y + 18)]
+    page[430:470] |= y == 450
+    ink = page > 0
+    assert balcony_rails(ink, walls, (), texts, MM) == ([], [])
+
+
+def test_slanted_and_round_sides_are_followed() -> None:
+    """Góc vát bên trái và góc bo bên phải: có cạnh chéo, mọi đoạn nối liền nhau thành một dải."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    walls = _house(page, (100, 600))
+    arc = [(round(430 + 70 * math.cos(a)), round(380 + 70 * math.sin(a))) for a in np.linspace(0, math.pi / 2, 12)]
+    _draw(page, (200, WALL), (200, 390), (260, 450), *arc[::-1], (500, WALL))
+    rails, _ = balcony_rails(page > 0, walls, (), _label("3,8 m2"), MM)
+    slanted = [w for w in rails if min(abs(w.start.x - w.end.x), abs(w.start.y - w.end.y)) > 8]
+    assert len(slanted) >= 3
+    assert all(a.end == b.start for a, b in itertools.pairwise(rails))
+
+
+@pytest.mark.parametrize(("closed", "found"), [(True, 1), (False, 0)], ids=["phong-kin", "tran-ra-ngoai"])
+def test_line_between_balcony_and_a_named_room_is_a_missed_door(closed: bool, found: int) -> None:
+    """Khe 1,2 m giữa ban công và phòng ngủ chỉ vẽ một nét, mô hình không cho hộp nào (tt021): dựng cửa ở đó. Phòng hở
+    làm màu tràn ra mép trang thì không biết bên kia là trong nhà."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    walls = _house(page, (100, 270), (430, 600))
+    _draw(page, *RECT)
+    _draw(page, (270, WALL), (430, WALL))
+    _draw(page, (100, WALL), (100, 100), (600, 100), *([(600, WALL)] if closed else []))
+    texts = [*_label("4,5 m2"), _text("PHONG NGU", 350, 200)]
+    _, doors = balcony_rails(page > 0, walls, (), texts, MM)
+    assert [(d.label, d.box.x_min < 310, d.box.x_max > 390) for d in doors] == [("door", True, True)] * found
+
+
+def test_known_opening_is_neither_rail_nor_new_door() -> None:
+    """Khe đã có hộp cửa: không thêm lan can hay cửa thứ hai chồng lên."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    walls = _house(page, (100, 270), (430, 600))
+    _draw(page, *RECT)
+    box = BoxPx(x_min=270, y_min=WALL - HALF, x_max=430, y_max=WALL + HALF)
+    rails, doors = balcony_rails(page > 0, walls, (box,), _label("4,1 m2"), MM)
+    assert (len(rails), doors) == (3, [])

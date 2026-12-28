@@ -15,7 +15,8 @@ Nét bút (KHUNG-01): bản vẽ in nét bao tường bị cắt đậm hơn né
 tường nhà từ 0,9). Trang nào có cả hai cỡ nét thì tường nét đậm không bị hạ, trừ khi chữ trên bản vẽ ghi chiều cao.
 
 Bản vẽ không cốt sàn, không sân thượng là căn hộ (`_is_house`): không có sân, sân phơi là lô gia, và tường thấp phải
-vừa mảnh vừa khác nét tường nhà. Không chắc thì giữ cao: tường nhà bị hạ nhầm nặng hơn lan can bị sót.
+vừa mảnh vừa khác nét tường nhà, trừ cạnh ngoài của ban công có tên chỉ vẽ hai nét rỗng (`_Site.balustrade`). Không
+chắc thì giữ cao: tường nhà bị hạ nhầm nặng hơn lan can bị sót.
 
 Tường nửa nhà nửa rào được cắt ở chỗ hết nhà. Tường thấp mang `kind="partition"` vì hợp đồng không có loại riêng;
 `heightMm` khác `DEFAULT_WALL_HEIGHT_MM` nên bước ghi (`with_floor_height`) không nâng nó lên chiều cao tầng.
@@ -69,11 +70,17 @@ _GLASS_MM: Final = 80
 """Mỏng hơn mọi tường xây (gạch 100): vách kính, lan can."""
 _HOLLOW: Final = 0.6
 """Mực trong thân ≤ 0,6 mực tường nhà: tường nhà gạch chéo hay tô đặc, lan can hai nét rỗng."""
+_RAIL_LINES: Final = (1, 2)
+"""Lan can cắt ngang là hai nét (một, khi tường máy đặt lệch chỉ chạm một mép); cửa sổ có thêm nét kính: từ ba nét."""
+_RAIL_DARK: Final = 0.3
+"""Mực trên lát cắt ngang nhiều hơn mức này là mép một tường tô đặc, không phải hai nét lan can."""
 _SOLID: Final = 2.5
 """Mực ≥ 2,5 lần tường nhà: lan can tô đen trong bản tường gạch chéo."""
 _FILLED: Final = 0.2
 """Tường nhà ít mực hơn mức này là bản vẽ tường hai nét rỗng: mực không phân được lan can với tường nhà."""
 _DARK_GRAY: Final = 128
+_SIGHT_MM: Final = 20_000.0
+"""Tầm nhìn ra ngoài: dài hơn mọi căn hộ."""
 _WAY_OUT_MM: Final = 1250
 """Nửa bề rộng lối thông ra ngoài: khe rộng hơn 2,5 m thì chỗ đó là sân, hẹp hơn thì có thể là phòng chưa khép."""
 _SHUT_SHARE: Final = 0.2
@@ -153,13 +160,15 @@ class _Style:
 @dataclass(frozen=True, slots=True)
 class _Probe:
     """Các điểm dò dọc một tường: khoảng cách từ đầu tim, phòng mỗi bên (-1: không phòng), mực trong thân, bề dày nét
-    bao (px, 0: không thấy nét), có bị vây."""
+    bao (px, 0: không thấy nét), số nét cắt ngang, có bị vây, nhìn thẳng ra mỗi bên có gặp tường khác."""
 
     along: np.ndarray
     sides: np.ndarray
     ink: np.ndarray
     pen: np.ndarray
+    lines: np.ndarray
     enclosed: np.ndarray
+    blocked: np.ndarray
 
 
 def _length(wall: Wall) -> float:
@@ -221,8 +230,17 @@ class _Plan:
             sides=np.stack([self.rooms_at(centre + reach), self.rooms_at(centre - reach)], axis=1),
             ink=self._ink(centre, normal * wall.thickness_mm * 0.35),
             pen=self._pen(centre, normal, wall.thickness_mm / 2),
+            lines=self._lines(centre, normal, wall.thickness_mm / 2),
             enclosed=np.stack([shapely.contains_xy(self.holes, centre + s * far) for s in (1, -1)], axis=1),
+            blocked=np.stack([self._blocked(centre + s * reach, s * normal) for s in (1, -1)], axis=1),
         )
+
+    def _blocked(self, start: np.ndarray, way: np.ndarray) -> np.ndarray:
+        """Đi thẳng từ từng điểm theo `way` có gặp tường nào không: chưa ra khỏi nhà."""
+        rays = shapely.linestrings(np.stack([start, start + way * _SIGHT_MM], axis=1))
+        hit = np.zeros(len(start), dtype=np.bool_)
+        hit[np.unique(self.lines.query(rays, predicate="intersects")[0])] = True
+        return hit
 
     def _ink(self, centre: np.ndarray, half: np.ndarray) -> np.ndarray:
         """Tỉ lệ điểm mực trong 70 % giữa bề dày tại từng điểm dò; không có trang → mảng rỗng."""
@@ -242,6 +260,16 @@ class _Plan:
                 run = (run + 0.5) * dark
                 best = np.maximum(best, run)
         return np.asarray(np.median(best, axis=1))
+
+    def _lines(self, centre: np.ndarray, normal: np.ndarray, half_mm: float) -> np.ndarray:
+        """Số nét rời nhau trên lát cắt ngang tại từng điểm dò (tường tô đặc: 0); không có trang → mảng rỗng."""
+        if self.page is None:
+            return np.zeros(0)
+        reach = half_mm + _PEN_REACH_MM
+        dark = self._dark(self.page, centre, np.arange(-reach, reach, self.mm_per_px / 2)[:, None] * normal)
+        starts = dark[..., 1:] & ~dark[..., :-1]
+        lines = np.where(dark.mean(axis=2) > _RAIL_DARK, 0, starts.sum(axis=2) + dark[..., 0])
+        return np.asarray(np.median(lines, axis=1))
 
     def _dark(self, page: PageRaster, centre: np.ndarray, offsets: np.ndarray) -> np.ndarray:
         """Điểm mực đậm ở `offsets` (mm) quanh từng điểm dò: mảng (điểm dò, lát, độ lệch)."""
@@ -365,6 +393,22 @@ class _Site:
         if share is None or self.probe.ink[picked][self.free()[picked]].mean() >= _PEN_FILLED:
             return False
         return _PEN_THIN[0] <= share <= _PEN_THIN[1]
+
+    def balustrade(self, zones: Sequence[_Zone], style: _Style) -> np.ndarray:
+        """Điểm dò thuộc lan can ban công căn hộ: giữa ban công có tên và ngoài trời, vẽ hai nét ruột rỗng.
+
+        Mô hình hay đọc hai nét ấy thành cửa sổ, cửa lùa. Cửa lùa thật cũng hai nét, nhưng sau nó còn tường nhà (phòng
+        chưa khép được). Tường nhà vẽ rỗng thì không phân được.
+        """
+        if style.house or style.ink is None or not self.probe.lines.size:
+            return np.zeros(len(self.probe.along), dtype=np.bool_)
+        rim = np.array([pair == {"porch", "none"} for pair in self.pairs(zones)])
+        shut = (self.probe.enclosed & (self.probe.sides < 0)).any(axis=1)
+        doors = np.zeros(len(rim), dtype=np.bool_)
+        for start, end, kind in self.spans:
+            doors |= (kind == "door") & (self.probe.along >= start) & (self.probe.along < end)
+        inside = doors & (self.probe.blocked & (self.probe.sides < 0)).any(axis=1)
+        return np.asarray(rim & ~shut & ~inside & np.isin(self.probe.lines, _RAIL_LINES))
 
     def free(self) -> np.ndarray:
         """Điểm dò không nằm trong ô mở nào."""
@@ -511,7 +555,9 @@ def _mark(
             heavy = two_pens and not noted and (site.pen(picked, style) or 0) >= _PEN_HEAVY
             site.low[picked] = not heavy and _is_low(site, picked, pairs[start], style, noted=noted)
             start = end
-        site.low = _smooth(site.low | site.rail(voids, style), _length(site.wall) / len(pairs))
+        site.low = _smooth(
+            site.low | site.rail(voids, style) | site.balustrade(zones, style), _length(site.wall) / len(pairs)
+        )
 
 
 def _note_walls(
@@ -618,8 +664,8 @@ def _hosted(
 ) -> Opening | None:
     """Ô mở dời sang khúc `[start, end]`; trên tường thấp cửa đi (cổng) không cao quá tường, cửa sổ bị bỏ (đọc nhầm).
 
-    Cổng lùa chỉ có ở tầng trệt (`ground`): ở tầng trên, "cửa lùa" trên lan can là hai nét lan can bị đọc nhầm."""
-    if height_mm is not None and (opening.kind == "window" or (opening.swing == "sliding" and not ground)):
+    Cổng chỉ có ở tầng trệt (`ground`): ở tầng trên, "cửa" trên lan can là hai nét lan can bị đọc nhầm."""
+    if height_mm is not None and (opening.kind == "window" or not ground):
         return None
     offset = min(max(0, js_round(opening.offset_mm - start)), max(0, js_round(end - start) - opening.width_mm))
     height = opening.height_mm if height_mm is None else min(opening.height_mm, height_mm)

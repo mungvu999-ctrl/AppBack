@@ -199,7 +199,7 @@ def _twins(twin: Wall, *more: Opening) -> SpatialLayer:
 
 
 def test_door_is_opened_through_the_twin_of_its_wall(fake_clock: FakeClock) -> None:
-    """Tường thứ hai lệch tim 150, ngược chiều, mang cửa riêng ở 4500-5400: mỗi cửa đục qua tường kia, không cửa nào dời."""
+    """Tường thứ hai lệch tim 150, ngược chiều, mang cửa riêng ở 4500-5400: mỗi cửa đục qua tường kia, không dời."""
     own = _door(2, "W-WALL0000000001", 600)
     twin = _wall(1, (6000, 150), (0, 150), 200, opening_ids=(own.id,))
     layer, _ = open_twin_walls(_twins(twin, own), (), fake_clock)
@@ -219,9 +219,9 @@ def test_twin_that_only_covers_the_door_is_dropped(fake_clock: FakeClock) -> Non
         level_id=_LEVEL,
         kind="linear",
         reference_ids=ids,
-        value_mm=6000,
-        source="ai",
-        confidence=0.9,
+        line=twin.centreline,
+        value_mm=1100,
+        **_AI,
     )
     layer, dims = open_twin_walls(_twins(twin), (dim,), fake_clock)
     assert [w.id for w in layer.walls] == ["W-WALL0000000000"]

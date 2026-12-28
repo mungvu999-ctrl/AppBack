@@ -120,7 +120,8 @@ def balcony_rails(
         ring = cell.simplify(_BEND_MM / mm_per_px).buffer(half, join_style="mitre").intersection(sheet)
         outer: list[shapely.LineString] = []
         inner: list[shapely.LineString] = []
-        for side in pairwise(shapely.orient_polygons(ring).exterior.coords):
+        rim = shapely.get_exterior_ring(shapely.orient_polygons(ring))
+        for side in pairwise(shapely.get_coordinates(rim).tolist()):
             (inner if _indoors(cells, rooms, *side, reach) else outer).append(shapely.LineString(side))
         for run in _runs(inner, house, _DOOR_MIN_MM / mm_per_px):
             (x0, x1), (y0, y1) = (sorted(ends) for ends in zip(run.coords[0], run.coords[-1], strict=True))

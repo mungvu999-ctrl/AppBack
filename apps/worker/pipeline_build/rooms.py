@@ -1680,8 +1680,27 @@ _FURNITURE_PULL: dict[RoomUsage, int] = {"livingRoom": 1, "bedroom": 1, "corrido
 """`RoomSeed.pull`: hai vùng cùng đúng số ghi thì phòng khách, phòng ngủ là vùng có bàn ghế, giường; lối đi thì không.
 Bếp không xét: bàn ăn thường nằm ở phòng ăn kề nó (can02 tầng 1)."""
 _FURNITURE_LABELS = frozenset({"bed", "wardrobe", "table", "chair"})
+_NOTED_ROOMS = 3
+_NOTED_SHARE = 0.8
+"""Tờ ghi diện tích từng phòng (`_areas_noted`): ≥ 3 phòng có tên và ≥ 80 % trong đó kèm số m²."""
 _NAME_LETTERS = 5
 """Chữ lạ trên dòng diện tích phải có ≥ 5 chữ cái mới là tên phòng: ký hiệu cửa "D3", cao độ, trục "A" thì không."""
+
+
+def _areas_noted(seeds: Sequence[RoomSeed]) -> bool:
+    """Tờ ghi diện tích cho hầu hết phòng có tên: chỗ không chữ nào ở rìa nhà là khoảng trống, không phải lô gia."""
+    return len(seeds) >= _NOTED_ROOMS and sum(seed.m2 is not None for seed in seeds) >= _NOTED_SHARE * len(seeds)
+
+
+def _room_signs(centres: Sequence[Point], detections: Sequence[DetectionPx], scaling: Scaling) -> shapely.STRtree:
+    """Dấu hiệu có phòng: tâm chữ và hộp cửa đi, đồ đạc dò được; cửa sổ thì không, vì mặt ngoài nào cũng có."""
+    boxes = [_mm_box(d.box, scaling) for d in detections if d.label != "window"]
+    return shapely.STRtree([*(shapely.Point(_xy(c)) for c in centres), *boxes])
+
+
+def _signed(outline: Sequence[Point], signs: shapely.STRtree) -> bool:
+    """Trong `outline` có chữ, cửa đi hay đồ đạc (`_room_signs`)."""
+    return bool(signs.query(shapely.Polygon([_xy(p) for p in outline]), predicate="intersects").size)
 
 
 def _mm_box(box: BoxPx, scaling: Scaling) -> shapely.Polygon:
@@ -1816,12 +1835,17 @@ def build_rooms(
     bare = [*centrelines, *lines[len(walls) :]]
     openings = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS])
     envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres, openings)
+    signs = _room_signs(centres, detections, scaling) if _areas_noted(seeds) else None
+    if signs is not None:
+        envelope = [item for item in envelope if _signed(item[0], signs)]
     # Lô gia nhỏ của đường bao theo chuẩn lô gia rìa: tên thắng đồ dò nhầm (ghế, chậu cây), không gộp vào phòng kề.
     niches = [o for o, loggia, _ in envelope if loggia and polygon_area_m2(o) < _ENVELOPE_MIN_M2]
     opened = [outline for outline, _, _ in envelope]
     if closers_out is not None:
         closers_out.extend(_open_edge_closers([edge for _, _, edges in envelope for edge in edges], walls))
     rims = _rim_outlines(lines, [*closed, *seeded, *opened])
+    if signs is not None:
+        rims = [outline for outline in rims if _signed(outline, signs)]
     rim_keys = {tuple(outline) for outline in [*rims, *niches]}
     porch_keys = {tuple(outline) for outline, loggia, _ in envelope if loggia}
     kept: list[tuple[list[Point], float]] = []

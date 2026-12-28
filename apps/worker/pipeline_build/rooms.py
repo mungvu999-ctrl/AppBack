@@ -1685,6 +1685,7 @@ _NOTED_SHARE = 0.8
 """Tờ ghi diện tích từng phòng (`_areas_noted`): ≥ 3 phòng có tên và ≥ 80 % trong đó kèm số m²."""
 _NAME_LETTERS = 5
 """Chữ lạ trên dòng diện tích phải có ≥ 5 chữ cái mới là tên phòng: ký hiệu cửa "D3", cao độ, trục "A" thì không."""
+_LOGGIA_DOORS = 2
 
 
 def _areas_noted(seeds: Sequence[RoomSeed]) -> bool:
@@ -1698,9 +1699,12 @@ def _room_signs(centres: Sequence[Point], detections: Sequence[DetectionPx], sca
     return shapely.STRtree([*(shapely.Point(_xy(c)) for c in centres), *boxes])
 
 
-def _signed(outline: Sequence[Point], signs: shapely.STRtree) -> bool:
-    """Trong `outline` có chữ, cửa đi hay đồ đạc (`_room_signs`)."""
-    return bool(signs.query(shapely.Polygon([_xy(p) for p in outline]), predicate="intersects").size)
+def _signed(outline: Sequence[Point], signs: shapely.STRtree, doors: shapely.STRtree) -> bool:
+    """Trong `outline` có chữ hay đồ đạc (`_room_signs`), hoặc ≥ 2 cửa đi chạm nó: căn hộ chỉ có một cửa vào nhà."""
+    polygon = shapely.Polygon([_xy(p) for p in outline])
+    return bool(signs.query(polygon, predicate="intersects").size) or (
+        doors.query(polygon, predicate="intersects").size >= _LOGGIA_DOORS
+    )
 
 
 def _mm_box(box: BoxPx, scaling: Scaling) -> shapely.Polygon:
@@ -1836,8 +1840,9 @@ def build_rooms(
     openings = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS])
     envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres, openings)
     signs = _room_signs(centres, detections, scaling) if _areas_noted(seeds) else None
+    doorways = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _DOOR_LABELS])
     if signs is not None:
-        envelope = [item for item in envelope if _signed(item[0], signs)]
+        envelope = [item for item in envelope if _signed(item[0], signs, doorways)]
     # Lô gia nhỏ của đường bao theo chuẩn lô gia rìa: tên thắng đồ dò nhầm (ghế, chậu cây), không gộp vào phòng kề.
     niches = [o for o, loggia, _ in envelope if loggia and polygon_area_m2(o) < _ENVELOPE_MIN_M2]
     opened = [outline for outline, _, _ in envelope]
@@ -1845,7 +1850,7 @@ def build_rooms(
         closers_out.extend(_open_edge_closers([edge for _, _, edges in envelope for edge in edges], walls))
     rims = _rim_outlines(lines, [*closed, *seeded, *opened])
     if signs is not None:
-        rims = [outline for outline in rims if _signed(outline, signs)]
+        rims = [outline for outline in rims if _signed(outline, signs, doorways)]
     rim_keys = {tuple(outline) for outline in [*rims, *niches]}
     porch_keys = {tuple(outline) for outline, loggia, _ in envelope if loggia}
     kept: list[tuple[list[Point], float]] = []

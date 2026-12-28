@@ -1499,6 +1499,7 @@ def _house(clock: FakeClock, dx: float, width: float, depth: float) -> list[Wall
         pytest.param(True, None, 0, id="areas-noted-nothing-inside"),
         pytest.param(True, "window", 0, id="window-is-no-sign"),
         pytest.param(True, "door", 0, id="entrance-door-is-no-sign"),
+        pytest.param(True, "two doors", 1, id="two-doors-touch-it"),
         pytest.param(True, "chair", 1, id="furniture-inside"),
         pytest.param(True, "text", 1, id="text-inside"),
         pytest.param(False, None, 1, id="names-without-areas"),
@@ -1508,7 +1509,8 @@ def test_blank_strip_beside_a_plan_with_noted_areas_is_not_a_loggia(
     noted: bool, inside: str | None, strips: int, fake_clock: FakeClock
 ) -> None:
     """Đầu tường nhà bên thò ra 1,5 m tạo dải ba mặt tường: tờ đã ghi diện tích từng phòng thì dải trống không là lô
-    gia (100 căn thực tế: 81 lô gia giả); có chữ hay đồ đạc thì giữ, cửa vào nhà mở ra dải ấy thì không (tt006)."""
+    gia (100 căn thực tế: 81 lô gia giả); có chữ hay đồ đạc thì giữ, một cửa vào nhà mở ra dải ấy thì không (tt006), hai cửa
+    thì giữ (tt044)."""
     segments = [((x, 0), (x, 4500)) for x in (0, 9000)] + [((x, 1500), (x, 4500)) for x in (3000, 6000)]
     walls = _walls_of(fake_clock, [*segments, ((0, 1500), (9000, 1500)), ((0, 4500), (9000, 4500))])
     texts = [_text(f"PHONG NGU {i + 1}", 1500 + 3000 * i, 2800) for i in range(3)]
@@ -1521,6 +1523,8 @@ def test_blank_strip_beside_a_plan_with_noted_areas_is_not_a_loggia(
                     confidence=0.9)
         for label in ("window", "door", "chair") if label == inside
     )  # fmt: skip
+    if inside == "two doors":
+        boxes = tuple(DetectionPx(label="door", box=_box(x, 1450, x + 900, 1550), confidence=0.9) for x in (1000, 7000))
     rooms = build_rooms(walls, (), texts, detections=boxes, level_id=LEVEL_ID, scaling=_IDENTITY, clock=fake_clock,
                         dropped=Counter())  # fmt: skip
     assert len(_holding(rooms, 4500, 700)) == strips

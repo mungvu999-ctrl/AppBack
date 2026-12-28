@@ -280,3 +280,13 @@ def test_stairwell_standing_on_the_terrace_stays_a_room(fake_clock: FakeClock) -
     walls = [*_box(200, 200, 1200, 1000), *_box(600, 450, 820, 750)]
     texts = [_text("SAN THUONG", 380, 850), _text("68,7 m2", 380, 868), _text("THANG", 710, 600)]
     assert _built(fake_clock, walls, [], texts) == [("buồng thang", 6.6), ("sân thượng", 80.0)]
+
+
+def test_stairwell_open_to_the_terrace_stays_a_room(fake_clock: FakeClock) -> None:
+    """Buồng thang tựa mép sân, lối ra không có nét chắn: màu lan sang vẫn khớp số m² nhưng nền ấy có hai tên."""
+    walls = [*_box(200, 200, 1200, 1000), (200, 450, 420, 450), (200, 750, 420, 750), (420, 450, 420, 550)]
+    walls.append((420, 650, 420, 750))
+    texts = [_text("SAN THUONG", 700, 850), _text("70,1 m2", 700, 868), _text("THANG", 310, 600)]
+    door = DetectionPx(label="door", box=BoxPx(x_min=410, y_min=550, x_max=510, y_max=650), confidence=0.9)
+    rooms = _built(fake_clock, walls, [], texts, door)
+    assert rooms == [("buồng thang", 6.6), ("sân thượng", 73.4)]

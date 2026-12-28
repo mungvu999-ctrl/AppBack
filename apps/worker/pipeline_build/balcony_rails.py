@@ -114,17 +114,22 @@ def _region(cells: NDArray[np.int32], box: BoxPx, m2: float, mm_per_px: float) -
 def balcony_regions(
     page: PageRaster | None, detections: Sequence[DetectionPx], texts: Sequence[TextPx], mm_per_px: float
 ) -> list[shapely.Polygon]:
-    """Nền (mm, trong lòng nét viền) của mỗi ban công có tên mà diện tích khớp số m² in; `page`: trang gốc."""
+    """Nền (mm, trong lòng nét viền) của mỗi ban công có tên mà diện tích khớp số m² in; `page`: trang gốc.
+
+    Màu lan qua khe cửa sang phòng có tên khác (buồng thang ở mép sân thượng) thì nền ấy không phải của riêng ban công.
+    """
     if page is None or page.gray.shape != page.walls.shape:
         return []
-    notes = [(box, m2) for box, label, m2 in _named(texts) if m2 and label.usage == "loggia"]
+    names = _named(texts)
+    notes = [(box, m2) for box, label, m2 in names if m2 and label.usage == "loggia"]
     if not notes:
         return []
     openings = [det.box for det in detections if det.label in ("door", "double_door", "window")]
     # Hộp gần vuông ôm cả cung cánh mở, không phải vật chắn.
     flat = [box for box in openings if max(_sides(box)) >= 2 * min(_sides(box))]
     cells = _cells((page.gray < PEN_GRAY) | page.walls, flat, texts)
-    found = (_region(cells, box, m2, mm_per_px) for box, m2 in notes)
+    rooms = {_at(cells, *_centre(box)) for box, label, _ in names if label.usage != "loggia"}
+    found = (_region(cells, box, m2, mm_per_px) for box, m2 in notes if _at(cells, *_centre(box)) not in rooms)
     return [shapely.transform(region, lambda px: px * mm_per_px) for region in found if region is not None]
 
 

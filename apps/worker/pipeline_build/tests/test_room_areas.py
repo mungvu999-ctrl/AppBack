@@ -529,6 +529,15 @@ def test_balcony_that_already_is_one_room_is_left_alone(fake_clock: FakeClock) -
     assert [id(room) for room in after] == [id(room) for room in before]
 
 
+def test_jagged_pixel_outline_becomes_straight(fake_clock: FakeClock) -> None:
+    """Mép nền gợn bậc 20 mm theo điểm ảnh, chỗ không có tường: viền phòng vẫn thẳng."""
+    steps = [(x, 5450 - 20 * (k % 2)) for k in range(29) for x in (5900 - 200 * k, 5700 - 200 * k)]
+    floor = shapely.Polygon([(100, 4100), (5900, 4100), *steps])
+    walls = _walls(fake_clock, _frame(6000, 4000))
+    (_, balcony) = settle_balconies([HOUSE], walls, PlanMarks((), (), (), ()), [floor])
+    assert len(balcony.exterior.coords) < 12
+
+
 def test_room_standing_inside_a_terrace_is_kept(fake_clock: FakeClock) -> None:
     """Nền sân thượng lấp cả lỗ là buồng thang đứng riêng: buồng thang là phòng, không phải mảnh của sân."""
     stairwell = shapely.box(2000, 4300, 4000, 5200)

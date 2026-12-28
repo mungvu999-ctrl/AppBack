@@ -491,6 +491,15 @@ def test_outline_points__spike_folded_by_rounding_is_cut_off(ring: list[tuple[fl
     assert outline.area == pytest.approx(polygon.area, rel=1e-3)
 
 
+def test_outline_points__neck_closed_by_rounding_keeps_the_larger_lobe() -> None:
+    """Cổ hẹp dưới 1 mm làm tròn thành một nét: `make_valid` trả `MultiPolygon` lồng trong `GeometryCollection`."""
+    ring = [(0, 0), (4000, 0), (4000, 1500), (6000, 1500.3), (6000, 0), (9000, 0), (9000, 3000), (6000, 3000),
+            (6000, 1500.45), (4000, 1500.4), (4000, 3000), (0, 3000)]  # fmt: skip
+    outline = shapely.Polygon([(p.x, p.y) for p in _outline_points(shapely.Polygon(ring))])
+    assert outline.is_valid
+    assert outline.area == pytest.approx(12e6, rel=1e-3)
+
+
 def _box(x0: float, y0: float, x1: float, y1: float) -> BoxPx:
     """Hộp px (ở `_IDENTITY` cũng là mm)."""
     return BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y1)

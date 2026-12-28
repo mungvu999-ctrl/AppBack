@@ -385,7 +385,8 @@ def _outline_points(polygon: shapely.Polygon) -> list[Point]:
         deduped.pop()
     if len(deduped) < 3 or (rounded := shapely.Polygon([(p.x, p.y) for p in deduped])).is_valid:
         return deduped
-    parts = shapely.get_parts(shapely.set_precision(shapely.make_valid(rounded), 1.0))
+    # Tách hai tầng: `make_valid` có thể trả `GeometryCollection` chứa `MultiPolygon`.
+    parts = shapely.get_parts(shapely.get_parts(shapely.set_precision(shapely.make_valid(rounded), 1.0)))
     solid = max(parts, key=lambda part: part.area, default=None)
     return _outline_points(solid) if isinstance(solid, shapely.Polygon) and solid.area > 0 else deduped
 

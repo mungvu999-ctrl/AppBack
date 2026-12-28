@@ -41,7 +41,7 @@ from packages.domain.spatial.model import WallPaint
 from packages.ml_contracts.artifacts import TextPx
 from packages.vision.dimensions.rooms import ROOM_USAGE_NAMES, room_label_key
 
-__all__ = ["is_ground", "settle_low_walls"]
+__all__ = ["is_ground", "names_balcony", "settle_low_walls"]
 
 type _Zone = Literal["indoor", "sky", "porch", "vague", "unnamed", "none"]
 """Vùng một bên tường: trong nhà; lộ trời (chữ ghi sân thượng, sân phơi…); lô gia, ban công, hiên có tên; lô gia máy
@@ -90,6 +90,7 @@ _SKY: Final = re.compile(
 )
 _DRYING: Final = re.compile(r"\bsan\W*ph[o0]\W?[i1l!]?(?!\w)")
 """Sân phơi: lộ trời ở nhà có tầng, nhưng ở căn hộ là lô gia xây kín (`_is_house`)."""
+_BALCONY: Final = re.compile(r"\bban c[o0]ng\b|\bl[o0] ?gia\b")
 _PORCH: Final = re.compile(r"\bban c[o0]ng|\bl[o0] ?gia|\bhien\b|^rao\b")
 """Chữ mở đầu bằng "rào" ghi trong dải hẹp giữa nhà và rào: dải ấy là sân dù máy khép thành phòng (anh14)."""
 _INDOOR: Final = re.compile(r"\bgiat\W*ph[o0]|\bgara|\bnha xe")
@@ -430,6 +431,11 @@ def is_ground(texts: Sequence[TextPx]) -> bool:
     """Bản vẽ là tầng cốt ±0.000: có chữ ấy và không ít hơn cốt tầng trên ("xuống P. khách ±0.000" ghi ở tầng 2)."""
     zero, above = (sum(bool(sign.search(text.text)) for text in texts) for sign in (_GROUND, _ELEVATION))
     return 0 < zero >= above
+
+
+def names_balcony(texts: Sequence[TextPx]) -> bool:
+    """Bản vẽ ghi ban công hay lô gia: sàn ở trên cao dù dự án đặt nó làm tầng thấp nhất (căn hộ ở "Tầng trệt")."""
+    return any(_BALCONY.search(room_label_key(text.text)) for text in texts)
 
 
 def _is_low(site: _Site, picked: slice, zones: frozenset[_Zone], style: _Style, *, noted: bool) -> bool:

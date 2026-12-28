@@ -35,7 +35,7 @@ from apps.worker.pipeline_build.geometry import (
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.jambs import settle_openings
-from apps.worker.pipeline_build.low_walls import settle_low_walls
+from apps.worker.pipeline_build.low_walls import names_balcony, settle_low_walls
 from apps.worker.pipeline_build.planters import add_planters
 from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
 from apps.worker.pipeline_build.room_areas import grid_axes, without_axes
@@ -1142,6 +1142,7 @@ def build_layer(
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
+    ground_storey = ground_storey and not names_balcony(texts)
     # CUA-01: tường và hộp ô mở đối chiếu với nét đậm của trang; sau bước tỉ lệ vì ngưỡng tính bằng mm.
     whole, detections, strokes = settle_openings(whole, detections, texts, page, build, ground=ground_storey)
     walls_px, arc_of = explode_arcs(whole)

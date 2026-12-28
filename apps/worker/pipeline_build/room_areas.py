@@ -95,6 +95,8 @@ _PASSAGE: Final = 0.4
 _RIM_MM: Final = 300.0
 """Tim tường quanh nền ban công cách mép nền ≤ 300 mm (nửa tường nhà dày nhất, cộng nét vẽ)."""
 _RAIL_HALF_MM: Final = 50.0
+_JAGGED_MM: Final = 30.0
+"""Viền nền đọc theo điểm ảnh nên răng cưa; làm thẳng trong ngần này."""
 _REGION_SLACK: Final = 0.12
 """Phòng phủ thiếu nền ban công quá ngần này là phòng bị cắt."""
 _REGION_SLIVER: Final = 0.05
@@ -572,6 +574,8 @@ def settle_balconies(
         return settled
     plan = _plan(walls, marks, None, 1.0)
     for region in regions:
+        if any(region.contains(room) for room in settled):  # nền đã lấp lỗ: buồng thang đứng giữa sân thượng là phòng
+            continue
         owners = [room for room in settled if room.intersection(region).area > _REGION_SLIVER * region.area]
         if len(owners) == 1 and region.difference(owners[0]).area <= _REGION_SLACK * region.area:
             continue
@@ -581,7 +585,8 @@ def settle_balconies(
 
 def _to_centrelines(region: shapely.Polygon, plan: _Plan) -> shapely.Polygon:
     """`region` nới ra tới tim tường quanh nó; chỗ tường hở thì chỉ nới `_RAIL_HALF_MM`."""
-    near, far = (region.buffer(mm, join_style="mitre") for mm in (_RAIL_HALF_MM, _RIM_MM))
+    smooth = region.simplify(_JAGGED_MM)
+    near, far = (smooth.buffer(mm, join_style="mitre") for mm in (_RAIL_HALF_MM, _RIM_MM))
     lines = [line for line in plan.centrelines if line.intersects(far)]
     corners = shapely.points(shapely.get_coordinates(near.exterior.simplify(_RAIL_HALF_MM)))
     # Ngăn các cạnh với nhau ở góc: hở một cạnh thì các cạnh khác vẫn tới tim tường.

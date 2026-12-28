@@ -82,6 +82,11 @@ _PASSES: Final = 3
 _BACKED: Final = 0.6
 """Phần thừa không tên được giữ khi ≥ 60 % chu vi nằm trên tường/cửa hay phòng khác, không thì là khoảng ngoài nhà."""
 
+_SHORT: Final = 0.1
+"""Phòng hụt số ghi quá 10 % mới tìm mảnh ghép thêm: thông thủy đo từ tim tường thường hụt vài phần trăm."""
+_EDGE_BAND_MM: Final = 75.0
+"""Mặt nạ tường trong ±75 mm quanh cạnh chung là có tường ở đó."""
+
 _CRUMB_MM: Final = 400.0
 """Phần thừa < `MIN_ROOM_AREA_M2` chỉ được bỏ khi hẹp hơn 400 mm (dải dư ngoài tim tường), không thì vùng không nhận."""
 
@@ -514,6 +519,72 @@ def _refit(
     domain = _domain(plan, room if clear > m2 else _open_neighbours(rooms, index, plan, settled), seed, m2)
     shape = _fit_lines(domain) or _fit_area(domain)
     return None if shape is None else _carved(rooms, shape, plan)
+
+
+def join_unnamed(
+    rooms: Sequence[shapely.Polygon],
+    walls: Sequence[Wall],
+    marks: PlanMarks,
+    *,
+    page: PageRaster | None,
+    mm_per_px: float,
+) -> list[shapely.Polygon]:
+    """Phòng hụt số ghi nhận lại mảnh không tên kề nó mà trên trang không có tường ngăn, khi hợp không quá số ghi.
+
+    `_refit` cần vùng đúng số ghi và coi khe ngắn là cửa, nên hành lang bị khép ngang chỗ hẹp vẫn thành hai phòng
+    (tt066, tt046). Đo 100 căn thực tế: 13 mảnh hợp vào không quá số ghi đều thuộc phòng ấy; mảnh của phòng khác đều
+    làm quá ≥ 10 %. Mỗi lượt ghép mảnh có cạnh hở dài nhất, tới khi đủ số ghi. Phòng không đổi giữ nguyên đối tượng cũ.
+    """
+    joined = list(rooms)
+    if page is None or not walls:
+        return joined
+    plan = _plan(walls, marks, None, mm_per_px)
+    named = shapely.MultiPoint([seed.centre for seed in marks.seeds])
+    for seed in marks.seeds[:_MAX_LABELS]:
+        room = next((room for room in joined if room.contains(seed.centre)), None)
+        if seed.m2 is None or room is None or len(shapely.get_parts(room.intersection(named))) > 1:
+            continue
+        while _clear_m2(room, plan.solid(room)) < (1 - _SHORT) * seed.m2:
+            found: list[tuple[float, shapely.Polygon, shapely.Polygon]] = []
+            for other in joined:
+                if other is room or other.distance(room) > _SAME_LINE_MM or other.intersects(named):
+                    continue
+                gap = _unwalled_mm(room.exterior.intersection(other.exterior.buffer(_SAME_LINE_MM)), page, mm_per_px)
+                union = _closed_union(room, other) if gap >= _OPEN_EDGE_MM else None
+                if union is not None and _clear_m2(union, plan.solid(union)) <= seed.m2 + _tolerance(seed.m2):
+                    found.append((gap, other, union))
+            if not found:
+                break
+            _, other, union = max(found, key=lambda item: item[0])
+            joined = [union if item is room else item for item in joined if item is not other]
+            room = union
+    return joined
+
+
+def _closed_union(a: shapely.Polygon, b: shapely.Polygon) -> shapely.Polygon | None:
+    """Hợp hai phòng kề, khép khe ≤ `_SAME_LINE_MM` do cạnh chung hơi lệch; `None` khi không thành một đa giác đặc."""
+    union = (
+        shapely.union_all([a, b]).buffer(_SAME_LINE_MM, join_style="mitre").buffer(-_SAME_LINE_MM, join_style="mitre")
+    )
+    return union if isinstance(union, shapely.Polygon) and not union.interiors else None
+
+
+def _unwalled_mm(edge: BaseGeometry, page: PageRaster, mm_per_px: float) -> float:
+    """Chiều dài (mm) phần `edge` không có mặt nạ tường trong ±`_EDGE_BAND_MM`."""
+    total = 0.0
+    offsets = np.arange(-_EDGE_BAND_MM, _EDGE_BAND_MM + 1, mm_per_px)
+    for part in shapely.get_parts(edge):
+        for start, end in itertools.pairwise(shapely.get_coordinates(part)):
+            length = float(np.hypot(*(end - start)))
+            if length < mm_per_px:
+                continue
+            ux, uy = (end - start) / length
+            along = np.arange(0, length, mm_per_px)[:, None]
+            cols = np.rint((start[0] + along * ux - offsets * uy) / mm_per_px).astype(int)
+            rows = np.rint((start[1] + along * uy + offsets * ux) / mm_per_px).astype(int)
+            at = np.clip(rows, 0, page.walls.shape[0] - 1), np.clip(cols, 0, page.walls.shape[1] - 1)
+            total += length * float((~page.walls[at].any(axis=1)).mean())
+    return total
 
 
 def _carved(rooms: Sequence[shapely.Polygon], shape: shapely.Polygon, plan: _Plan) -> list[shapely.Polygon]:

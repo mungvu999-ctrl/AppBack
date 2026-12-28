@@ -29,7 +29,7 @@ from apps.worker.pipeline_build.constants import (
 from apps.worker.pipeline_build.geometry import Geoms, RoomCloser, Scaling, ink_rail
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
-from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, split_on_axes
+from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, join_unnamed, split_on_axes
 from packages.core.clock import Clock
 from packages.domain.rules_ai import LOW_CONFIDENCE_CAP
 from packages.domain.spatial import BoundingBox, Furniture, Point, Room, Wall, js_round, polygon_area_m2
@@ -1769,11 +1769,12 @@ def _fit_printed(
     page: PageRaster | None,
     scaling: Scaling,
 ) -> list[tuple[list[Point], float]]:
-    """Phòng (biên, m²) sau `fit_printed_areas` rồi `split_on_axes`; phòng không đổi giữ nguyên biên cũ."""
+    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes` rồi `join_unnamed`; phòng không đổi giữ biên cũ."""
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline, _ in kept]
     same = {id(polygon): item for polygon, item in zip(polygons, kept, strict=True)}
     fitted = fit_printed_areas(polygons, walls, marks, page=page, mm_per_px=scaling.build)
     fitted = split_on_axes(fitted, walls, marks, scaling.build)
+    fitted = join_unnamed(fitted, walls, marks, page=page, mm_per_px=scaling.build)
     return [same.get(id(polygon)) or _with_area(_outline_points(polygon)) for polygon in fitted]
 
 

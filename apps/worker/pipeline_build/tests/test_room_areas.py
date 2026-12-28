@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from itertools import pairwise
 
 import numpy as np
+import pytest
 import shapely
 
 from apps.worker.pipeline_build.ids import new_spatial_id
@@ -16,6 +17,7 @@ from apps.worker.pipeline_build.room_areas import (
     RoomSeed,
     fit_printed_areas,
     grid_axes,
+    join_unnamed,
     split_on_axes,
     without_axes,
 )
@@ -346,3 +348,53 @@ def test_axis_across_the_stairs_loses_to_one_beside_them(fake_clock: FakeClock) 
     room = shapely.box(0, 0, 10000, 9000)
     assert _on_axes(walls, room, seeds, _AXES) == [(0, 0, 6000, 9000), (6000, 0, 10000, 9000)]
     assert _on_axes(walls, room, seeds, _AXES, stairs) == [(0, 0, 10000, 4000), (0, 4000, 10000, 9000)]
+
+
+def _join(
+    walls: Sequence[Wall], seeds: Sequence[RoomSeed], *, divider: int | None = None, slip: int = 0, page: bool = True
+) -> list[tuple[float, float]]:
+    """Hành lang 9 x 1,7 m bị khép ngang ở x = 3000 và 6000 thành ba ô, sau `join_unnamed`: khoảng x từng phòng.
+    `divider`: cột px có tường trên trang; `slip`: ô giữa hụt cạnh trái ngần này mm."""
+    mask = np.zeros((200, 920), dtype=np.bool_)
+    mask[[0, 169], :900] = mask[:170, [0, 899]] = True
+    if divider is not None:
+        mask[:170, divider - 5 : divider + 6] = True
+    raster = PageRaster(gray=np.where(mask, 0, 255).astype(np.uint8), walls=mask)
+    rooms = [shapely.box(0, 0, 3000, 1700), shapely.box(3000 + slip, 0, 6000, 1700), shapely.box(6000, 0, 9000, 1700)]
+    marks = PlanMarks([shapely.LineString([(x, 0), (x, 1700)]) for x in (3000, 6000)], (), seeds, ())
+    joined = join_unnamed(rooms, walls, marks, page=raster if page else None, mm_per_px=10.0)
+    return sorted((round(room.bounds[0]), round(room.bounds[2])) for room in joined)
+
+
+THREE = [(0, 3000), (3000, 6000), (6000, 9000)]
+
+
+@pytest.mark.parametrize(
+    ("m2", "found"),
+    [(13.2, [(0, 9000)]), (9.0, [(0, 6000), (6000, 9000)]), (6.5, THREE), (4.5, THREE), (None, THREE)],
+    ids=["du-ca-ba", "chi-mot-manh", "manh-qua-to", "da-du", "khong-ghi-so"],
+)
+def test_short_corridor_takes_back_unnamed_pieces_up_to_the_printed_area(
+    fake_clock: FakeClock, m2: float | None, found: list[tuple[float, float]]
+) -> None:
+    """Đoạn khép ngang chỗ hẹp không phải tường: ghép từng mảnh không tên tới khi đủ, không quá số ghi (tt046)."""
+    assert _join(_walls(fake_clock, _frame(9000, 1700)), [_seed(1500, 850, m2)]) == found
+
+
+def test_piece_behind_a_wall_or_with_a_name_is_not_taken(fake_clock: FakeClock) -> None:
+    """Trang có tường ở ranh, mảnh có tên riêng, hay không có trang để xem: giữ nguyên ba phòng."""
+    walls, hall = _walls(fake_clock, _frame(9000, 1700)), _seed(1500, 850, 13.2)
+    assert _join(walls, [hall], divider=300) == THREE
+    assert _join(walls, [hall, _seed(4500, 850, None)]) == THREE
+    assert _join(walls, [hall], page=False) == THREE
+
+
+def test_piece_a_hair_away_still_joins(fake_clock: FakeClock) -> None:
+    """Cạnh chung lệch 10 mm vẫn là hai phòng kề, hợp thành một đa giác liền (tt091)."""
+    assert _join(_walls(fake_clock, _frame(9000, 1700)), [_seed(1500, 850, 13.2)], slip=10) == [(0, 9000)]
+
+
+def test_room_with_two_names_is_left_alone(fake_clock: FakeClock) -> None:
+    """Phòng ôm hai nhãn: số ghi của một nhãn không nói gì về cả phòng."""
+    seeds = [_seed(800, 850, 13.2), _seed(2300, 850, None)]
+    assert _join(_walls(fake_clock, _frame(9000, 1700)), seeds) == THREE

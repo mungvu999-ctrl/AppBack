@@ -246,8 +246,11 @@ def round_corners(dark: Mask, walls: Sequence[WallPx], mm_per_px: float) -> tupl
     return [wall for wall in walls if not _inside(wall)], found
 
 
-def tie_ends(runs: Sequence[WallPx], walls: Sequence[WallPx]) -> list[WallPx]:
-    """`runs` (góc bo, lan can đọc bù) với các đầu tự do nối vào `walls`; gọi sau khi mọi lan can đã đọc xong."""
+def tie_ends(runs: Sequence[WallPx], walls: Sequence[WallPx], *, aligned: bool = False) -> list[WallPx]:
+    """`runs` (góc bo, lan can đọc bù) với các đầu tự do nối vào `walls`; gọi sau khi mọi lan can đã đọc xong.
+
+    `aligned`: cạnh rời cũng lấy tim tường nối tiếp; lệch tim thì bước khép khe dựng thêm tường song song chắn cửa.
+    """
     joints = Counter((p.x, p.y) for wall in runs for p in (wall.start, wall.end))
     moved: dict[_XY, _XY] = {}
     for wall in runs:
@@ -255,6 +258,6 @@ def tie_ends(runs: Sequence[WallPx], walls: Sequence[WallPx]) -> list[WallPx]:
         for tip, back in ((start, end), (end, start)):
             if joints[tip] == 1 and wall.sagitta_px == 0:
                 moved[tip], moved[back] = _tied(
-                    moved.get(tip, tip), moved.get(back, back), walls, follow=joints[back] > 1
+                    moved.get(tip, tip), moved.get(back, back), walls, follow=aligned or joints[back] > 1
                 )
     return [_placed(wall, moved) for wall in runs]

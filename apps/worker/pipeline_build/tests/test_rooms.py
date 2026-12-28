@@ -468,6 +468,38 @@ def test_outline_points_drops_closing_point_that_rounds_onto_the_first() -> None
     ]
 
 
+_SPIKES = {
+    "tt079": [(21030, 2948), (21134, 2948), (21134, 2195), (16058, 2195), (16058, 2653), (20864.086330935253, 2653),
+              (20893.26788475573, 2705.003025398028), (20900, 2717), (21114.050073665632, 3098.4482081990113),
+              (21134, 3134)],
+    "tt056": [(10096, 16278), (16067.525346981023, 16278), (16067.525346981023, 12900), (13648, 12900), (13682, 12963),
+              (13715, 13026), (13480, 13144), (13287, 13678), (13110, 13547), (13110, 13076), (12676, 12900),
+              (12912.727272727272, 12996), (10096, 12996)],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("ring", _SPIKES.values(), ids=_SPIKES.keys())
+def test_outline_points__spike_folded_by_rounding_is_cut_off(ring: list[tuple[float, float]]) -> None:
+    """Gai mảnh hợp lệ trước khi làm tròn, tự cắt sau đó → `union_all` với phòng bên ném `GEOSException`, hỏng cả
+    lượt dựng. Vành trả về phải hợp lệ và giữ nguyên diện tích phòng."""
+    polygon = shapely.Polygon(ring)
+    rounded = shapely.Polygon([(js_round(x), js_round(y)) for x, y in ring])
+    assert polygon.is_valid
+    assert not rounded.is_valid
+    outline = shapely.Polygon([(p.x, p.y) for p in _outline_points(polygon)])
+    assert outline.is_valid
+    assert outline.area == pytest.approx(polygon.area, rel=1e-3)
+
+
+def test_outline_points__neck_closed_by_rounding_keeps_the_larger_lobe() -> None:
+    """Cổ hẹp dưới 1 mm làm tròn thành một nét: `make_valid` trả `MultiPolygon` lồng trong `GeometryCollection`."""
+    ring = [(0, 0), (4000, 0), (4000, 1500), (6000, 1500.3), (6000, 0), (9000, 0), (9000, 3000), (6000, 3000),
+            (6000, 1500.45), (4000, 1500.4), (4000, 3000), (0, 3000)]  # fmt: skip
+    outline = shapely.Polygon([(p.x, p.y) for p in _outline_points(shapely.Polygon(ring))])
+    assert outline.is_valid
+    assert outline.area == pytest.approx(12e6, rel=1e-3)
+
+
 def _box(x0: float, y0: float, x1: float, y1: float) -> BoxPx:
     """Hộp px (ở `_IDENTITY` cũng là mm)."""
     return BoxPx(x_min=x0, y_min=y0, x_max=x1, y_max=y1)

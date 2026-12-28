@@ -7,7 +7,7 @@ import pytest
 from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.edge_rails import edge_rails
-from packages.ml_contracts.artifacts import PointPx, WallPx
+from packages.ml_contracts.artifacts import BoxPx, PointPx, WallPx
 
 MM: Final = 12.7
 
@@ -56,15 +56,47 @@ def test_rails_may_hold_each_other_up() -> None:
     assert edge_rails(ink, house, MM) == []
 
 
+def test_small_projecting_balcony_with_an_overrunning_front_is_read() -> None:
+    """Ban công nhỏ (bộ chung cư thực tế tt075): hông dày 76 mm dài 0,9 m, mặt trước vượt hông 0,35 m."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 580, 222, 450)
+    for x in (250, 445):
+        _rail(ink.T, x, 510, 589, 6)
+    house = (*HOUSE[:1], _wall(100, 100, 100, 500), _wall(700, 100, 700, 500), HOUSE[3])
+    assert len(edge_rails(ink, house, MM)) == 3
+
+
+def test_sliding_door_leaves_in_an_outer_wall_are_not_rails() -> None:
+    """Hai cánh lùa so le trong khe tường mặt ngoài (bộ thực tế tt013, tt060): thành tường thì chắn mất cửa."""
+    ink = np.zeros((900, 900), np.bool_)
+    walls = (*HOUSE[:1], _wall(100, 100, 100, 500), _wall(700, 100, 700, 500), _wall(100, 500, 300, 500),
+             _wall(500, 500, 700, 500))  # fmt: skip
+    _rail(ink, 492, 312, 410, 6)
+    assert len(edge_rails(ink, walls, MM)) == 0  # một cánh: chỉ tựa một đầu
+    _rail(ink, 500, 385, 488, 6)
+    assert edge_rails(ink, walls, MM) == []
+
+
+def test_worktop_facing_a_glazed_front_is_not_a_rail() -> None:
+    """Mép bàn bếp giữa hai tường bên, phía kia chỉ còn vách kính (tt093): hộp ô mở nói đó là trong nhà."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 595, 110, 690)
+    glazing = BoxPx(x_min=105, y_min=780, x_max=695, y_max=795)
+    assert edge_rails(ink, HOUSE, MM, [glazing]) == []
+    misread = BoxPx(x_min=105, y_min=585, x_max=695, y_max=610)
+    assert len(edge_rails(ink, HOUSE, MM, [misread])) == 1  # mô hình đọc chính lan can thành cửa sổ
+
+
 @pytest.mark.parametrize(
     ("rails", "why"),
     [
         (((300, 110, 690, 9),), "giữa nhà, hai phía đều có tường"),
         (((595, 250, 500, 9),), "hai đầu không tựa vào đâu"),
-        (((595, 110, 170, 9),), "ngắn hơn 1,1 m"),
-        (((595, 110, 690, 5),), "mỏng hơn 90 mm: kính"),
+        (((595, 110, 150, 9),), "ngắn hơn 0,6 m"),
+        (((595, 110, 690, 4),), "mỏng hơn 60 mm: kính"),
         (((595, 110, 690, 25),), "dày hơn 250 mm: bậc tam cấp"),
         (((595, 110, 690, 9), (607, 110, 690, 9)), "nhiều nét song song sát nhau: khung kính, bậc"),
+        (((525, 250, 500, 9),), "chạy sát dọc mặt ngoài tường: gạch chân chữ"),
         (((880, 110, 690, 9),), "ngoài khung nhà: thước tỉ lệ"),
     ],
 )

@@ -128,6 +128,14 @@ def test_rail_between_two_walls_is_tied_at_both_ends() -> None:
     assert (tied.start.x, tied.end.x, tied.start.y, tied.end.y) == (100, 400, 495, 495)
 
 
+def test_lone_rail_takes_the_axis_of_the_wall_it_continues_only_when_asked() -> None:
+    """Lan can rời lệch tim 8 px với mẩu tường nối tiếp (tt011): `aligned` thì về cùng tim, không thì giữ chỗ."""
+    left, stub, rail = _wall(100, 100, 100, 500, 18), _wall(400, 492, 460, 492, 24), _wall(110, 500, 391, 500, 6)
+    (loose,), (tied,) = tie_ends([rail], (left, stub)), tie_ends([rail], (left, stub), aligned=True)
+    assert (loose.start.y, loose.end.y) == (500, 500)
+    assert (tied.start.x, tied.start.y, tied.end.y) == (100, 492, 492)
+
+
 @pytest.mark.parametrize("flip", [1, -1], ids=["truoc", "sau"])
 @pytest.mark.parametrize("axis", [0, 1], ids=["mep_ngang", "mep_doc"])
 def test_corner_cut_by_the_page_edge_is_left_out(axis: int, flip: int) -> None:

@@ -1686,6 +1686,7 @@ _NOTED_SHARE = 0.8
 _NAME_LETTERS = 5
 """Chữ lạ trên dòng diện tích phải có ≥ 5 chữ cái mới là tên phòng: ký hiệu cửa "D3", cao độ, trục "A" thì không."""
 _LOGGIA_DOORS = 2
+"""Dải ngoài tường chạm từ ngần này cửa đi là ban công chung của hai phòng, không phải hành lang trước cửa nhà."""
 
 
 def _areas_noted(seeds: Sequence[RoomSeed]) -> bool:
@@ -1840,7 +1841,9 @@ def build_rooms(
     openings = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS])
     envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres, openings)
     signs = _room_signs(centres, detections, scaling) if _areas_noted(seeds) else None
-    doorways = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _DOOR_LABELS])
+    # Một cửa hay bị dò thành hai hộp chồng nhau: hợp lại rồi mới đếm.
+    door_boxes = shapely.union_all([_mm_box(d.box, scaling) for d in detections if d.label in _DOOR_LABELS])
+    doorways = shapely.STRtree(shapely.get_parts(door_boxes))
     if signs is not None:
         envelope = [item for item in envelope if _signed(item[0], signs, doorways)]
     # Lô gia nhỏ của đường bao theo chuẩn lô gia rìa: tên thắng đồ dò nhầm (ghế, chậu cây), không gộp vào phòng kề.

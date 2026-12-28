@@ -639,3 +639,30 @@ def test_settle__ground_floor_told_by_the_project_has_no_edge_rails() -> None:
     page = PageRaster(gray=plan.gray, walls=plan.mask)
     walls, _, _ = settle_openings(tuple(plan.walls), tuple(plan.boxes), [], page, MM, ground=True)
     assert list(walls) == plan.walls
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+@pytest.mark.parametrize("glass", [100, 24], ids=["o-kinh-dai", "o-kinh-gan-vuong"])
+def test_settle__sliding_door_between_two_windows_keeps_its_own_box(vertical: bool, glass: int) -> None:
+    """Cửa lùa liền hai ô kính trong một khe (tt095): ba ô riêng, cửa không bị bỏ cũng không nới trùm lên kính."""
+    plan = _plan()
+    _sides(plan, 250 - glass, 400 + glass)
+    for low, high in ((250 - glass, 250), (400, 400 + glass)):
+        plan.line(low, high, -HALF, -3, 3, HALF)
+        plan.box("window", low, high, 0.9)
+    _panels(plan, 250, 400)
+    plan.box("door", 250, 400, 0.77)
+    assert _row(plan.settle(vertical=vertical)[1]) == [
+        ("window", 250 - glass, 250),
+        ("door", 250, 400),
+        ("window", 400, 400 + glass),
+    ]
+
+
+@pytest.mark.parametrize(("confidence", "kept"), [(0.7, 1), (0.5, 0)])
+def test_settle__sliding_door_without_jambs_needs_confidence(confidence: float, kept: int) -> None:
+    """Hai tấm lùa so le không gặp má tường nào (tt041): hộp cửa đủ tin thì giữ, kém tin thì vẫn bỏ."""
+    plan = _plan()
+    _panels(plan, 250, 400)
+    plan.box("door", 250, 400, confidence)
+    assert len(_row(plan.settle()[1])) == kept

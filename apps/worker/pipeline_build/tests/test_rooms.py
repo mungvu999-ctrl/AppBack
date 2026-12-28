@@ -1500,6 +1500,7 @@ def _house(clock: FakeClock, dx: float, width: float, depth: float) -> list[Wall
         pytest.param(True, "window", 0, id="window-is-no-sign"),
         pytest.param(True, "door", 0, id="entrance-door-is-no-sign"),
         pytest.param(True, "two doors", 1, id="two-doors-touch-it"),
+        pytest.param(True, "door twice", 0, id="one-door-boxed-twice"),
         pytest.param(True, "chair", 1, id="furniture-inside"),
         pytest.param(True, "text", 1, id="text-inside"),
         pytest.param(False, None, 1, id="names-without-areas"),
@@ -1523,8 +1524,9 @@ def test_blank_strip_beside_a_plan_with_noted_areas_is_not_a_loggia(
                     confidence=0.9)
         for label in ("window", "door", "chair") if label == inside
     )  # fmt: skip
-    if inside == "two doors":
-        boxes = tuple(DetectionPx(label="door", box=_box(x, 1450, x + 900, 1550), confidence=0.9) for x in (1000, 7000))
+    if inside in ("two doors", "door twice"):
+        lefts = (1000, 7000) if inside == "two doors" else (1000, 1100)
+        boxes = tuple(DetectionPx(label="door", box=_box(x, 1450, x + 900, 1550), confidence=0.9) for x in lefts)
     rooms = build_rooms(walls, (), texts, detections=boxes, level_id=LEVEL_ID, scaling=_IDENTITY, clock=fake_clock,
                         dropped=Counter())  # fmt: skip
     assert len(_holding(rooms, 4500, 700)) == strips

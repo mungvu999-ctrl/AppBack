@@ -91,6 +91,11 @@ _TAG_AGREE: Final = 0.8
 """Chỉ tin nhãn khi trang có ≥ 4 nhãn cạnh ô mở và ≥ 80 % khớp loại mô hình đọc: bản vẽ khác quy ước không bị đổi."""
 _SURE: Final = 0.8
 """Hộp từ ngưỡng tin này trở lên giữ loại của mô hình dù nhãn bên cạnh nói khác (nhãn của ô kề)."""
+_SLIDE_SURE: Final = 0.6
+"""Hộp cửa đi đọc được hai tấm lùa so le thì tin từ ngưỡng này dù hai đầu không gặp má tường."""
+_ADJOIN_MM: Final = 500.0
+"""Hai hộp ô mở hở hay lấn nhau ≤ ngần này là hai ô liền nhau trong một khe: hộp hay ôm hụt mép (tt058 hở 420 mm).
+Khe cửa hẹp nhất 600 mm nên hai ô kính hai bên một cửa không bị coi là liền nhau."""
 _UNTAGGED_MIN: Final = 0.8
 _UNTAGGED_SNUG_MIN: Final = 0.6
 """Trang gắn nhãn mọi cửa: ô không nhãn, không cánh phải tin từ ngần này (OCR bỏ sót khoảng một phần tư số nhãn). Hộp
@@ -465,17 +470,48 @@ def _framed_gap(gap: _Band, walls: Sequence[_Band], reader: _Reader) -> bool:
     )
 
 
-def _settle_boxes(boxes: Sequence[tuple[_Band, DetectionPx]], walls: Sequence[_Band], reader: _Reader) -> list[_Hole]:
-    """Mỗi hộp: nới tới hai má tường, bỏ hộp nằm trên gạch chéo hay lơ lửng ngoài tường; hộp cùng khe gộp một."""
+def _sure_bands(detections: Sequence[DetectionPx]) -> list[_Band]:
+    """Dải của hộp ô mở đủ tin; ô kính gần vuông (tt095) không biết chạy hướng nào nên cho cả hai."""
+    found = []
+    for det in detections:
+        if det.label not in _OPENING_LABELS or det.confidence < _SLIDE_SURE:
+            continue
+        box, band = det.box, _box_band(det.box)
+        if band is not None:
+            found.append(band)
+        elif det.label == "window":
+            x, y = (box.x_min + box.x_max) / 2, (box.y_min + box.y_max) / 2
+            found.append(_Band(0, y, (box.y_max - box.y_min) / 2, box.x_min, box.x_max))
+            found.append(_Band(1, x, (box.x_max - box.x_min) / 2, box.y_min, box.y_max))
+    return found
+
+
+def _adjoins(other: _Band, band: _Band, mm_per_px: float) -> bool:
+    """`other` nối ngay vào một đầu `band`: hở hay lấn ≤ `_ADJOIN_MM`."""
+    return min(abs(other.high - band.low), abs(band.high - other.low)) * mm_per_px <= _ADJOIN_MM
+
+
+def _settle_boxes(
+    boxes: Sequence[tuple[_Band, DetectionPx]], sure: Sequence[_Band], walls: Sequence[_Band], reader: _Reader
+) -> list[_Hole]:
+    """Mỗi hộp: nới tới hai má tường, bỏ hộp nằm trên gạch chéo hay lơ lửng ngoài tường; hộp cùng khe gộp một.
+
+    `sure` (`_sure_bands`): hộp đủ tin đứng sát cạnh thì khe không nới trùm lên nó.
+    """
     holes: dict[int, _Hole] = {}
     for order, (band, det) in sorted(enumerate(boxes), key=lambda item: -item[1][1].confidence):
         hinged = det.label != "window" and reader.hinged(band)
         gap, near = _gap_of(reader, band)
         # Khe hai má mà hộp chỉ ôm một phần (`gap` khác `band`) vẫn là ô mở; một má và bên kia trống thì phải có nét.
-        framed = det.confidence >= _SURE and reader.rails(band) >= _GLASS_RAILS
+        # Cửa lùa giữa hai ô kính không chạm tường nào (tt095): hai tấm so le trong hộp là đủ.
+        slid = det.label != "window" and det.confidence >= _SLIDE_SURE and reader.sliding(band)
+        framed = slid or (det.confidence >= _SURE and reader.rails(band) >= _GLASS_RAILS)
         loose = (near == 0 and not framed) or (near == 1 and gap is band and reader.drawn(band) < _DRAWN_MIN)
         if not hinged and (loose or reader.hatched(band)):
             continue
+        # Khe có hộp khác đứng cạnh (cửa giữa hai ô kính) thì không nới trùm lên nó.
+        if any(_overlap(other, gap) > 0.5 and _adjoins(other, band, reader.mm_per_px) for other in sure):
+            gap = band
         grown = gap.length > band.length * _LOOSE
         fits = 0.5 * band.length <= gap.length <= _GAP_MAX_MM / reader.mm_per_px
         jambs = gap is not band and fits and not (grown and (hinged or not _framed_gap(gap, walls, reader)))
@@ -725,7 +761,7 @@ def settle_openings(
     dark = page.gray < _DARK_GRAY
     lines = PageRaster(gray=np.where(dark, 0, 255).astype(np.uint8), walls=page.walls)
     reader = _Reader(lines, dark, page.gray < _FAINT_GRAY, solid, mm_per_px)
-    holes = _settle_boxes(boxes, straight, reader)
+    holes = _settle_boxes(boxes, _sure_bands(detections), straight, reader)
     # Bộ cửa chính có ô kính hai bên: hộp kính nới ra cả khe, hộp cửa ở giữa mới nói đúng loại của khe.
     leaves = [next((det for det in detections if _door_inside(hole, det)), None) for hole in holes]
     holes = [

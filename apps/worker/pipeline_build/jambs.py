@@ -685,9 +685,9 @@ def _missed_walls(
     walls = (*without_filled(walls, found, mm_per_px), *found)
     dark = page.gray < _DARK_GRAY
     kept, corners = round_corners(dark, walls, mm_per_px)
-    rails = [] if ground else edge_rails(page.gray < _PEN_GRAY, (*kept, *corners), mm_per_px)
+    rails = [] if ground else edge_rails(page.gray < _PEN_GRAY, (*kept, *corners), mm_per_px, boxes)
     real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
-    return (*kept, *tie_ends(corners, (*real, *rails))), tie_ends(rails, real)
+    return (*kept, *tie_ends(corners, (*real, *rails))), tie_ends(rails, real, aligned=True)
 
 
 def settle_openings(

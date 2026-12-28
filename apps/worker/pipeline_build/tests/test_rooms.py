@@ -1509,8 +1509,8 @@ def test_blank_strip_beside_a_plan_with_noted_areas_is_not_a_loggia(
     noted: bool, inside: str | None, strips: int, fake_clock: FakeClock
 ) -> None:
     """Đầu tường nhà bên thò ra 1,5 m tạo dải ba mặt tường: tờ đã ghi diện tích từng phòng thì dải trống không là lô
-    gia (100 căn thực tế: 81 lô gia giả); có chữ hay đồ đạc thì giữ, một cửa vào nhà mở ra dải ấy thì không (tt006), hai cửa
-    thì giữ (tt044)."""
+    gia (100 căn thực tế: 81 lô gia giả); có chữ hay đồ đạc thì giữ, một cửa vào nhà mở ra dải ấy thì không (tt006),
+    hai cửa thì giữ (tt044)."""
     segments = [((x, 0), (x, 4500)) for x in (0, 9000)] + [((x, 1500), (x, 4500)) for x in (3000, 6000)]
     walls = _walls_of(fake_clock, [*segments, ((0, 1500), (9000, 1500)), ((0, 4500), (9000, 4500))])
     texts = [_text(f"PHONG NGU {i + 1}", 1500 + 3000 * i, 2800) for i in range(3)]

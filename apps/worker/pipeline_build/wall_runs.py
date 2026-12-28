@@ -291,7 +291,9 @@ def _pierced(
     pieces, moved = [], []
     for low, high in spans:
         wall_id = wall.id if (low, high) == lead else new_spatial_id("wall", clock)
-        start, end = (Point(x=js_round(origin.x + unit[0] * at), y=js_round(origin.y + unit[1] * at)) for at in (low, high))
+        start, end = (
+            Point(x=js_round(origin.x + unit[0] * at), y=js_round(origin.y + unit[1] * at)) for at in (low, high)
+        )
         held = [
             item.model_copy(update={"wall_id": wall_id, "offset_mm": max(0, math.floor(item.offset_mm - low))})
             for item in openings
@@ -316,7 +318,10 @@ def open_twin_walls(
         return layer, tuple(dimensions)
     ids = list(walls)
     lines = shapely.linestrings(
-        [[(w.centreline.start.x, w.centreline.start.y), (w.centreline.end.x, w.centreline.end.y)] for w in walls.values()]
+        [
+            [(w.centreline.start.x, w.centreline.start.y), (w.centreline.end.x, w.centreline.end.y)]
+            for w in walls.values()
+        ]
     )
     tree = shapely.STRtree(np.asarray(lines, dtype=object))
     thickest = max(wall.thickness_mm for wall in walls.values())
@@ -352,7 +357,13 @@ def open_twin_walls(
         for room in layer.rooms
     )
     dims = tuple(
-        dim.model_copy(update={"reference_ids": _renamed(dim.reference_ids, {key: new[0] for key, new in names.items() if key not in new})})
+        dim.model_copy(
+            update={
+                "reference_ids": _renamed(
+                    dim.reference_ids, {key: new[0] for key, new in names.items() if key not in new}
+                )
+            }
+        )
         for dim in dimensions
     )
     update = {

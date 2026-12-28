@@ -1693,8 +1693,8 @@ def _areas_noted(seeds: Sequence[RoomSeed]) -> bool:
 
 
 def _room_signs(centres: Sequence[Point], detections: Sequence[DetectionPx], scaling: Scaling) -> shapely.STRtree:
-    """Dấu hiệu có phòng: tâm chữ và hộp cửa đi, đồ đạc dò được; cửa sổ thì không, vì mặt ngoài nào cũng có."""
-    boxes = [_mm_box(d.box, scaling) for d in detections if d.label != "window"]
+    """Dấu hiệu có phòng: tâm chữ và tâm đồ đạc dò được. Cửa thì không: ngoài cửa vào nhà là hành lang chung."""
+    boxes = [_mm_box(d.box, scaling).centroid for d in detections if d.label not in _OPENING_LABELS]
     return shapely.STRtree([*(shapely.Point(_xy(c)) for c in centres), *boxes])
 
 

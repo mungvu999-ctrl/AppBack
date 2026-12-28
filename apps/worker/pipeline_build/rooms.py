@@ -29,7 +29,7 @@ from apps.worker.pipeline_build.constants import (
 from apps.worker.pipeline_build.geometry import Geoms, RoomCloser, Scaling, ink_rail
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
-from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, split_on_axes
+from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, join_unnamed, split_on_axes
 from packages.core.clock import Clock
 from packages.domain.rules_ai import LOW_CONFIDENCE_CAP
 from packages.domain.spatial import BoundingBox, Furniture, Point, Room, Wall, js_round, polygon_area_m2
@@ -115,7 +115,8 @@ _KITCHEN_RUN_MM = 2000
 _WARDROBE_MIN_MM = 900
 """Tủ áo có cạnh dài ngắn hơn không làm phòng ngủ: kệ/tủ nhỏ ở lô gia, phòng tắm."""
 
-_WET_LABELS = frozenset({"washing_machine", "sanitary_fixture", "shower"})
+_SANITARY_LABELS = frozenset({"sanitary_fixture", "shower"})
+_WET_LABELS = _SANITARY_LABELS | {"washing_machine"}
 """Phòng có máy giặt/thiết bị vệ sinh không thành phòng ngủ vì tủ áo."""
 
 _OUTSIDE_SHARE = 0.3
@@ -1680,6 +1681,9 @@ _FURNITURE_PULL: dict[RoomUsage, int] = {"livingRoom": 1, "bedroom": 1, "corrido
 """`RoomSeed.pull`: hai vùng cùng đúng số ghi thì phòng khách, phòng ngủ là vùng có bàn ghế, giường; lối đi thì không.
 Bếp không xét: bàn ăn thường nằm ở phòng ăn kề nó (can02 tầng 1)."""
 _FURNITURE_LABELS = frozenset({"bed", "wardrobe", "table", "chair"})
+_SURE_DOOR = 0.6
+"""Hộp ô mở tin từ mức này là thật (cửa lùa ra ban công hay bị dò thành cửa sổ); ô suy từ nét vẽ
+hay khe tường mang 0,5."""
 _NOTED_ROOMS = 3
 _NOTED_SHARE = 0.8
 """Tờ ghi diện tích từng phòng (`_areas_noted`): ≥ 3 phòng có tên và ≥ 80 % trong đó kèm số m²."""
@@ -1754,7 +1758,9 @@ def _plan_marks(
     stairs = [box.exterior.coords for label, box in boxes if label == "stair"]
     borders = [shapely.LineString(edge) for ring in stairs for edge in itertools.pairwise(ring)]
     things = [box.centroid for label, box in boxes if label in _FURNITURE_LABELS]
-    return PlanMarks(closers, borders, seeds, things, _axes_mm(axes, scaling))
+    doors = [_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS and d.confidence >= _SURE_DOOR]
+    wet = [box.centroid for label, box in boxes if label in _SANITARY_LABELS]
+    return PlanMarks(closers, borders, seeds, things, _axes_mm(axes, scaling), doors, wet)
 
 
 def _axes_mm(axes: Sequence[shapely.LineString], scaling: Scaling) -> list[shapely.LineString]:
@@ -1769,11 +1775,12 @@ def _fit_printed(
     page: PageRaster | None,
     scaling: Scaling,
 ) -> list[tuple[list[Point], float]]:
-    """Phòng (biên, m²) sau `fit_printed_areas` rồi `split_on_axes`; phòng không đổi giữ nguyên biên cũ."""
+    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes` rồi `join_unnamed`; phòng không đổi giữ biên cũ."""
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline, _ in kept]
     same = {id(polygon): item for polygon, item in zip(polygons, kept, strict=True)}
     fitted = fit_printed_areas(polygons, walls, marks, page=page, mm_per_px=scaling.build)
     fitted = split_on_axes(fitted, walls, marks, scaling.build)
+    fitted = join_unnamed(fitted, walls, marks, page=page, mm_per_px=scaling.build)
     return [same.get(id(polygon)) or _with_area(_outline_points(polygon)) for polygon in fitted]
 
 

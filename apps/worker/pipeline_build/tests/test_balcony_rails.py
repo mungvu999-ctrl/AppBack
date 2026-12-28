@@ -117,6 +117,23 @@ def test_hinged_door_gets_its_wall_but_no_second_door() -> None:
     assert balcony_rails(page > 0, walls, (), texts, MM, (swing,)) == (plain, [])
 
 
+def test_box_beside_the_gap_does_not_hide_the_missed_door() -> None:
+    """Hộp cửa chỉ lấn một góc của khe: khe vẫn được cửa, không thành tường kín (tt076)."""
+    page, walls, texts = _missed_door(closed=True)
+    aside = BoxPx(x_min=200, y_min=WALL - 100, x_max=290, y_max=WALL + 5)
+    assert len(balcony_rails(page > 0, walls, (), texts, MM, (aside,))[1]) == 1
+
+
+def test_court_with_rooms_all_round_gets_a_door_on_each_side() -> None:
+    """Sân trời quây kính giữa nhà: cả viền giáp phòng nên là một vòng kín, từng cạnh thành tường kèm cửa."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    _draw(page, (200, 300), (200, 450), (500, 450), (500, 300), (200, 300))
+    _draw(page, (60, 160), (60, 590), (640, 590), (640, 160), (60, 160))
+    texts = [*_label("4,5 m2"), _text("PHONG NGU", 350, 230)]
+    rails, doors = balcony_rails(page > 0, (), (), texts, MM)
+    assert (len(rails), len(doors)) == (4, 4)
+
+
 @pytest.mark.parametrize("turns", range(4))
 def test_balcony_cut_by_the_page_edge_keeps_its_rails(turns: int) -> None:
     """Lan can nằm đúng mép trang: viền nới nửa bề dày không được ra toạ độ âm hay thu về một điểm."""

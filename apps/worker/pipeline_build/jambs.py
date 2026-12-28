@@ -722,9 +722,9 @@ def _missed_walls(
 ) -> tuple[tuple[WallPx, ...], list[WallPx], list[DetectionPx]]:
     """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo; và lan can nét mảnh mép tầng trên;
     kèm cửa ban công mô hình không thấy (`balcony_rails`)."""
-    openings = [det.box for det in detections if det.label in _OPENING_LABELS]
-    boxes = [box for box in openings if _box_band(box)]
-    swings = [box for box in openings if not _box_band(box)]
+    openings = [det for det in detections if det.label in _OPENING_LABELS]
+    boxes = [det.box for det in openings if _box_band(det.box)]
+    swings = [det.box for det in openings if det.label != "window" and not _box_band(det.box)]
     found = lost_walls(solid, pen_ink(page, _FINE_PX), walls, boxes, mm_per_px)
     walls = (*without_filled(walls, found, mm_per_px), *found)
     dark = page.gray < _DARK_GRAY

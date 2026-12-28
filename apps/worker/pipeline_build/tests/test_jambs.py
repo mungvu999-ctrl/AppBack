@@ -694,9 +694,8 @@ def test_settle__named_balcony_gets_its_rails(ground: bool) -> None:
     assert len(walls) == len(plan.walls) + 3
 
 
-@pytest.mark.parametrize("plan", [_plan(), Plan()], ids=["du-o-mo", "it-o-mo"])
-def test_settle__missed_balcony_door_joins_the_detections(plan: Plan) -> None:
-    """Cửa ban công đọc bù ra tới kết quả ở cả hai đường: trang đo được cỡ nét, và trang không đủ ô mở để đo."""
+def _balcony_gap(plan: Plan) -> None:
+    """Phòng ngủ trên, ban công dưới, khe 1,6 m giữa hai khúc tường chỉ vẽ một nét."""
     for low, high in ((40, 270), (430, 660)):
         plan.solid(low, high)
         plan.walls.append(_wall(low, ROW, high, ROW))
@@ -708,5 +707,21 @@ def test_settle__missed_balcony_door_joins_the_detections(plan: Plan) -> None:
     plan.tag("BAN CONG", 350, 370)
     plan.tag("4,5 m2", 350, 386)
     plan.tag("PHONG NGU", 350, 220)
+
+
+@pytest.mark.parametrize("plan", [_plan(), Plan()], ids=["du-o-mo", "it-o-mo"])
+def test_settle__missed_balcony_door_joins_the_detections(plan: Plan) -> None:
+    """Cửa ban công đọc bù ra tới kết quả ở cả hai đường: trang đo được cỡ nét, và trang không đủ ô mở để đo."""
+    _balcony_gap(plan)
     doors = [det.box for det in plan.settle()[1] if det.label == "door"]
     assert [(box.x_min < 310, box.x_max > 390) for box in doors] == [(True, True)]
+
+
+@pytest.mark.parametrize(("label", "added"), [("door", 0), ("window", 1)])
+def test_settle__only_a_hinged_door_stands_for_the_balcony_door(label: Label, added: int) -> None:
+    """Hộp gần vuông của cửa mở quay phủ khe: không thêm cửa; hộp cửa sổ gần vuông thì không thay được cửa (tt076)."""
+    plan = Plan()
+    _balcony_gap(plan)
+    square = DetectionPx(label=label, box=_box(280, ROW - 130, 420, ROW + 5), confidence=0.9)
+    plan.boxes.append(square)
+    assert len([det for det in plan.settle()[1] if det != square]) == added

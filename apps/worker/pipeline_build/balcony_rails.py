@@ -78,7 +78,7 @@ def balcony_rails(
 
     `ink`: nét bút và tường; `boxes`: hộp ô mở dẹt trên tường. Viền ngăn ban công với một phòng có tên mà chưa có
     tường hay cửa nào là cửa lùa mô hình không thấy: thêm tường cho nó gắn vào kèm hộp cửa. `swings`: hộp gần vuông của
-    cửa mở quay; viền chạm hộp ấy chỉ thêm tường, vì cửa đã có.
+    cửa mở quay; cạnh bị hộp ấy phủ quá nửa chỉ thêm tường, vì cửa đã có.
     """
     names = [
         (text.box, match_room_label(text.text), note) for text, note in zip(texts, printed_areas(texts), strict=True)
@@ -109,6 +109,7 @@ def balcony_rails(
     )
     hinged = shapely.union_all([shapely.box(b.x_min, b.y_min, b.x_max, b.y_max).buffer(reach) for b in swings])
     sheet = shapely.box(0, 0, ink.shape[1], ink.shape[0])  # ban công bị mép trang cắt: viền dừng ở mép
+    shortest = _DOOR_MIN_MM / mm_per_px
     rails: list[WallPx] = []
     doors: list[DetectionPx] = []
     for box, m2 in notes:
@@ -123,14 +124,19 @@ def balcony_rails(
         rim = shapely.get_exterior_ring(shapely.orient_polygons(ring))
         for side in pairwise(shapely.get_coordinates(rim).tolist()):
             (inner if _indoors(cells, rooms, *side, reach) else outer).append(shapely.LineString(side))
-        for run in _runs(inner, house, _DOOR_MIN_MM / mm_per_px):
-            (x0, x1), (y0, y1) = (sorted(ends) for ends in zip(run.coords[0], run.coords[-1], strict=True))
-            if min(x1 - x0, y1 - y0) <= _BEND_MM / mm_per_px:  # hộp cửa chỉ đứng ngang hay dọc
+        # Xét từng cạnh thẳng: ban công bốn phía là phòng thì cả viền là một vòng, hai đầu mút trùng nhau.
+        for run in _runs(inner, house, shortest):
+            for start, end in pairwise(run.simplify(_BEND_MM / mm_per_px).coords):
+                (x0, x1), (y0, y1) = (sorted(ends) for ends in zip(start, end, strict=True))
+                # Hộp cửa chỉ đứng ngang hay dọc.
+                if min(x1 - x0, y1 - y0) > _BEND_MM / mm_per_px or math.dist(start, end) < shortest:
+                    continue
                 pad_x, pad_y = (0.0, half) if x1 - x0 > y1 - y0 else (half, 0.0)
                 door = BoxPx(x_min=max(0.0, x0 - pad_x), y_min=max(0.0, y0 - pad_y), x_max=x1 + pad_x, y_max=y1 + pad_y)
-                if not run.intersects(hinged):
+                edge = shapely.LineString([start, end])
+                if edge.intersection(hinged).length <= edge.length / 2:
                     doors.append(DetectionPx(label="door", box=door, confidence=_CONFIDENCE))
-                rails.append(_rail(run.coords[0], run.coords[-1], mm_per_px))
+                rails.append(_rail(start, end, mm_per_px))
         for run in _runs(outer, house, _RUN_MIN_MM / mm_per_px):
             points = list(run.coords)
             if not run.is_closed:  # hai đầu bị cắt cách thân tường `_REACH_MM`: kéo trả lại

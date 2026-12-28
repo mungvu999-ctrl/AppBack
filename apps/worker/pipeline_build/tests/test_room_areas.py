@@ -4,7 +4,7 @@ Mặt bằng dựng tay, mm; tường dày 200 nên thông thủy một ô khép
 """
 
 from collections.abc import Sequence
-from itertools import pairwise
+from itertools import pairwise, permutations
 
 import numpy as np
 import pytest
@@ -134,6 +134,38 @@ def test_strip_with_one_label_unprinted_is_not_guessed(fake_clock: FakeClock) ->
     walls = _walls(fake_clock, _frame(12200, 4200))
     seeds = [_seed(2000, 2000, 20.0), _seed(6500, 2000, None), _seed(10500, 2000, 16.0)]
     assert _fit(walls, [shapely.box(0, 0, 12200, 4200)], seeds) == [(0, 0, 12200, 4200)]
+
+
+_KITCHEN_STUB: Line = ((4000, 0), (4000, 500))
+_OPEN_PLAN = (0, 0, 8000, 6000)
+_KITCHEN = [(0, 0, 4000, 3000), (0, 0, 8000, 6000)]
+
+
+@pytest.mark.parametrize(
+    ("living", "expected"),
+    [
+        pytest.param(33.9, _KITCHEN, id="tong-dung"),
+        pytest.param(35.9, _KITCHEN, id="hut-4-phan-tram"),
+        pytest.param(39.0, [_OPEN_PLAN], id="hut-10-phan-tram"),
+        pytest.param(31.0, [_OPEN_PLAN], id="thua-7-phan-tram"),
+        pytest.param(None, [_OPEN_PLAN], id="khach-khong-ghi-so"),
+    ],
+)
+def test_open_kitchen_in_a_corner_needs_the_areas_to_sum_up(
+    fake_clock: FakeClock, living: float | None, expected: list[tuple[int, int, int, int]]
+) -> None:
+    """Bếp mở một góc phòng khách, chỉ có tường cụt 0,5 m: tổng số ghi đúng cả vùng thì cạnh kia suy từ số ghi."""
+    walls = _walls(fake_clock, [*_frame(8000, 6000), _KITCHEN_STUB])
+    seeds = [_seed(6000, 4500, living), _seed(1800, 1500, 11.3)]
+    assert _fit(walls, [shapely.box(*_OPEN_PLAN)], seeds) == expected
+
+
+def test_smallest_area_of_an_open_plan_is_placed_first(fake_clock: FakeClock) -> None:
+    """Khách, sảnh, bếp chung một vùng: sảnh xét trước thì ranh lệch 0,2 m vào bếp, nên số nhỏ nhất được đặt trước."""
+    walls = _walls(fake_clock, [*_frame(8000, 6000), ((3000, 0), (3000, 500)), ((4000, 6000), (4000, 5500))])
+    seeds = [_seed(6800, 3000, 28.9), _seed(2000, 4750, 9.3), _seed(1500, 1250, 6.9)]
+    for order in permutations(seeds):
+        assert (0, 0, 3000, 2500) in _fit(walls, [shapely.box(*_OPEN_PLAN)], order)
 
 
 def _page_with_line(x_px: int | None) -> PageRaster:

@@ -585,7 +585,8 @@ def _to_centrelines(region: shapely.Polygon, plan: _Plan) -> shapely.Polygon:
     lines = [line for line in plan.centrelines if line.intersects(far)]
     corners = shapely.points(shapely.get_coordinates(near.exterior.simplify(_RAIL_HALF_MM)))
     # Ngăn các cạnh với nhau ở góc: hở một cạnh thì các cạnh khác vẫn tới tim tường.
-    edges = shapely.union_all([near.exterior, far.exterior, *lines, *shapely.shortest_line(corners, far.exterior)])
+    cuts = shapely.union_all(shapely.shortest_line(corners, far.exterior))
+    edges = shapely.union_all([near.exterior, far.exterior, *lines, cuts])
     cells = shapely.get_parts(shapely.polygonize(list(shapely.get_parts(edges))))
     # Ô giữa mép nền và tim tường không chạm vòng ngoài; ô chạm là phần bên kia tường.
     inner = [cell for cell in cells if near.contains(cell.representative_point()) or not cell.intersects(far.exterior)]

@@ -7,8 +7,9 @@ import cv2
 import numpy as np
 import pytest
 
-from apps.worker.pipeline_build.balcony_rails import balcony_rails
-from packages.ml_contracts.artifacts import BoxPx, PointPx, TextPx, WallPx
+from apps.worker.pipeline_build.balcony_rails import balcony_rails, balcony_regions
+from apps.worker.pipeline_build.residual import PageRaster
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
 
 SIZE = 700
 MM = 10.0
@@ -183,3 +184,44 @@ def test_known_opening_is_neither_rail_nor_new_door() -> None:
     box = BoxPx(x_min=270, y_min=WALL - HALF, x_max=430, y_max=WALL + HALF)
     rails, doors = balcony_rails(page > 0, walls, (box,), _label("4,1 m2"), MM)
     assert (len(rails), doors) == (3, [])
+
+
+def _regions(name: str, m2: str, *boxes: BoxPx, pen: int = 100) -> list[tuple[int, ...]]:
+    """Hộp bao (dm) các nền ban công của trang có viền `RECT` xám `pen` và cửa `boxes` cắt qua tường nhà."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    _house(page, (100, 260), (400, 600))
+    walls = page > 0
+    _draw(page, *RECT)
+    raster = PageRaster(gray=np.where(page > 0, pen, 255).astype(np.uint8), walls=walls)
+    found = [DetectionPx(label="double_door", box=box, confidence=0.9) for box in boxes]
+    texts = [_text(name, 350, 370), _text(m2, 350, 388)]
+    return [tuple(round(v / 100) for v in region.bounds) for region in balcony_regions(raster, found, texts, MM)]
+
+
+DOOR = BoxPx(x_min=255, y_min=290, x_max=405, y_max=310)
+
+
+def test_balcony_floor_is_read_in_millimetres_up_to_its_outline() -> None:
+    assert _regions("BAN CONG", "4,1 m2", DOOR) == [(20, 31, 50, 45)]
+
+
+def test_balcony_floor_needs_a_name_a_fitting_area_and_a_closed_outline() -> None:
+    """Số lệch, tên phòng khác, nét quá nhạt, khe cửa không có hộp hay hộp vuông của cánh mở: không đọc."""
+    swing = BoxPx(x_min=255, y_min=230, x_max=405, y_max=380)
+    assert _regions("BAN CONG", "9,2 m2", DOOR) == []
+    assert _regions("PHONG NGU", "4,1 m2", DOOR) == []
+    assert _regions("BAN CONG", "4,1 m2", DOOR, pen=200) == []
+    assert _regions("BAN CONG", "4,1 m2") == []
+    assert _regions("BAN CONG", "4,1 m2", swing) == []
+
+
+def test_swing_door_box_over_the_balcony_does_not_cut_its_floor() -> None:
+    """Hộp gần vuông ôm cả cung cánh mở ra ban công: nền dưới cánh vẫn là ban công."""
+    swing = BoxPx(x_min=205, y_min=305, x_max=285, y_max=385)
+    assert _regions("BAN CONG", "4,1 m2", DOOR, swing) == [(20, 31, 50, 45)]
+
+
+def test_balcony_floor_needs_a_page_that_matches_its_wall_mask() -> None:
+    page = PageRaster(gray=np.full((9, 9), 255, np.uint8), walls=np.zeros((9, 8), np.bool_))
+    assert balcony_regions(None, (), _label("4,1 m2"), MM) == []
+    assert balcony_regions(page, (), _label("4,1 m2"), MM) == []

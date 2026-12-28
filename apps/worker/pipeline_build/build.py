@@ -21,6 +21,7 @@ import shapely
 from shapely import STRtree
 
 from apps.worker.pipeline_build.arcs import explode_arcs, join_arcs
+from apps.worker.pipeline_build.balcony_rails import balcony_regions
 from apps.worker.pipeline_build.clusters import Box, grow_region, wall_clusters
 from apps.worker.pipeline_build.columns import add_columns
 from apps.worker.pipeline_build.constants import DROPPED_KEYS
@@ -966,6 +967,7 @@ def _assembled(
         closers_out=closers,
         page=context.page,
         axes=context.axes,
+        balconies=balcony_regions(context.scan, context.detections, context.texts, scaling.build) if trusted else (),
         **shared,
     )
     joined, rooms = join_arcs(wall_set, rooms, context.arc_of)

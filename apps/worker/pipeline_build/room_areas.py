@@ -92,6 +92,14 @@ _EDGE_BAND_MM: Final = 75.0
 _PASSAGE: Final = 0.4
 """Lối thông hở ≥ 40 % cạnh chung; cửa trên vách ngăn chỉ hở một phần ba (ch-12: phòng tắm không ghi tên, 0,34)."""
 
+_RIM_MM: Final = 300.0
+"""Tim tường quanh nền ban công cách mép nền ≤ 300 mm (nửa tường nhà dày nhất, cộng nét vẽ)."""
+_RAIL_HALF_MM: Final = 50.0
+_REGION_SLACK: Final = 0.12
+"""Phòng phủ thiếu nền ban công quá ngần này là phòng bị cắt."""
+_REGION_SLIVER: Final = 0.05
+"""Phòng thứ hai chiếm quá ngần này của nền là mảnh của ban công, không phải sai lệch mép tường."""
+
 _CRUMB_MM: Final = 400.0
 """Phần thừa < `MIN_ROOM_AREA_M2` chỉ được bỏ khi hẹp hơn 400 mm (dải dư ngoài tim tường), không thì vùng không nhận."""
 
@@ -546,6 +554,43 @@ def _refit(
     domain = _domain(plan, around, seed, m2, whole=summed)
     shape = _fit_lines(domain) or _fit_area(domain)
     return None if shape is None else _carved(rooms, shape, plan)
+
+
+def settle_balconies(
+    rooms: Sequence[shapely.Polygon],
+    walls: Sequence[Wall],
+    marks: PlanMarks,
+    regions: Sequence[shapely.Polygon],
+) -> list[shapely.Polygon]:
+    """Nền ban công đọc được trên trang (`balcony_regions`, mm) chưa thành đúng một phòng thì dựng lại từ nền ấy.
+
+    Mép tường kéo dài hay vách ảo cắt ban công làm đôi thì mảnh không tên bị bỏ (tt007, tt080), còn `_refit` cắt bớt
+    khi thông thủy lệch số ghi (tt046). Phòng không đổi giữ nguyên đối tượng.
+    """
+    settled = list(rooms)
+    if not regions or not walls:
+        return settled
+    plan = _plan(walls, marks, None, 1.0)
+    for region in regions:
+        owners = [room for room in settled if room.intersection(region).area > _REGION_SLIVER * region.area]
+        if len(owners) == 1 and region.difference(owners[0]).area <= _REGION_SLACK * region.area:
+            continue
+        settled = _carved(settled, _to_centrelines(region, plan), plan)
+    return settled
+
+
+def _to_centrelines(region: shapely.Polygon, plan: _Plan) -> shapely.Polygon:
+    """`region` nới ra tới tim tường quanh nó; chỗ tường hở thì chỉ nới `_RAIL_HALF_MM`."""
+    near, far = (region.buffer(mm, join_style="mitre") for mm in (_RAIL_HALF_MM, _RIM_MM))
+    lines = [line for line in plan.centrelines if line.intersects(far)]
+    corners = shapely.points(shapely.get_coordinates(near.exterior.simplify(_RAIL_HALF_MM)))
+    # Ngăn các cạnh với nhau ở góc: hở một cạnh thì các cạnh khác vẫn tới tim tường.
+    edges = shapely.union_all([near.exterior, far.exterior, *lines, *shapely.shortest_line(corners, far.exterior)])
+    cells = shapely.get_parts(shapely.polygonize(list(shapely.get_parts(edges))))
+    # Ô giữa mép nền và tim tường không chạm vòng ngoài; ô chạm là phần bên kia tường.
+    inner = [cell for cell in cells if near.contains(cell.representative_point()) or not cell.intersects(far.exterior)]
+    shape = _part_at(shapely.union_all([near, *inner], grid_size=1.0), region.representative_point())
+    return near if shape is None else shapely.Polygon(shape.exterior)
 
 
 def join_unnamed(

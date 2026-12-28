@@ -65,6 +65,36 @@ def test_vertical_name_does_not_reach_a_far_note() -> None:
     assert printed_areas([hall, _text("S = 17,9 m²", 0, 430)])[0] is None
 
 
+def _upright(text: str, x: float, y: float, height: float = 100) -> TextPx:
+    """Chữ viết dọc rộng 20 px, góc trên trái `(x, y)`."""
+    return TextPx(text=text, box=BoxPx(x_min=x, y_min=y, x_max=x + 20, y_max=y + height), confidence=0.9, span_px=None)
+
+
+@pytest.mark.parametrize(
+    ("note", "found"),
+    [
+        (_upright("5,2 m²", 125, 10, 70), True),
+        (_upright("5,2 m²", 75, 10, 70), True),
+        (_upright("5,2 m²", 200, 10, 70), False),
+        (_upright("5,2 m²", 125, 160, 70), False),
+        (_text("5,2 m²", 125, 40, 70), False),
+    ],
+    ids=["ben-phai", "ben-trai", "xa", "lech-doc", "so-nam-ngang"],
+)
+def test_vertical_name_takes_the_vertical_note_beside_it(note: TextPx, found: bool) -> None:
+    """Tên ban công viết dọc, dòng diện tích cũng dọc nằm sát bên phải hay bên trái."""
+    assert printed_areas([_upright("BAN CONG", 100, 0), note])[0] == ((5.2, note.box) if found else None)
+
+
+def test_vertical_name_takes_the_nearest_of_two_notes() -> None:
+    near, far = _upright("5,2 m²", 124, 10, 70), _upright("7,1 m²", 70, 10, 70)
+    assert printed_areas([_upright("BAN CONG", 100, 0), far, near])[0] == (5.2, near.box)
+
+
+def test_horizontal_name_ignores_a_vertical_note_beside_it() -> None:
+    assert printed_areas([_text("BAN CONG", 0, 40), _upright("5,2 m²", 105, 10, 70)])[0] is None
+
+
 def test_lost_comma_is_restored_only_on_a_sheet_of_decimals() -> None:
     """Số 248 là 24,8 khi mọi dòng khác có số lẻ; tờ có số tròn hai chữ số hay chỉ có số tròn thì để nguyên."""
     names = [_text("PHONG KHACH", 0, 100), _text("BEP", 400, 100)]

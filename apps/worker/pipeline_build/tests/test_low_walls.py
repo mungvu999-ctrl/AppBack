@@ -447,6 +447,81 @@ def test_apartment_loggia_front_is_low_only_when_thin_and_drawn_unlike_a_wall(
     assert len(built.openings) == len(openings)
 
 
+def _balcony(
+    strokes: Sequence[int], opening: str | None = None, *, solid_to: int = 0, beyond: Sequence[Wall] = ()
+) -> SpatialLayer:
+    """Căn hộ tường tô đặc có ban công; cạnh ngoài dày 220 vẽ bằng các nét dọc 20 mm cách tim `strokes` mm.
+
+    `solid_to`: cạnh ngoài tô đặc từ x = 0 tới đó; `beyond`: tường nằm ngoài ban công."""
+    front = _wall("DUOI", (0, 7000), (6000, 7000), opening_ids=(f"D-{1:0>14}",) if opening else ())
+    lines = [_wall("NET", (0, 7000 + at), (6000, 7000 + at), thick=20) for at in strokes]
+    body = [_wall("DAC", (0, 7000), (solid_to, 7000))] if solid_to else []
+    page = _page((), (*_HOUSE[:4], *lines, *body, *beyond))
+    openings = [_opening("1", "DUOI", 2500, opening)] if opening else []
+    layer = _layer(_yard("ban công", "loggia"), (*_HOUSE[:4], front, *beyond), openings)
+    return _settle(layer, [_text("BAN CÔNG", (3000, 5500))], page, storey=_FLAT)
+
+
+_RAIL = (-100, 100)
+
+
+@pytest.mark.parametrize(
+    ("strokes", "opening", "low"),
+    [
+        pytest.param(_RAIL, None, True, id="hai-net"),
+        pytest.param(_RAIL, "window", True, id="doc-nham-cua-so"),
+        pytest.param(_RAIL, "door", True, id="doc-nham-cua-di"),
+        pytest.param((100,), None, True, id="cham-mot-net"),
+        pytest.param((-100, -40, 40, 100), "window", False, id="kinh-bon-net"),
+        pytest.param(range(-100, 101, 10), None, False, id="tuong-dac"),
+        pytest.param(range(20, 171, 10), None, False, id="mep-tuong-dac"),
+    ],
+)
+def test_two_empty_lines_around_a_named_balcony_are_a_railing(
+    strokes: Sequence[int], opening: str | None, low: bool
+) -> None:
+    """Lan can dày như tường nhà vẫn thấp khi chỉ là hai nét; cửa máy đọc nhầm trên nó bị bỏ, cửa kính thật thì giữ."""
+    built = _balcony(strokes, opening)
+    assert _heights(built)["DUOI"] == (RAILING_MM if low else DEFAULT_WALL_HEIGHT_MM)
+    assert len(built.openings) == (0 if low or opening is None else 1)
+
+
+def test_solid_part_of_a_balcony_edge_stays_tall() -> None:
+    """Nửa đầu cạnh ngoài tô đặc là tường, nửa sau hai nét là lan can: cắt ở chỗ đổi nét."""
+    built = _balcony(_RAIL, solid_to=3000)
+    edge = sorted(
+        (_span(wall), wall.height_mm) for wall in built.walls if _span(wall)[0][1] == _span(wall)[1][1] == 7000
+    )
+    assert [height for _, height in edge] == [DEFAULT_WALL_HEIGHT_MM, RAILING_MM]
+    assert edge[0][0][1][0] == pytest.approx(3000, abs=200)
+
+
+@pytest.mark.parametrize(("opening", "kept"), [("door", 1), ("window", 0)])
+def test_door_with_house_walls_beyond_is_not_on_a_railing(opening: str, kept: int) -> None:
+    """Cửa lùa thật cũng hai nét: sau nó còn tường của phòng chưa khép được (tt073, tt094) thì giữ cả tường lẫn cửa."""
+    built = _balcony(_RAIL, opening, beyond=[_wall("XA", (0, 11000), (6000, 11000))])
+    assert len(built.openings) == kept
+    hosts = {item.wall_id for item in built.openings}
+    assert all(wall.height_mm == DEFAULT_WALL_HEIGHT_MM for wall in built.walls if wall.id in hosts)
+
+
+def test_balcony_edge_facing_a_closed_pocket_stays_tall() -> None:
+    """Bên kia cạnh ban công là khoảng bị tường vây kín mà chưa thành phòng: không phải ngoài trời, giữ cao."""
+    pocket = [
+        _wall("XT", (0, 7000), (0, 11500)),
+        _wall("XP", (6000, 7000), (6000, 11500)),
+        _wall("XD", (0, 11500), (6000, 11500)),
+    ]
+    assert _heights(_balcony(_RAIL, beyond=pocket))["DUOI"] == DEFAULT_WALL_HEIGHT_MM
+
+
+def test_two_lines_prove_nothing_when_house_walls_are_hollow_too() -> None:
+    """Tường nhà cũng vẽ rỗng: hai nét quanh ban công có thể là tường, giữ cao."""
+    page = _page((), [_wall("NET", (0, 7000 + at), (6000, 7000 + at), thick=20) for at in _RAIL])
+    built = _settle(_layer(_yard("ban công", "loggia")), [_text("BAN CÔNG", (3000, 5500))], page, storey=_FLAT)
+    assert _heights(built)["DUOI"] == DEFAULT_WALL_HEIGHT_MM
+
+
 def test_apartment_scraps_in_a_shaft_and_unnamed_rooms_stay_tall() -> None:
     """Căn hộ: mảnh mỏng không giáp phòng nào (hộp kỹ thuật) và tường quanh phòng chưa rõ tên không là lan can."""
     scrap = _wall("MANH", (6500, 1000), (7200, 1000), thick=60)

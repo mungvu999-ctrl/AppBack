@@ -666,3 +666,62 @@ def test_settle__sliding_door_without_jambs_needs_confidence(confidence: float, 
     _panels(plan, 250, 400)
     plan.box("door", 250, 400, confidence)
     assert len(_row(plan.settle()[1])) == kept
+
+
+def test_settle__short_sure_box_still_grows_to_its_jambs() -> None:
+    """Hộp 450 mm tin cao trong khe 900: nó không phải "hộp đứng cạnh" của chính nó, vẫn nới tới hai má."""
+    plan = _plan()
+    _sides(plan, 200, 290)
+    _panels(plan, 200, 290)
+    plan.box("door", 222, 267, 0.9)
+    ((label, low, high),) = _row(plan.settle()[1])
+    assert (label, abs(low - 200) <= 2, abs(high - 290) <= 2) == ("door", True, True)
+
+
+@pytest.mark.parametrize("ground", [False, True])
+def test_settle__named_balcony_gets_its_rails(ground: bool) -> None:
+    """Ban công có tên và số m² được lan can cả khi tầng bị xếp là tầng trệt (ở đó `edge_rails` không chạy)."""
+    plan = _plan()
+    plan.solid(40, 660)
+    plan.walls.append(_wall(40, ROW, 660, ROW))
+    for x in (200, 500):
+        plan.gray[ROW:451, x] = 0
+    plan.line(200, 500, 0, y=450)
+    plan.tag("BAN CONG", 350, 370)
+    plan.tag("4,1 m2", 350, 386)
+    page = PageRaster(gray=plan.gray, walls=plan.mask)
+    walls, _, _ = settle_openings(tuple(plan.walls), tuple(plan.boxes), plan.texts, page, MM, ground=ground)
+    assert len(walls) == len(plan.walls) + 3
+
+
+def _balcony_gap(plan: Plan) -> None:
+    """Phòng ngủ trên, ban công dưới, khe 1,6 m giữa hai khúc tường chỉ vẽ một nét."""
+    for low, high in ((40, 270), (430, 660)):
+        plan.solid(low, high)
+        plan.walls.append(_wall(low, ROW, high, ROW))
+    plan.line(270, 430, 0)
+    for x, top, bottom in ((200, ROW, 450), (500, ROW, 450), (40, 150, ROW), (660, 150, ROW)):
+        plan.gray[top : bottom + 1, x] = 0
+    plan.line(200, 500, 0, y=450)
+    plan.line(40, 660, 0, y=150)
+    plan.tag("BAN CONG", 350, 370)
+    plan.tag("4,5 m2", 350, 386)
+    plan.tag("PHONG NGU", 350, 220)
+
+
+@pytest.mark.parametrize("plan", [_plan(), Plan()], ids=["du-o-mo", "it-o-mo"])
+def test_settle__missed_balcony_door_joins_the_detections(plan: Plan) -> None:
+    """Cửa ban công đọc bù ra tới kết quả ở cả hai đường: trang đo được cỡ nét, và trang không đủ ô mở để đo."""
+    _balcony_gap(plan)
+    doors = [det.box for det in plan.settle()[1] if det.label == "door"]
+    assert [(box.x_min < 310, box.x_max > 390) for box in doors] == [(True, True)]
+
+
+@pytest.mark.parametrize(("label", "added"), [("door", 0), ("window", 1)])
+def test_settle__only_a_hinged_door_stands_for_the_balcony_door(label: Label, added: int) -> None:
+    """Hộp gần vuông của cửa mở quay phủ khe: không thêm cửa; hộp cửa sổ gần vuông thì không thay được cửa (tt076)."""
+    plan = Plan()
+    _balcony_gap(plan)
+    square = DetectionPx(label=label, box=_box(280, ROW - 130, 420, ROW + 5), confidence=0.9)
+    plan.boxes.append(square)
+    assert len([det for det in plan.settle()[1] if det != square]) == added

@@ -2,8 +2,10 @@
 
 from typing import Any
 
+from apps.worker.pipeline_build.tests.helpers import build_wrapped
 from apps.worker.pipeline_build.wall_runs import merge_wall_runs, open_twin_walls
 from packages.domain.spatial import Dimension, Opening, Point, Room, Segment, SpatialLayer, Wall
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, WallPx
 from packages.testing.fixtures.clock import FakeClock
 
 _LEVEL = "L-LEVEL00000000001"
@@ -239,3 +241,20 @@ def test_walls_that_are_not_twins_stay_whole(fake_clock: FakeClock) -> None:
         _twins(_wall(1, (0, 0), (6000, 0), 200, opening_ids=(own.id,)), own),
     ):
         assert open_twin_walls(layer, (), fake_clock) == (layer, ())
+
+
+def test_built_layer_has_no_wall_across_a_door(fake_clock: FakeClock) -> None:
+    """Qua `build_layer`: hai tường cách tim 120 mm, hộp cửa ôm cả hai → tường nào cũng hở ở giữa cửa (tt042)."""
+
+    def wall(y: int) -> WallPx:
+        """Tường ngang dày 100 mm ở 10 mm/px."""
+        return WallPx(start=PointPx(x=100, y=y), end=PointPx(x=600, y=y), thickness_px=10, confidence=0.9)
+
+    door = DetectionPx(label="door", box=BoxPx(x_min=300, y_min=294, x_max=390, y_max=318), confidence=0.9)
+    layer = build_wrapped(
+        walls=(wall(300), wall(312)), detections=(door,), width_px=700, height_px=700, clock=fake_clock
+    ).layer
+    host = layer.openings[0].wall_id
+    spans = [sorted((w.centreline.start.x, w.centreline.end.x)) for w in layer.walls if w.id != host]
+    assert spans
+    assert not any(low < 3450 < high for low, high in spans)

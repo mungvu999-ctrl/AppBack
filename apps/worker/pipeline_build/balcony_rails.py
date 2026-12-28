@@ -67,12 +67,18 @@ def _indoors(cells: NDArray[np.int32], rooms: frozenset[int], start: _XY, end: _
 
 
 def balcony_rails(
-    ink: Mask, walls: Sequence[WallPx], boxes: Sequence[BoxPx], texts: Sequence[TextPx], mm_per_px: float
+    ink: Mask,
+    walls: Sequence[WallPx],
+    boxes: Sequence[BoxPx],
+    texts: Sequence[TextPx],
+    mm_per_px: float,
+    swings: Sequence[BoxPx] = (),
 ) -> tuple[list[WallPx], list[DetectionPx]]:
     """(Lan can, cửa bị bỏ sót) quanh mỗi ban công có tên kèm số m².
 
     `ink`: nét bút và tường; `boxes`: hộp ô mở dẹt trên tường. Viền ngăn ban công với một phòng có tên mà chưa có
-    tường hay cửa nào là cửa lùa mô hình không thấy: thêm tường cho nó gắn vào kèm hộp cửa.
+    tường hay cửa nào là cửa lùa mô hình không thấy: thêm tường cho nó gắn vào kèm hộp cửa. `swings`: hộp gần vuông của
+    cửa mở quay; viền chạm hộp ấy chỉ thêm tường, vì cửa đã có.
     """
     names = [
         (text.box, match_room_label(text.text), note) for text, note in zip(texts, printed_areas(texts), strict=True)
@@ -101,6 +107,8 @@ def balcony_rails(
         ]
         + [shapely.box(b.x_min, b.y_min, b.x_max, b.y_max).buffer(reach) for b in boxes]
     )
+    hinged = shapely.union_all([shapely.box(b.x_min, b.y_min, b.x_max, b.y_max).buffer(reach) for b in swings])
+    sheet = shapely.box(0, 0, ink.shape[1], ink.shape[0])  # ban công bị mép trang cắt: viền dừng ở mép
     rails: list[WallPx] = []
     doors: list[DetectionPx] = []
     for box, m2 in notes:
@@ -109,7 +117,7 @@ def balcony_rails(
         if cell is None or abs(cell.area * (mm_per_px / 1000) ** 2 - m2) > _AREA_SLACK * m2:
             continue
         half = _THICK_MM / 2 / mm_per_px
-        ring = cell.simplify(_BEND_MM / mm_per_px).buffer(half, join_style="mitre")
+        ring = cell.simplify(_BEND_MM / mm_per_px).buffer(half, join_style="mitre").intersection(sheet)
         outer: list[shapely.LineString] = []
         inner: list[shapely.LineString] = []
         for side in pairwise(shapely.orient_polygons(ring).exterior.coords):
@@ -119,7 +127,8 @@ def balcony_rails(
             if min(x1 - x0, y1 - y0) <= _BEND_MM / mm_per_px:  # hộp cửa chỉ đứng ngang hay dọc
                 pad_x, pad_y = (0.0, half) if x1 - x0 > y1 - y0 else (half, 0.0)
                 door = BoxPx(x_min=max(0.0, x0 - pad_x), y_min=max(0.0, y0 - pad_y), x_max=x1 + pad_x, y_max=y1 + pad_y)
-                doors.append(DetectionPx(label="door", box=door, confidence=_CONFIDENCE))
+                if not run.intersects(hinged):
+                    doors.append(DetectionPx(label="door", box=door, confidence=_CONFIDENCE))
                 rails.append(_rail(run.coords[0], run.coords[-1], mm_per_px))
         for run in _runs(outer, house, _RUN_MIN_MM / mm_per_px):
             points = list(run.coords)

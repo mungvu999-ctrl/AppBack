@@ -692,3 +692,21 @@ def test_settle__named_balcony_gets_its_rails(ground: bool) -> None:
     page = PageRaster(gray=plan.gray, walls=plan.mask)
     walls, _, _ = settle_openings(tuple(plan.walls), tuple(plan.boxes), plan.texts, page, MM, ground=ground)
     assert len(walls) == len(plan.walls) + 3
+
+
+@pytest.mark.parametrize("plan", [_plan(), Plan()], ids=["du-o-mo", "it-o-mo"])
+def test_settle__missed_balcony_door_joins_the_detections(plan: Plan) -> None:
+    """Cửa ban công đọc bù ra tới kết quả ở cả hai đường: trang đo được cỡ nét, và trang không đủ ô mở để đo."""
+    for low, high in ((40, 270), (430, 660)):
+        plan.solid(low, high)
+        plan.walls.append(_wall(low, ROW, high, ROW))
+    plan.line(270, 430, 0)
+    for x, top, bottom in ((200, ROW, 450), (500, ROW, 450), (40, 150, ROW), (660, 150, ROW)):
+        plan.gray[top : bottom + 1, x] = 0
+    plan.line(200, 500, 0, y=450)
+    plan.line(40, 660, 0, y=150)
+    plan.tag("BAN CONG", 350, 370)
+    plan.tag("4,5 m2", 350, 386)
+    plan.tag("PHONG NGU", 350, 220)
+    doors = [det.box for det in plan.settle()[1] if det.label == "door"]
+    assert [(box.x_min < 310, box.x_max > 390) for box in doors] == [(True, True)]

@@ -91,18 +91,54 @@ def test_slanted_and_round_sides_are_followed() -> None:
     assert all(a.end == b.start for a, b in itertools.pairwise(rails))
 
 
-@pytest.mark.parametrize(("closed", "found"), [(True, 1), (False, 0)], ids=["phong-kin", "tran-ra-ngoai"])
-def test_line_between_balcony_and_a_named_room_is_a_missed_door(closed: bool, found: int) -> None:
-    """Khe 1,2 m giữa ban công và phòng ngủ chỉ vẽ một nét, mô hình không cho hộp nào (tt021): dựng cửa ở đó. Phòng hở
-    làm màu tràn ra mép trang thì không biết bên kia là trong nhà."""
+def _missed_door(*, closed: bool) -> tuple[np.ndarray, list[WallPx], list[TextPx]]:
+    """Khe 1,2 m giữa ban công và phòng ngủ chỉ vẽ một nét, mô hình không cho hộp nào (tt021)."""
     page = np.zeros((SIZE, SIZE), np.uint8)
     walls = _house(page, (100, 270), (430, 600))
     _draw(page, *RECT)
     _draw(page, (270, WALL), (430, WALL))
     _draw(page, (100, WALL), (100, 100), (600, 100), *([(600, WALL)] if closed else []))
-    texts = [*_label("4,5 m2"), _text("PHONG NGU", 350, 200)]
+    return page, walls, [*_label("4,5 m2"), _text("PHONG NGU", 350, 200)]
+
+
+@pytest.mark.parametrize(("closed", "found"), [(True, 1), (False, 0)], ids=["phong-kin", "tran-ra-ngoai"])
+def test_line_between_balcony_and_a_named_room_is_a_missed_door(closed: bool, found: int) -> None:
+    """Dựng cửa ở khe. Phòng hở làm màu tràn ra mép trang thì không biết bên kia là trong nhà."""
+    page, walls, texts = _missed_door(closed=closed)
     _, doors = balcony_rails(page > 0, walls, (), texts, MM)
     assert [(d.label, d.box.x_min < 310, d.box.x_max > 390) for d in doors] == [("door", True, True)] * found
+
+
+def test_hinged_door_gets_its_wall_but_no_second_door() -> None:
+    """Cửa mở quay có hộp gần vuông (cung quét): khe được tường để gắn cửa ấy, không thêm cửa chồng lên."""
+    page, walls, texts = _missed_door(closed=True)
+    swing = BoxPx(x_min=290, y_min=WALL - 100, x_max=390, y_max=WALL + 5)
+    plain, _ = balcony_rails(page > 0, walls, (), texts, MM)
+    assert balcony_rails(page > 0, walls, (), texts, MM, (swing,)) == (plain, [])
+
+
+@pytest.mark.parametrize("turns", range(4))
+def test_balcony_cut_by_the_page_edge_keeps_its_rails(turns: int) -> None:
+    """Lan can nằm đúng mép trang: viền nới nửa bề dày không được ra toạ độ âm hay thu về một điểm."""
+    page = np.zeros((SIZE, SIZE), np.uint8)
+    _house(page, (100, 600))
+    _draw(page, *RECT)
+    page = np.rot90(page[:451], turns).copy()
+    tall, wide = page.shape
+
+    def turn(x: float, y: float) -> tuple[float, float]:
+        return ((x, y), (y, wide_0 - 1 - x), (wide_0 - 1 - x, tall_0 - 1 - y), (tall_0 - 1 - y, x))[turns]
+
+    tall_0, wide_0 = 451, SIZE
+    ends = [turn(100, WALL), turn(600, WALL)]
+    walls = [
+        WallPx(start=PointPx(x=a, y=b), end=PointPx(x=c, y=d), thickness_px=22, confidence=0.9)
+        for (a, b), (c, d) in [ends]
+    ]
+    x, y = turn(350, 375)
+    rails, _ = balcony_rails(page > 0, walls, (), [_text("BAN CONG", x, y - 9), _text("4,1 m2", x, y + 9)], MM)
+    assert len(rails) == 3
+    assert all(0 <= p.x <= wide and 0 <= p.y <= tall for w in rails for p in (w.start, w.end))
 
 
 def test_known_opening_is_neither_rail_nor_new_door() -> None:

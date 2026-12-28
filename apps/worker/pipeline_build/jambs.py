@@ -714,7 +714,7 @@ def _missed_walls(
     walls: tuple[WallPx, ...],
     solid: Mask,
     page: PageRaster,
-    boxes: Sequence[BoxPx],
+    detections: Sequence[DetectionPx],
     texts: Sequence[TextPx],
     mm_per_px: float,
     *,
@@ -722,12 +722,15 @@ def _missed_walls(
 ) -> tuple[tuple[WallPx, ...], list[WallPx], list[DetectionPx]]:
     """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo; và lan can nét mảnh mép tầng trên;
     kèm cửa ban công mô hình không thấy (`balcony_rails`)."""
+    openings = [det.box for det in detections if det.label in _OPENING_LABELS]
+    boxes = [box for box in openings if _box_band(box)]
+    swings = [box for box in openings if not _box_band(box)]
     found = lost_walls(solid, pen_ink(page, _FINE_PX), walls, boxes, mm_per_px)
     walls = (*without_filled(walls, found, mm_per_px), *found)
     dark = page.gray < _DARK_GRAY
     kept, corners = round_corners(dark, walls, mm_per_px)
     pen = page.gray < _PEN_GRAY
-    named, doors = balcony_rails(pen | page.walls, (*kept, *corners), boxes, texts, mm_per_px)
+    named, doors = balcony_rails(pen | page.walls, (*kept, *corners), boxes, texts, mm_per_px, swings)
     rails = [] if ground else edge_rails(pen, (*kept, *corners, *named), mm_per_px, boxes)
     real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
     return (
@@ -761,14 +764,10 @@ def settle_openings(
     solid = _solid_ink(page, drawn, [band for band, _ in boxes])
     if solid is None:
         if drawn and _line_drawing(page, drawn):  # sân thượng: mọi tường vẽ nhạt nên không cỡ nét nào tách được
-            walls, rails, doors = _missed_walls(
-                walls, pen_ink(page), page, [det.box for _, det in boxes], texts, mm_per_px, ground=ground
-            )
+            walls, rails, doors = _missed_walls(walls, pen_ink(page), page, detections, texts, mm_per_px, ground=ground)
             walls, detections = (*walls, *rails), (*detections, *doors)
         return walls, detections, page
-    walls, rails, doors = _missed_walls(
-        walls, solid, page, [det.box for _, det in boxes], texts, mm_per_px, ground=ground
-    )
+    walls, rails, doors = _missed_walls(walls, solid, page, detections, texts, mm_per_px, ground=ground)
     bands = [_wall_band(wall) for wall in walls]
     straight = [band for band in bands if band is not None]
     dark = page.gray < _DARK_GRAY

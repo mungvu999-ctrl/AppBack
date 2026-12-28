@@ -440,6 +440,27 @@ def test_build_walls__overlapping_openings_keep_higher_confidence(fake_clock: Fa
     assert dropped["openingOverlap"] == 2
 
 
+@pytest.mark.parametrize(
+    ("beside", "spans"),
+    [
+        pytest.param(det("door", 2100, 950, 3000, 1050, 0.5), [(1000, 1200), (2200, 800)], id="cua-sat-cua-so"),
+        pytest.param(det("door", 200, 950, 1100, 1050, 0.5), [(1000, 1200), (200, 800)], id="cua-truoc-cua-so"),
+        pytest.param(det("window", 2100, 950, 3000, 1050, 0.5), [(1000, 1200), (2261, 739)], id="hai-cua-so"),
+        pytest.param(det("door", 1750, 950, 2650, 1050, 0.5), [(1000, 1200)], id="lan-nua-o"),
+        pytest.param(det("door", 2050, 950, 2450, 1050, 0.5), [(1000, 1200)], id="con-lai-qua-hep"),
+    ],
+)
+def test_build_walls__slightly_lapping_neighbour_is_trimmed(
+    fake_clock: FakeClock, beside: DetectionPx, spans: list[tuple[int, int]]
+) -> None:
+    """Cửa sát cửa sổ, hai hộp lấn nhau ít: cắt phần lấn; bỏ cả cửa thì tường đặc chắn lối đi (tt033, tt094)."""
+    dropped: Counter[str] = Counter()
+    window = det("window", 1000, 950, 2200, 1050, 0.9)
+    result = run([wall_px(0, 1000, 4000, 1000)], [window, beside], fake_clock, dropped)
+    assert [(o.offset_mm, o.width_mm) for o in result.openings] == spans
+    assert dropped["openingOverlap"] == 2 - len(spans)
+
+
 def test_build_walls__furniture_labels_ignored_without_counting(fake_clock: FakeClock) -> None:
     """Nhãn đồ đạc không thành ô mở và **không** vào `dropped` (việc của `build_furniture`)."""
     dropped: Counter[str] = Counter()

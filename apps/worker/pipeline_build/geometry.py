@@ -1178,18 +1178,38 @@ def _overlaps(a: _Cand, b: _Cand) -> bool:
     return a.wall == b.wall and a.offset_mm < b.offset_mm + b.width_mm and b.offset_mm < a.offset_mm + a.width_mm
 
 
+def _beside(cand: _Cand, kept: Sequence[_Cand]) -> _Cand | None:
+    """`cand` bớt phần lấn sang các ô mở kề nó trong `kept`; lấn từ nửa ô hẹp hơn là cùng một ô mở → `None`."""
+    low, high = cand.offset_mm, cand.offset_mm + cand.width_mm
+    for other in (item for item in kept if _overlaps(item, cand)):
+        start, end = other.offset_mm, other.offset_mm + other.width_mm
+        lap = min(end, cand.offset_mm + cand.width_mm) - max(start, cand.offset_mm)
+        if lap >= min(other.width_mm, cand.width_mm) / 2:
+            return None
+        # Hai ô cùng loại chừa khe để `_merge_split` không nhập thành một.
+        gap = _SPLIT_GAP_MM + 1 if other.kind == cand.kind else 0
+        low, high = (max(low, end + gap), high) if start < cand.offset_mm else (low, min(high, start - gap))
+    return replace(cand, offset_mm=low, width_mm=high - low) if high - low >= OPENING_MIN_WIDTH_MM else None
+
+
 def _resolve_overlaps(cands: Sequence[_Cand], dropped: Counter[str]) -> list[_Cand]:
-    """Chồng khoảng cùng tường → giữ `confidence` cao hơn (hoà: đứng trước), còn lại `openingOverlap`; rồi gộp mảnh."""
+    """Chồng khoảng cùng tường → giữ `confidence` cao hơn (hoà: đứng trước); ô thua chỉ lấn ít thì cắt phần lấn
+    (`_beside`: cửa sát cửa sổ), còn lại `openingOverlap`; rồi gộp mảnh."""
     kept: list[_Cand] = []
+    lost: list[_Cand] = []
     for cand in cands:
         clashes = [other for other in kept if _overlaps(other, cand)]
         if any(other.confidence >= cand.confidence for other in clashes):
-            dropped["openingOverlap"] += 1
+            lost.append(cand)
             continue
-        losers = {other.order for other in clashes}
-        kept = [other for other in kept if other.order not in losers]
-        dropped["openingOverlap"] += len(losers)
+        kept = [other for other in kept if other not in clashes]
+        lost += clashes
         kept.append(cand)
+    for cand in sorted(lost, key=lambda item: -item.confidence):
+        if (trimmed := _beside(cand, kept)) is None:
+            dropped["openingOverlap"] += 1
+        else:
+            kept.append(trimmed)
     return _merge_split(kept, dropped)
 
 

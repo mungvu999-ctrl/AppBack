@@ -351,17 +351,25 @@ def test_axis_across_the_stairs_loses_to_one_beside_them(fake_clock: FakeClock) 
 
 
 def _join(
-    walls: Sequence[Wall], seeds: Sequence[RoomSeed], *, divider: int | None = None, slip: int = 0, page: bool = True
+    walls: Sequence[Wall],
+    seeds: Sequence[RoomSeed],
+    *,
+    divider: int | None = None,
+    slip: int = 0,
+    page: bool = True,
+    doorway: int = 0,
+    doors: Sequence[shapely.Polygon] = (),
 ) -> list[tuple[float, float]]:
     """Hành lang 9 x 1,7 m bị khép ngang ở x = 3000 và 6000 thành ba ô, sau `join_unnamed`: khoảng x từng phòng.
-    `divider`: cột px có tường trên trang; `slip`: ô giữa hụt cạnh trái ngần này mm."""
+    `divider`: cột px có tường trên trang, chừa `doorway` px giữa; `slip`: ô giữa hụt cạnh trái ngần này mm."""
     mask = np.zeros((200, 920), dtype=np.bool_)
     mask[[0, 169], :900] = mask[:170, [0, 899]] = True
     if divider is not None:
         mask[:170, divider - 5 : divider + 6] = True
+        mask[20 : 20 + doorway, divider - 5 : divider + 6] = False
     raster = PageRaster(gray=np.where(mask, 0, 255).astype(np.uint8), walls=mask)
     rooms = [shapely.box(0, 0, 3000, 1700), shapely.box(3000 + slip, 0, 6000, 1700), shapely.box(6000, 0, 9000, 1700)]
-    marks = PlanMarks([shapely.LineString([(x, 0), (x, 1700)]) for x in (3000, 6000)], (), seeds, ())
+    marks = PlanMarks([shapely.LineString([(x, 0), (x, 1700)]) for x in (3000, 6000)], (), seeds, (), (), doors)
     joined = join_unnamed(rooms, walls, marks, page=raster if page else None, mm_per_px=10.0)
     return sorted((round(room.bounds[0]), round(room.bounds[2])) for room in joined)
 
@@ -387,6 +395,24 @@ def test_piece_behind_a_wall_or_with_a_name_is_not_taken(fake_clock: FakeClock) 
     assert _join(walls, [hall], divider=300) == THREE
     assert _join(walls, [hall, _seed(4500, 850, None)]) == THREE
     assert _join(walls, [hall], page=False) == THREE
+
+
+@pytest.mark.parametrize(
+    ("doorway", "door", "found"),
+    [
+        (60, None, THREE),
+        (120, None, [(0, 9000)]),
+        (120, shapely.box(2950, 200, 3050, 1400), THREE),
+        (120, shapely.box(3000, 0, 4000, 100), [(0, 9000)]),
+    ],
+    ids=["cua-tren-vach", "loi-thong", "thay-ro-cua", "cua-vuong-goc"],
+)
+def test_real_door_between_the_two_keeps_the_unnamed_room(
+    fake_clock: FakeClock, doorway: int, door: shapely.Polygon | None, found: list[tuple[float, float]]
+) -> None:
+    """Phòng tắm không ghi tên sau cửa đi không bị phòng khách đang hụt số ghi nuốt mất (ch-12)."""
+    walls, hall = _walls(fake_clock, _frame(9000, 1700)), _seed(1500, 850, 13.2)
+    assert _join(walls, [hall], divider=300, doorway=doorway, doors=[door] if door else []) == found
 
 
 def test_piece_a_hair_away_still_joins(fake_clock: FakeClock) -> None:

@@ -86,6 +86,8 @@ _SHORT: Final = 0.1
 """Phòng hụt số ghi quá 10 % mới tìm mảnh ghép thêm: thông thủy đo từ tim tường thường hụt vài phần trăm."""
 _EDGE_BAND_MM: Final = 75.0
 """Mặt nạ tường trong ±75 mm quanh cạnh chung là có tường ở đó."""
+_PASSAGE: Final = 0.4
+"""Lối thông hở ≥ 40 % cạnh chung; cửa trên vách ngăn chỉ hở một phần ba (ch-12: phòng tắm không ghi tên, 0,34)."""
 
 _CRUMB_MM: Final = 400.0
 """Phần thừa < `MIN_ROOM_AREA_M2` chỉ được bỏ khi hẹp hơn 400 mm (dải dư ngoài tim tường), không thì vùng không nhận."""
@@ -113,13 +115,15 @@ class RoomSeed:
 @dataclass(frozen=True, slots=True)
 class PlanMarks:
     """Thứ ngoài tường mà bản vẽ cho biết (mm): `closers` khe cửa đã khép (đo thông thủy như tường), `borders` đường
-    ranh khác (mép thang), `seeds` nhãn, `things` tâm bàn, ghế, giường, tủ áo, `axes` đường trục (`grid_axes`)."""
+    ranh khác (mép thang), `seeds` nhãn, `things` tâm bàn, ghế, giường, tủ áo, `axes` đường trục (`grid_axes`),
+    `doors` hộp cửa đi mô hình thấy rõ."""
 
     closers: Sequence[shapely.LineString]
     borders: Sequence[shapely.LineString]
     seeds: Sequence[RoomSeed]
     things: Sequence[shapely.Point]
     axes: Sequence[shapely.LineString] = ()
+    doors: Sequence[shapely.Polygon] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -533,7 +537,8 @@ def join_unnamed(
 
     `_refit` cần vùng đúng số ghi và coi khe ngắn là cửa, nên hành lang bị khép ngang chỗ hẹp vẫn thành hai phòng
     (tt066, tt046). Đo 100 căn thực tế: 13 mảnh hợp vào không quá số ghi đều thuộc phòng ấy; mảnh của phòng khác đều
-    làm quá ≥ 10 %. Mỗi lượt ghép mảnh có cạnh hở dài nhất, tới khi đủ số ghi. Phòng không đổi giữ nguyên đối tượng cũ.
+    làm quá gần 10 % trở lên. Ranh có cửa thật (`marks.doors`) hay chỉ hở một phần nhỏ (`_PASSAGE`) là vách phòng khác.
+    Mỗi lượt ghép mảnh có cạnh hở dài nhất, tới khi đủ số ghi. Phòng không đổi giữ nguyên đối tượng cũ.
     """
     joined = list(rooms)
     if page is None or not walls:
@@ -549,8 +554,11 @@ def join_unnamed(
             for other in joined:
                 if other is room or other.distance(room) > _SAME_LINE_MM or other.intersects(named):
                     continue
-                gap = _unwalled_mm(room.exterior.intersection(other.exterior.buffer(_SAME_LINE_MM)), page, mm_per_px)
-                union = _closed_union(room, other) if gap >= _OPEN_EDGE_MM else None
+                edge = room.exterior.intersection(other.exterior.buffer(_SAME_LINE_MM))
+                gap = _unwalled_mm(edge, page, mm_per_px)
+                if gap < max(_OPEN_EDGE_MM, _PASSAGE * edge.length) or _has_door(edge, marks.doors):
+                    continue
+                union = _closed_union(room, other)
                 if union is not None and _clear_m2(union, plan.solid(union)) <= seed.m2 + _tolerance(seed.m2):
                     found.append((gap, other, union))
             if not found:
@@ -559,6 +567,12 @@ def join_unnamed(
             joined = [union if item is room else item for item in joined if item is not other]
             room = union
     return joined
+
+
+def _has_door(edge: BaseGeometry, doors: Sequence[shapely.Polygon]) -> bool:
+    """Có hộp cửa nằm dọc `edge` (quá nửa hộp trong ±`_EDGE_BAND_MM`); cửa vuông góc chỉ chạm đầu cạnh thì không."""
+    band = edge.buffer(_EDGE_BAND_MM)
+    return any(door.intersection(band).area > door.area / 2 for door in doors)
 
 
 def _closed_union(a: shapely.Polygon, b: shapely.Polygon) -> shapely.Polygon | None:

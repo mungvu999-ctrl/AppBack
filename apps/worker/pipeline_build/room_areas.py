@@ -79,6 +79,9 @@ _AXIS_SHORT: Final = 0.08
 _PASSES: Final = 3
 """Phòng chốt ở lượt trước thu hẹp miền của phòng kề nên nhãn chưa khớp được thử lại, tối đa 3 lượt."""
 
+_GAPS: Final = 0.06
+"""Cả vùng hở được hụt ≤ 6 % tổng số ghi: mỗi phòng làm tròn và lệch tim tường một ít (tt019, tt027 hụt 5 %)."""
+
 _BACKED: Final = 0.6
 """Phần thừa không tên được giữ khi ≥ 60 % chu vi nằm trên tường/cửa hay phòng khác, không thì là khoảng ngoài nhà."""
 
@@ -147,7 +150,8 @@ class _Plan:
 
 @dataclass(frozen=True, slots=True)
 class _Domain:
-    """Miền đang chia lại quanh nhãn `seed`; `edges`: biên miền và tim tường nằm trong nó."""
+    """Miền đang chia lại quanh nhãn `seed`; `edges`: biên miền và tim tường nằm trong nó; `whole`: số ghi cả vùng
+    hở quanh nhãn cộng lại đúng vùng đó (`_whole`), nên vết cắt suy từ số ghi không cần nét vẽ."""
 
     plan: _Plan
     shape: shapely.Polygon
@@ -155,6 +159,7 @@ class _Domain:
     m2: float
     solid: BaseGeometry
     edges: Sequence[BaseGeometry]
+    whole: bool = False
 
 
 def _tolerance(m2: float) -> float:
@@ -201,11 +206,11 @@ def _border_lines(domain: _Domain) -> list[shapely.LineString]:
     return sorted(found, key=lambda line: line.distance(centre))[:_MAX_LINES]
 
 
-def _domain(plan: _Plan, shape: shapely.Polygon, seed: RoomSeed, m2: float) -> _Domain:
+def _domain(plan: _Plan, shape: shapely.Polygon, seed: RoomSeed, m2: float, *, whole: bool = False) -> _Domain:
     """Miền `shape` của nhãn `seed` ghi `m2`."""
     inner = shape.buffer(-2 * _RING_MM)
     edges = [shape.exterior, *(line for line in plan.centrelines if line.intersects(inner))]
-    return _Domain(plan, shape, seed, m2, plan.solid(shape), edges)
+    return _Domain(plan, shape, seed, m2, plan.solid(shape), edges, whole)
 
 
 def _fit(
@@ -289,11 +294,14 @@ def _fit_lines(domain: _Domain) -> shapely.Polygon | None:
     return min(fits, key=lambda item: item[0])[1] if fits else None
 
 
-def _sums_up(domain: _Domain, shape: shapely.Polygon, clear: BaseGeometry) -> bool:
-    """`shape` có ≥ 2 nhãn, nhãn nào cũng ghi diện tích và tổng đúng thông thủy `clear` (dãy khách-ăn-bếp chia hết)."""
-    printed = [seed.m2 for seed in domain.plan.marks.seeds if shape.contains(seed.centre)]
+def _sums_up(marks: PlanMarks, shape: shapely.Polygon, clear_m2: float, gaps: float = 0.0) -> bool:
+    """`shape` có ≥ 2 nhãn, nhãn nào cũng ghi diện tích và tổng đúng thông thủy (dãy khách-ăn-bếp chia hết), được hụt
+    thêm tới `gaps` phần tổng."""
+    printed = [seed.m2 for seed in marks.seeds if shape.contains(seed.centre)]
     known = [m2 for m2 in printed if m2 is not None]
-    return len(known) == len(printed) > 1 and abs(sum(known) - clear.area / 1e6) <= _tolerance(sum(known))
+    total = sum(known)
+    short = max(gaps * total, _tolerance(total))
+    return len(known) == len(printed) > 1 and -short <= clear_m2 - total <= _tolerance(total)
 
 
 def _fit_area(domain: _Domain) -> shapely.Polygon | None:
@@ -320,18 +328,18 @@ def _solved_fits(
 ) -> list[tuple[_FitCost, shapely.Polygon]]:
     """Các vùng khớp do vết cắt song song hay vuông góc `way` tách khỏi `shape` (phần miền sau `cuts`).
 
-    Chỉ nhận khi có chứng cứ: tổng diện tích ghi khớp (`_sums_up`) hay có nét vẽ dọc vết cắt (`_inked`: mép thang,
-    dầm, đường trục).
+    Chỉ nhận khi có chứng cứ: tổng diện tích ghi khớp (`_Domain.whole`, `_sums_up`) hay có nét vẽ dọc vết cắt
+    (`_inked`: mép thang, dầm, đường trục).
     """
     clear, (ux, uy) = shape.difference(domain.solid), way
-    whole = _sums_up(domain, shape, clear)
+    whole = domain.whole or _sums_up(domain.plan.marks, shape, clear.area / 1e6)
     fits: list[tuple[_FitCost, shapely.Polygon]] = []
     for toward in ((ux, uy), (-ux, -uy), (-uy, ux), (uy, -ux)):
         cut = _solved_cut(clear, domain.seed.centre, domain.m2, toward)
         if cut is None or not (whole or _inked(domain.plan, cut.intersection(clear))):
             continue
         # Phần thừa dưới một phòng: số ghi tròn hay OCR mất số lẻ ("5 m²" của 5,2), không phải hai phòng.
-        fit = _fit(domain, [*cuts, cut], [cut] if whole else ())
+        fit = _fit(domain, [*cuts, cut], [*cuts, cut] if whole else ())
         if fit is not None and shape.area - fit[1].area >= MIN_ROOM_AREA_M2 * 1e6:
             fits.append(fit)
     return fits
@@ -481,35 +489,46 @@ def fit_printed_areas(
 ) -> list[shapely.Polygon]:
     """Phòng sau khi chia lại theo diện tích ghi; phòng đã khớp hay không có số ghi giữ nguyên đối tượng cũ.
 
-    Mỗi lượt xét các nhãn chưa chốt (`_refit`), tối đa `_PASSES` lượt, dừng khi không phòng nào đổi.
+    Mỗi lượt xét các nhãn chưa chốt (`_refit`), tối đa `_PASSES` lượt. Còn nhãn chưa chốt thì thêm `_PASSES` lượt tin
+    tổng số ghi của cả vùng hở (bếp mở), số nhỏ trước: bếp, sảnh nằm gọn một góc, phòng khách nhận phần còn lại.
     """
     waiting = [(seed, seed.m2) for seed in marks.seeds if seed.m2 is not None][:_MAX_LABELS]
     if not waiting or not walls:
         return list(rooms)
     plan = _plan(walls, marks, page, mm_per_px)
     current, settled = list(rooms), list[RoomSeed]()
-    for _ in range(_PASSES):
-        before = current
-        left: list[tuple[RoomSeed, float]] = []
-        for seed, m2 in waiting:
-            fitted = _refit(current, seed, m2, plan, settled)
-            if fitted is None:
-                left.append((seed, m2))
-                continue
-            settled.append(seed)
-            current = fitted
-        waiting = left
-        if current is before:
-            break
+    for summed in (False, True):
+        if summed:
+            waiting.sort(key=lambda item: item[1])
+        for _ in range(_PASSES):
+            before = current
+            left: list[tuple[RoomSeed, float]] = []
+            for seed, m2 in waiting:
+                fitted = _refit(current, seed, m2, plan, settled, summed=summed)
+                if fitted is None:
+                    left.append((seed, m2))
+                    continue
+                settled.append(seed)
+                current = fitted
+            waiting = left
+            if current is before:
+                break
     return current
 
 
+def _whole(rooms: list[shapely.Polygon], index: int, plan: _Plan) -> bool:
+    """Phòng `index` cùng mọi phòng kề qua cạnh hở có thông thủy đúng tổng số ghi: không thiếu, không thừa phòng nào."""
+    around = _open_neighbours(rooms, index, plan, ())
+    return _sums_up(plan.marks, around, _clear_m2(around, plan.solid(around)), _GAPS)
+
+
 def _refit(
-    rooms: list[shapely.Polygon], seed: RoomSeed, m2: float, plan: _Plan, settled: Sequence[RoomSeed]
+    rooms: list[shapely.Polygon], seed: RoomSeed, m2: float, plan: _Plan, settled: Sequence[RoomSeed], *, summed: bool
 ) -> list[shapely.Polygon] | None:
     """Phòng khi nhãn `seed` có vùng đúng `m2`: chính `rooms` khi phòng chứa nó đã đúng, `None` khi không vùng nào khớp.
 
     Miền chia lại là phòng chứa nhãn; phòng thiếu diện tích thì hợp với phòng kề qua cạnh hở (`_open_neighbours`).
+    `summed`: lượt chỉ xét nhãn mà tổng số ghi của cả vùng hở là chứng cứ (`_whole`).
     """
     index = next((i for i, room in enumerate(rooms) if room.contains(seed.centre)), None)
     if index is None:
@@ -521,7 +540,10 @@ def _refit(
     short = _tolerance(m2) if others else max(_KEEP * m2, _FIT_MIN_M2)
     if not shared and -short <= clear - m2 <= _tolerance(m2):
         return rooms
-    domain = _domain(plan, room if clear > m2 else _open_neighbours(rooms, index, plan, settled), seed, m2)
+    if summed and not _whole(rooms, index, plan):
+        return None
+    around = room if clear > m2 else _open_neighbours(rooms, index, plan, settled)
+    domain = _domain(plan, around, seed, m2, whole=summed)
     shape = _fit_lines(domain) or _fit_area(domain)
     return None if shape is None else _carved(rooms, shape, plan)
 

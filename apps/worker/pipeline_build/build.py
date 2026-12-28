@@ -41,7 +41,7 @@ from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
 from apps.worker.pipeline_build.room_areas import grid_axes, without_axes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
 from apps.worker.pipeline_build.swing import settle_reversed
-from apps.worker.pipeline_build.wall_runs import merge_wall_runs
+from apps.worker.pipeline_build.wall_runs import merge_wall_runs, open_twin_walls
 from packages.core.clock import Clock
 from packages.core.pipeline import PipelineCode
 from packages.domain.rules_ai import apply_post_rules
@@ -1007,6 +1007,7 @@ def _attempt(
     # Khúc thẳng hàng chạm nhau cùng `kind` → một tường một bề dày (WALL-RUN), rồi `reversed` so với luật phía mở FE
     # trên phòng sau luật hậu xử lý (QT-SWING, `swing.py`).
     layer, dimensions = merge_wall_runs(dedupe_furniture(apply_post_rules(layer)), dimensions)
+    layer, dimensions = open_twin_walls(layer, dimensions, clock)
     # RAO-01: lan can, tường rào hạ thấp sau khi gộp khúc (gộp sau đó sẽ nối lại nhà với rào).
     layer = settle_low_walls(
         layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock, ground=context.ground

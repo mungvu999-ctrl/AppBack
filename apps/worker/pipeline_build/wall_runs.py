@@ -21,10 +21,12 @@ from typing import Final
 import numpy as np
 import shapely
 
+from apps.worker.pipeline_build.ids import new_spatial_id
+from packages.core.clock import Clock
 from packages.domain.spatial import Dimension, Opening, Point, Segment, SpatialLayer, Wall, js_round
 from packages.domain.spatial.thickness import snap_thickness
 
-__all__ = ["merge_wall_runs"]
+__all__ = ["merge_wall_runs", "open_twin_walls"]
 
 _TOUCH_MM: Final = 400
 """Hai khúc cùng đường hở nhau ≤ ngần này (mm) là một tường: trụ cạnh cửa đo hụt (can06 148 mm, anh28 362 mm) để lại khe
@@ -37,6 +39,13 @@ _TIER_RATIO: Final = 1.5
 """Hai bậc chuẩn hơn nhau quá tỉ số này là hai đoạn tường khác nhau: 150-220, 200-300 gộp; 100-200, 220-400 không."""
 _SLIVER_MM: Final = 600
 """Khúc không dài hơn khe cửa hẹp nhất là vụn đo ở chữ T: theo dãy đang gộp, không cắt dãy. Cột 800 mm vẫn tách."""
+_TWIN_SIN: Final = math.sin(math.radians(5.0))
+_TWIN_GAP_MM: Final = 100
+"""Tường song song (≤ 5°) hở mặt ≤ ngần này là cùng một tường vẽ hai lần: tim lệch một bậc ở chỗ đổi bề dày (tt042)."""
+_TWIN_COVER: Final = 0.6
+"""Tường phủ ≥ 60 % bề rộng ô mở của tường kề là bịt ô mở ấy."""
+_STUB_MIN_MM: Final = 200
+"""Mẩu còn lại sau khi đục ngắn hơn ngần này thì bỏ (cùng thước `geometry._NIB_MAX_MM`)."""
 
 
 def _mergeable(wall: Wall) -> bool:
@@ -247,3 +256,108 @@ def merge_wall_runs(
     openings = tuple(moved.get(opening.id, opening) for opening in layer.openings)
     dims = tuple(dim.model_copy(update={"reference_ids": _renamed(dim.reference_ids, alias)}) for dim in dimensions)
     return layer.model_copy(update={"walls": walls, "openings": openings, "rooms": rooms}), dims
+
+
+def _hole_in(wall: Wall, host: Wall, opening: Opening) -> tuple[float, float] | None:
+    """Khoảng (mm dọc tim `wall`) mà `opening` của `host` phải đục qua `wall`; `None` khi `wall` không bịt nó."""
+    unit, along = _unit(host), _unit(wall)
+    if abs(unit[0] * along[1] - unit[1] * along[0]) > _TWIN_SIN:
+        return None
+    start, origin = host.centreline.start, wall.centreline.start
+    ends = [
+        (start.x + unit[0] * at - origin.x, start.y + unit[1] * at - origin.y)
+        for at in (opening.offset_mm, opening.offset_mm + opening.width_mm)
+    ]
+    reach = (wall.thickness_mm + host.thickness_mm) / 2 + _TWIN_GAP_MM
+    if any(abs(x * along[1] - y * along[0]) > reach for x, y in ends):
+        return None
+    low, high = sorted(x * along[0] + y * along[1] for x, y in ends)
+    low, high = max(low, 0.0), min(high, _length(wall))
+    return (low, high) if high - low >= _TWIN_COVER * opening.width_mm else None
+
+
+def _pierced(
+    wall: Wall, holes: Sequence[tuple[float, float]], openings: Sequence[Opening], clock: Clock
+) -> tuple[list[Wall], list[Opening]]:
+    """Các khúc của `wall` ngoài `holes` kèm ô mở của chúng; khúc dài nhất giữ id, mẩu ≤ `_STUB_MIN_MM` trống bị bỏ."""
+    unit, origin = _unit(wall), wall.centreline.start
+    edges = [0.0, *(edge for hole in sorted(holes) for edge in hole), _length(wall)]
+    spans = [
+        (low, high)
+        for low, high in zip(itertools.accumulate(edges[::2], max), edges[1::2], strict=True)
+        if high - low >= _STUB_MIN_MM or any(low <= o.offset_mm and o.offset_mm + o.width_mm <= high for o in openings)
+    ]
+    lead = max(spans, key=lambda span: span[1] - span[0], default=None)
+    pieces, moved = [], []
+    for low, high in spans:
+        wall_id = wall.id if (low, high) == lead else new_spatial_id("wall", clock)
+        start, end = (Point(x=js_round(origin.x + unit[0] * at), y=js_round(origin.y + unit[1] * at)) for at in (low, high))
+        held = [
+            item.model_copy(update={"wall_id": wall_id, "offset_mm": max(0, math.floor(item.offset_mm - low))})
+            for item in openings
+            if low <= item.offset_mm and item.offset_mm + item.width_mm <= high
+        ]
+        update = {"id": wall_id, "centreline": Segment(start=start, end=end), "opening_ids": tuple(o.id for o in held)}
+        pieces.append(wall.model_copy(update=update))
+        moved += held
+    return pieces, moved
+
+
+def open_twin_walls(
+    layer: SpatialLayer, dimensions: Sequence[Dimension], clock: Clock
+) -> tuple[SpatialLayer, tuple[Dimension, ...]]:
+    """Đục ô mở qua tường thứ hai chạy trùng tường chủ của nó (NO-1239): cửa chỉ mở ở một tường thì tường kia bịt lối.
+
+    Chạy sau khi có phòng nên phòng không đổi. Tường mang ô mở của chính nó trong khoảng ấy thì giữ nguyên. Tường bị
+    đục hết: `wallIds`, `referenceIds` trỏ sang tường chủ.
+    """
+    walls = {wall.id: wall for wall in layer.walls if _mergeable(wall)}
+    if len(walls) < 2:
+        return layer, tuple(dimensions)
+    ids = list(walls)
+    lines = shapely.linestrings(
+        [[(w.centreline.start.x, w.centreline.start.y), (w.centreline.end.x, w.centreline.end.y)] for w in walls.values()]
+    )
+    tree = shapely.STRtree(np.asarray(lines, dtype=object))
+    thickest = max(wall.thickness_mm for wall in walls.values())
+    own: dict[str, list[Opening]] = {}
+    for opening in layer.openings:
+        own.setdefault(opening.wall_id, []).append(opening)
+    holes: dict[str, list[tuple[float, float]]] = {}
+    hosts: dict[str, str] = {}
+    for opening in layer.openings:
+        host = walls.get(opening.wall_id)
+        if host is None:
+            continue
+        unit, start = _unit(host), host.centreline.start
+        middle = opening.offset_mm + opening.width_mm / 2
+        centre = shapely.Point(start.x + unit[0] * middle, start.y + unit[1] * middle)
+        for index in sorted(tree.query(centre, predicate="dwithin", distance=thickest + _TWIN_GAP_MM).tolist()):
+            twin = walls[ids[index]]
+            if twin is host or (hole := _hole_in(twin, host, opening)) is None:
+                continue
+            if any(o.offset_mm < hole[1] and hole[0] < o.offset_mm + o.width_mm for o in own.get(twin.id, ())):
+                continue
+            holes.setdefault(twin.id, []).append(hole)
+            hosts.setdefault(twin.id, host.id)
+    if not holes:
+        return layer, tuple(dimensions)
+    split = {key: _pierced(walls[key], found, own.get(key, ()), clock) for key, found in holes.items()}
+    names = {key: [piece.id for piece in pieces] or [hosts[key]] for key, (pieces, _) in split.items()}
+    moved = {item.id: item for _, held in split.values() for item in held}
+    rooms = tuple(
+        room.model_copy(
+            update={"wall_ids": tuple(dict.fromkeys(new for old in room.wall_ids for new in names.get(old, [old])))}
+        )
+        for room in layer.rooms
+    )
+    dims = tuple(
+        dim.model_copy(update={"reference_ids": _renamed(dim.reference_ids, {key: new[0] for key, new in names.items() if key not in new})})
+        for dim in dimensions
+    )
+    update = {
+        "walls": tuple(piece for wall in layer.walls for piece in (split[wall.id][0] if wall.id in split else [wall])),
+        "openings": tuple(moved.get(item.id, item) for item in layer.openings),
+        "rooms": rooms,
+    }
+    return layer.model_copy(update=update), dims

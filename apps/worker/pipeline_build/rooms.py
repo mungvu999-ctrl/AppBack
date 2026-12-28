@@ -372,7 +372,10 @@ def _corner_pieces(a: Wall, b: Wall, tip: np.ndarray) -> tuple[float, list[shape
 
 
 def _outline_points(polygon: shapely.Polygon) -> list[Point]:
-    """Vành ngoài của `polygon` thành điểm mm `js_round`, bỏ điểm trùng liên tiếp và điểm khép."""
+    """Vành ngoài của `polygon` thành điểm mm `js_round`, bỏ điểm trùng liên tiếp và điểm khép.
+
+    Làm tròn có thể làm gai mảnh tự cắt; `union_all` về sau ném `GEOSException` và hỏng cả lượt dựng: giữ mảnh lớn nhất.
+    """
     points = [Point(x=js_round(x), y=js_round(y)) for x, y in polygon.exterior.coords[:-1]]
     deduped: list[Point] = []
     for point in points:
@@ -380,7 +383,11 @@ def _outline_points(polygon: shapely.Polygon) -> list[Point]:
             deduped.append(point)
     if len(deduped) > 1 and deduped[0] == deduped[-1]:
         deduped.pop()
-    return deduped
+    if len(deduped) < 3 or (rounded := shapely.Polygon([(p.x, p.y) for p in deduped])).is_valid:
+        return deduped
+    parts = shapely.get_parts(shapely.set_precision(shapely.make_valid(rounded), 1.0))
+    solid = max(parts, key=lambda part: part.area, default=None)
+    return _outline_points(solid) if isinstance(solid, shapely.Polygon) and solid.area > 0 else deduped
 
 
 def _door_closers(

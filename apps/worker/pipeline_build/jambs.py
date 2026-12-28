@@ -679,15 +679,15 @@ def _missed_walls(
     mm_per_px: float,
     *,
     ground: bool,
-) -> tuple[WallPx, ...]:
-    """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo, lan can nét mảnh ở mép tầng trên."""
+) -> tuple[tuple[WallPx, ...], list[WallPx]]:
+    """`walls` kèm tường mô hình bỏ sót, chắc trước ngờ sau: cặp nét đậm, góc bo; và lan can nét mảnh mép tầng trên."""
     found = lost_walls(solid, pen_ink(page, _FINE_PX), walls, boxes, mm_per_px)
     walls = (*without_filled(walls, found, mm_per_px), *found)
     dark = page.gray < _DARK_GRAY
     kept, corners = round_corners(dark, walls, mm_per_px)
     rails = [] if ground else edge_rails(page.gray < _PEN_GRAY, (*kept, *corners), mm_per_px)
     real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]
-    return (*kept, *tie_ends(rails, real), *tie_ends(corners, (*real, *rails)))
+    return (*kept, *tie_ends(corners, (*real, *rails))), tie_ends(rails, real)
 
 
 def settle_openings(
@@ -714,9 +714,12 @@ def settle_openings(
     solid = _solid_ink(page, drawn, [band for band, _ in boxes])
     if solid is None:
         if drawn and _line_drawing(page, drawn):  # sân thượng: mọi tường vẽ nhạt nên không cỡ nét nào tách được
-            walls = _missed_walls(walls, pen_ink(page), page, [det.box for _, det in boxes], mm_per_px, ground=ground)
+            walls, rails = _missed_walls(
+                walls, pen_ink(page), page, [det.box for _, det in boxes], mm_per_px, ground=ground
+            )
+            walls = (*walls, *rails)
         return walls, detections, page
-    walls = _missed_walls(walls, solid, page, [det.box for _, det in boxes], mm_per_px, ground=ground)
+    walls, rails = _missed_walls(walls, solid, page, [det.box for _, det in boxes], mm_per_px, ground=ground)
     bands = [_wall_band(wall) for wall in walls]
     straight = [band for band in bands if band is not None]
     dark = page.gray < _DARK_GRAY
@@ -739,4 +742,5 @@ def settle_openings(
     read = {id(det) for _, det in boxes}
     others = [det for det in detections if id(det) not in read and not (tagged and _bare_square(det, notes, reader))]
     found = (*(hole.detection() for hole in holes), *others)
-    return (*settled, *_stubs(holes, kept, reader)), found, lines
+    # Lan can đọc bù chỉ có nét mảnh: không qua `_is_wall`, vì ở đó tường không mực đậm bị coi là vách kính.
+    return (*settled, *rails, *_stubs(holes, kept, reader)), found, lines

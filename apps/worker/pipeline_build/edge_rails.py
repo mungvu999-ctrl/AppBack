@@ -1,9 +1,10 @@
 """Đọc bù lan can vẽ nét mảnh ở mép ngoài ban công, sân thượng (KHUNG-02).
 
 `lost_walls` chỉ nhận cặp nét có ít nhất một mặt đậm, vì trong nhà cặp nét mảnh là đồ đạc, tay vịn, kính. Lan can sân
-thượng của nhiều hồ sơ lại vẽ mảnh cả hai mặt. Ở đây chỗ đứng thay cho nét đậm: phía ngoài dải không còn tường nào, hai
-đầu dải đều tựa vào tường hay lan can khác, và dải nằm trong khung các tường dài (thước tỉ lệ, khung tên thì ở ngoài).
-Chỉ gọi cho tầng trên: ở tầng trệt bậc tam cấp, bó vỉa cũng là cặp nét mảnh ở mép ngoài. Hàm thuần, đơn vị px trang.
+thượng của nhiều hồ sơ lại vẽ mảnh cả hai mặt. Ở đây chỗ đứng thay cho nét đậm: phía ngoài dải không còn tường nào, dải
+tựa vào tường hay lan can khác ở hai chỗ cách xa nhau, và dải nằm trong khung các tường dài (thước tỉ lệ, khung
+tên thì ở ngoài). Chỉ gọi cho tầng trên: ở tầng trệt bậc tam cấp, bó vỉa cũng là cặp nét mảnh ở mép ngoài.
+Hàm thuần, đơn vị px trang.
 """
 
 import math
@@ -17,8 +18,9 @@ from packages.ml_contracts.artifacts import WallPx
 
 __all__ = ["REAL_WALL_MM", "edge_rails"]
 
-_RUN_MM: Final = 1100.0
-_THICK_MM: Final = (90.0, 250.0)
+_RUN_MM: Final = 600.0
+_THICK_MM: Final = (60.0, 250.0)
+"""Hông ban công căn hộ ngắn 0,9 m và mỏng 67-85 mm: bỏ hông thì mặt trước không còn chỗ tựa (100 căn thực tế)."""
 _PEN_MM: Final = 60.0
 """Nét dày hơn là vệt đặc, không phải mặt lan can."""
 _SHARED_MIN: Final = 0.8
@@ -27,6 +29,12 @@ _ALONE_MM: Final = 250.0
 _CLEAR_MIN: Final = 0.95
 """Phần chiều dài mà phía ngoài không còn tường nào tới mép trang."""
 _HELD_MM: Final = 300.0
+_HELD_SPAN: Final = 0.5
+"""Hai chỗ tựa xa nhất cách nhau ≥ nửa dải; mặt trước hay vẽ vượt quá hông nên không đòi tựa đúng ở hai đầu."""
+_HUG_MAX: Final = 0.5
+"""Quá nửa khúc giữa của dải nằm sát thân tường là nét chạy dọc tường (gạch chân chữ, phào), không phải lan can."""
+_MARGIN_MM: Final = 2200.0
+"""Lan can ở ngoài khung các tường dài không quá chừng này."""
 REAL_WALL_MM: Final = 100.0
 """Tường mô hình mỏng hơn là mảnh vụn bám dọc nét: không tính là đã đọc, lan can không nối vào nó."""
 _HOST_MM: Final = 1800.0
@@ -60,7 +68,7 @@ def _outer_bands(ink: Mask, known: Mask, run_px: int, mm_per_px: float) -> list[
 
 
 def _held(bands: list[_Band], known: Mask, reach_px: int) -> list[_Band]:
-    """Chỉ giữ dải mà cả hai đầu tựa vào tường hay dải khác; bỏ một dải thì xét lại các dải tựa vào nó."""
+    """Chỉ giữ dải tựa vào tường hay dải khác ở hai chỗ cách xa nhau; bỏ một dải thì xét lại các dải tựa vào nó."""
     while True:
         count = known.astype(np.int32)
         for axis, band in bands:
@@ -70,8 +78,10 @@ def _held(bands: list[_Band], known: Mask, reach_px: int) -> list[_Band]:
             page = (count.T if axis else count).copy()
             page[band.top : band.bottom, band.left : band.right] -= 1
             rows = slice(max(0, band.top - reach_px), band.bottom + reach_px)
-            ends = (page[rows, max(0, end - reach_px) : end + reach_px] for end in (band.left, band.right))
-            if all(bool(end.any()) for end in ends):
+            start, length = max(0, band.left - reach_px), band.right - band.left
+            touched = np.flatnonzero(page[rows, start : band.right + reach_px].any(axis=0)) + start
+            hugging = page[rows, band.left + length // 4 : band.right - length // 4].any(axis=0).mean() > _HUG_MAX
+            if touched.size and touched[-1] - touched[0] >= _HELD_SPAN * length and not hugging:
                 kept.append((axis, band))
         if len(kept) == len(bands):
             return kept
@@ -95,7 +105,8 @@ def edge_rails(dark: Mask, walls: Sequence[WallPx], mm_per_px: float) -> list[Wa
         for band in _outer_bands(ink, body, run_px, mm_per_px)
     ]
     points = np.array([(p.x, p.y) for p in long_])
-    low, high = points.min(axis=0) - run_px * 2, points.max(axis=0) + run_px * 2
+    margin = _MARGIN_MM / mm_per_px
+    low, high = points.min(axis=0) - margin, points.max(axis=0) + margin
     found = [band_wall(band, axis) for axis, band in _held(bands, known, round(_HELD_MM / mm_per_px))]
     return [
         wall

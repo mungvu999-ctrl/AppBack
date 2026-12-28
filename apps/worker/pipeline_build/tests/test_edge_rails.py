@@ -56,15 +56,26 @@ def test_rails_may_hold_each_other_up() -> None:
     assert edge_rails(ink, house, MM) == []
 
 
+def test_small_projecting_balcony_with_an_overrunning_front_is_read() -> None:
+    """Ban công nhỏ (bộ chung cư thực tế tt075): hông dày 76 mm dài 0,9 m, mặt trước vượt hông 0,35 m."""
+    ink = np.zeros((900, 900), np.bool_)
+    _rail(ink, 580, 222, 450)
+    for x in (250, 445):
+        _rail(ink.T, x, 510, 589, 6)
+    house = (*HOUSE[:1], _wall(100, 100, 100, 500), _wall(700, 100, 700, 500), HOUSE[3])
+    assert len(edge_rails(ink, house, MM)) == 3
+
+
 @pytest.mark.parametrize(
     ("rails", "why"),
     [
         (((300, 110, 690, 9),), "giữa nhà, hai phía đều có tường"),
         (((595, 250, 500, 9),), "hai đầu không tựa vào đâu"),
-        (((595, 110, 170, 9),), "ngắn hơn 1,1 m"),
-        (((595, 110, 690, 5),), "mỏng hơn 90 mm: kính"),
+        (((595, 110, 150, 9),), "ngắn hơn 0,6 m"),
+        (((595, 110, 690, 4),), "mỏng hơn 60 mm: kính"),
         (((595, 110, 690, 25),), "dày hơn 250 mm: bậc tam cấp"),
         (((595, 110, 690, 9), (607, 110, 690, 9)), "nhiều nét song song sát nhau: khung kính, bậc"),
+        (((525, 250, 500, 9),), "chạy sát dọc mặt ngoài tường: gạch chân chữ"),
         (((880, 110, 690, 9),), "ngoài khung nhà: thước tỉ lệ"),
     ],
 )

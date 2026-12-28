@@ -244,6 +244,17 @@ def test_settle__untagged_railing_dropped_only_on_tagged_page(tagged: bool, kept
     assert len(_row(plan.settle()[1])) == kept
 
 
+def test_settle__thin_rail_read_at_the_edge_survives_the_solid_ink_check() -> None:
+    """Lan can `edge_rails` đọc được chỉ có nét mảnh: không bị bỏ như vách kính ở bước xét tường."""
+    plan = _plan()
+    _sides(plan, 200, 300)
+    front = ROW + 150
+    plan.line(100, 400, -5, 5, y=front)
+    for x in (100, 390):
+        plan.gray[ROW + HALF : front + 6, [x, x + 10]] = 0
+    assert any(wall.start.y == wall.end.y == pytest.approx(front, abs=1) for wall in plan.settle()[0])
+
+
 @pytest.mark.parametrize(
     ("text", "confidence", "expected"),
     [

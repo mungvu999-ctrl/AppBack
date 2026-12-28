@@ -359,6 +359,7 @@ def _join(
     page: bool = True,
     doorway: int = 0,
     doors: Sequence[shapely.Polygon] = (),
+    wet: Sequence[tuple[float, float]] = (),
 ) -> list[tuple[float, float]]:
     """Hành lang 9 x 1,7 m bị khép ngang ở x = 3000 và 6000 thành ba ô, sau `join_unnamed`: khoảng x từng phòng.
     `divider`: cột px có tường trên trang, chừa `doorway` px giữa; `slip`: ô giữa hụt cạnh trái ngần này mm."""
@@ -369,7 +370,15 @@ def _join(
         mask[20 : 20 + doorway, divider - 5 : divider + 6] = False
     raster = PageRaster(gray=np.where(mask, 0, 255).astype(np.uint8), walls=mask)
     rooms = [shapely.box(0, 0, 3000, 1700), shapely.box(3000 + slip, 0, 6000, 1700), shapely.box(6000, 0, 9000, 1700)]
-    marks = PlanMarks([shapely.LineString([(x, 0), (x, 1700)]) for x in (3000, 6000)], (), seeds, (), (), doors)
+    marks = PlanMarks(
+        [shapely.LineString([(x, 0), (x, 1700)]) for x in (3000, 6000)],
+        (),
+        seeds,
+        (),
+        (),
+        doors,
+        [shapely.Point(p) for p in wet],
+    )
     joined = join_unnamed(rooms, walls, marks, page=raster if page else None, mm_per_px=10.0)
     return sorted((round(room.bounds[0]), round(room.bounds[2])) for room in joined)
 
@@ -424,3 +433,21 @@ def test_room_with_two_names_is_left_alone(fake_clock: FakeClock) -> None:
     """Phòng ôm hai nhãn: số ghi của một nhãn không nói gì về cả phòng."""
     seeds = [_seed(800, 850, 13.2), _seed(2300, 850, None)]
     assert _join(_walls(fake_clock, _frame(9000, 1700)), seeds) == THREE
+
+
+@pytest.mark.parametrize(
+    ("wet", "found"),
+    [([(4500, 850)], [(0, 3000), (3000, 6000), (6000, 9000)]), ([(1000, 400), (4500, 850), (7000, 850)], [(0, 9000)])],
+    ids=["wc-mat-nhan", "cung-la-wc"],
+)
+def test_piece_with_sanitary_ware_only_joins_a_room_that_has_some(
+    fake_clock: FakeClock, wet: list[tuple[float, float]], found: list[tuple[float, float]]
+) -> None:
+    """WC hẹp mất nhãn, cửa không dò ra: không thành một góc hành lang đang hụt số ghi (tt007)."""
+    assert _join(_walls(fake_clock, _frame(9000, 1700)), [_seed(1500, 850, 13.2)], wet=wet) == found
+
+
+def test_labels_without_an_area_do_not_use_up_the_cap(fake_clock: FakeClock) -> None:
+    """Trần nhãn chỉ đếm nhãn có số ghi."""
+    blank = [_seed(-5000, 850, None)] * 200
+    assert _join(_walls(fake_clock, _frame(9000, 1700)), [*blank, _seed(1500, 850, 13.2)]) == [(0, 9000)]

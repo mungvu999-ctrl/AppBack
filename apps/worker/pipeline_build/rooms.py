@@ -115,7 +115,8 @@ _KITCHEN_RUN_MM = 2000
 _WARDROBE_MIN_MM = 900
 """Tủ áo có cạnh dài ngắn hơn không làm phòng ngủ: kệ/tủ nhỏ ở lô gia, phòng tắm."""
 
-_WET_LABELS = frozenset({"washing_machine", "sanitary_fixture", "shower"})
+_SANITARY_LABELS = frozenset({"sanitary_fixture", "shower"})
+_WET_LABELS = _SANITARY_LABELS | {"washing_machine"}
 """Phòng có máy giặt/thiết bị vệ sinh không thành phòng ngủ vì tủ áo."""
 
 _OUTSIDE_SHARE = 0.3
@@ -1681,7 +1682,8 @@ _FURNITURE_PULL: dict[RoomUsage, int] = {"livingRoom": 1, "bedroom": 1, "corrido
 Bếp không xét: bàn ăn thường nằm ở phòng ăn kề nó (can02 tầng 1)."""
 _FURNITURE_LABELS = frozenset({"bed", "wardrobe", "table", "chair"})
 _SURE_DOOR = 0.6
-"""Hộp cửa tin từ mức này là cửa thật; cửa suy từ nét vẽ hay khe tường mang 0,5."""
+"""Hộp ô mở tin từ mức này là thật (cửa lùa ra ban công hay bị dò thành cửa sổ); ô suy từ nét vẽ
+hay khe tường mang 0,5."""
 _NOTED_ROOMS = 3
 _NOTED_SHARE = 0.8
 """Tờ ghi diện tích từng phòng (`_areas_noted`): ≥ 3 phòng có tên và ≥ 80 % trong đó kèm số m²."""
@@ -1756,8 +1758,9 @@ def _plan_marks(
     stairs = [box.exterior.coords for label, box in boxes if label == "stair"]
     borders = [shapely.LineString(edge) for ring in stairs for edge in itertools.pairwise(ring)]
     things = [box.centroid for label, box in boxes if label in _FURNITURE_LABELS]
-    doors = [_mm_box(d.box, scaling) for d in detections if d.label in _DOOR_LABELS and d.confidence >= _SURE_DOOR]
-    return PlanMarks(closers, borders, seeds, things, _axes_mm(axes, scaling), doors)
+    doors = [_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS and d.confidence >= _SURE_DOOR]
+    wet = [box.centroid for label, box in boxes if label in _SANITARY_LABELS]
+    return PlanMarks(closers, borders, seeds, things, _axes_mm(axes, scaling), doors, wet)
 
 
 def _axes_mm(axes: Sequence[shapely.LineString], scaling: Scaling) -> list[shapely.LineString]:

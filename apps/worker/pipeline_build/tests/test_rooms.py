@@ -1731,3 +1731,28 @@ def test_tip_joints_bridge_a_wall_read_as_two_shifted_pieces(fake_clock: FakeClo
     assert _tip_joints([]) == []
     rooms = build_rooms(walls, (), (), level_id=LEVEL_ID, scaling=_IDENTITY, clock=fake_clock, dropped=Counter())
     assert [room.area_m2 for room in rooms] == pytest.approx([9.0, 9.0], abs=0.1)
+
+
+@pytest.mark.parametrize(
+    ("extra", "count"),
+    [
+        ((), 1),
+        ((DetectionPx(label="window", box=_box(445, 70, 455, 180), confidence=0.8),), 2),
+        ((DetectionPx(label="sanitary_fixture", box=_box(600, 100, 640, 140), confidence=0.8),), 2),
+    ],
+    ids=["loi-thong", "co-cua", "wc-mat-nhan"],
+)
+def test_build_rooms__corridor_closed_at_a_narrow_spot_is_one_room(
+    extra: tuple[DetectionPx, ...], count: int, fake_clock: FakeClock
+) -> None:
+    """Hai mẩu tường thắt hành lang còn 1,1 m: số m² ghi dưới tên cho biết cả hai nửa là một phòng (tt066)."""
+    walls = [
+        *_box_walls(fake_clock, 9000, 2500),
+        _wall(fake_clock, (4500, 0), (4500, 700)),
+        _wall(fake_clock, (4500, 1800), (4500, 2500)),
+    ]
+    mask = np.zeros((260, 910), dtype=np.bool_)
+    mask[:71, 445:456] = mask[180:, 445:456] = True
+    page = PageRaster(gray=np.where(mask, 0, 255).astype(np.uint8), walls=mask)
+    texts = (_label("HANH LANG", 200, 100), _label("21,0 m2", 200, 114))
+    assert len(_balcony_rooms(fake_clock, page, walls, extra, texts)[0]) == count

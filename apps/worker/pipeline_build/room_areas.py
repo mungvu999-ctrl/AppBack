@@ -116,7 +116,7 @@ class RoomSeed:
 class PlanMarks:
     """Thứ ngoài tường mà bản vẽ cho biết (mm): `closers` khe cửa đã khép (đo thông thủy như tường), `borders` đường
     ranh khác (mép thang), `seeds` nhãn, `things` tâm bàn, ghế, giường, tủ áo, `axes` đường trục (`grid_axes`),
-    `doors` hộp cửa đi mô hình thấy rõ."""
+    `doors` hộp ô mở mô hình thấy rõ, `wet` tâm thiết bị vệ sinh."""
 
     closers: Sequence[shapely.LineString]
     borders: Sequence[shapely.LineString]
@@ -124,6 +124,7 @@ class PlanMarks:
     things: Sequence[shapely.Point]
     axes: Sequence[shapely.LineString] = ()
     doors: Sequence[shapely.Polygon] = ()
+    wet: Sequence[shapely.Point] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,7 +538,8 @@ def join_unnamed(
 
     `_refit` cần vùng đúng số ghi và coi khe ngắn là cửa, nên hành lang bị khép ngang chỗ hẹp vẫn thành hai phòng
     (tt066, tt046). Đo 100 căn thực tế: 13 mảnh hợp vào không quá số ghi đều thuộc phòng ấy; mảnh của phòng khác đều
-    làm quá gần 10 % trở lên. Ranh có cửa thật (`marks.doors`) hay chỉ hở một phần nhỏ (`_PASSAGE`) là vách phòng khác.
+    làm quá gần 10 % trở lên. Ranh có cửa thật (`marks.doors`) hay chỉ hở một phần nhỏ (`_PASSAGE`) là vách phòng khác;
+    mảnh có thiết bị vệ sinh chỉ về phòng cũng có (WC mất nhãn không thành một góc hành lang).
     Mỗi lượt ghép mảnh có cạnh hở dài nhất, tới khi đủ số ghi. Phòng không đổi giữ nguyên đối tượng cũ.
     """
     joined = list(rooms)
@@ -545,7 +547,8 @@ def join_unnamed(
         return joined
     plan = _plan(walls, marks, None, mm_per_px)
     named = shapely.MultiPoint([seed.centre for seed in marks.seeds])
-    for seed in marks.seeds[:_MAX_LABELS]:
+    wet = shapely.MultiPoint(list(marks.wet))
+    for seed in [seed for seed in marks.seeds if seed.m2 is not None][:_MAX_LABELS]:
         room = next((room for room in joined if room.contains(seed.centre)), None)
         if seed.m2 is None or room is None or len(shapely.get_parts(room.intersection(named))) > 1:
             continue
@@ -553,6 +556,8 @@ def join_unnamed(
             found: list[tuple[float, shapely.Polygon, shapely.Polygon]] = []
             for other in joined:
                 if other is room or other.distance(room) > _SAME_LINE_MM or other.intersects(named):
+                    continue
+                if other.intersects(wet) and not room.intersects(wet):
                     continue
                 edge = room.exterior.intersection(other.exterior.buffer(_SAME_LINE_MM))
                 gap = _unwalled_mm(edge, page, mm_per_px)

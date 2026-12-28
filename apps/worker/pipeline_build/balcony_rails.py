@@ -29,6 +29,8 @@ type _XY = tuple[float, ...]
 _AREA_SLACK: Final = 0.12
 """Lệch cho phép giữa vùng đổ màu và số m² in (100 căn thực tế: 100/102 ban công lệch dưới mức này)."""
 _THICK_MM: Final = 100.0
+_SCRAP_MM: Final = 60.0
+"""Tường mô hình mỏng hơn là mảnh vụn bám dọc nét."""
 _BEND_MM: Final = 40.0
 """Đường viền đơn giản hoá tới sai số này: lan can cong thành dãy dây ngắn."""
 _REACH_MM: Final = 200.0
@@ -66,6 +68,19 @@ def _indoors(cells: NDArray[np.int32], rooms: frozenset[int], start: _XY, end: _
     return hits > len(_PROBES) / 2
 
 
+def _filled(ink: Mask, start: _XY, end: _XY, reach: float) -> bool:
+    """Quá nửa dải sát đoạn viền, về một phía, là mực: thân tường hay trụ tô đặc, không phải cửa."""
+    length = math.dist(start, end)
+    normal = np.array([end[1] - start[1], start[0] - end[0]]) / length * reach
+    along = np.array(start) + np.outer(_PROBES, np.subtract(end, start))
+    for side in (normal, -normal):
+        spots = np.rint(along[:, None] + np.outer((0.3, 0.5, 0.7), side)).astype(int)
+        cols, rows = (np.clip(spots[..., k], 0, ink.shape[1 - k] - 1) for k in (0, 1))
+        if ink[rows, cols].mean() > 0.5:
+            return True
+    return False
+
+
 def balcony_rails(
     ink: Mask,
     walls: Sequence[WallPx],
@@ -99,11 +114,12 @@ def balcony_rails(
         _at(cells, *_centre(box)) for box, label, _ in names if label is not None and label.usage != "loggia"
     ).difference(outdoors)
     reach = _REACH_MM / mm_per_px
+    # Mẩu mỏng hơn mọi tường, lan can là nét kính cửa lùa mô hình đọc nhầm, bước sau bỏ đi: không tính là đã có (tt061).
     house = shapely.union_all(
         [
             shapely.LineString([(w.start.x, w.start.y), (w.end.x, w.end.y)]).buffer(w.thickness_px / 2 + reach)
             for w in walls
-            if (w.start.x, w.start.y) != (w.end.x, w.end.y)
+            if (w.start.x, w.start.y) != (w.end.x, w.end.y) and w.thickness_px * mm_per_px >= _SCRAP_MM
         ]
         + [shapely.box(b.x_min, b.y_min, b.x_max, b.y_max).buffer(reach) for b in boxes]
     )
@@ -134,7 +150,7 @@ def balcony_rails(
                 pad_x, pad_y = (0.0, half) if x1 - x0 > y1 - y0 else (half, 0.0)
                 door = BoxPx(x_min=max(0.0, x0 - pad_x), y_min=max(0.0, y0 - pad_y), x_max=x1 + pad_x, y_max=y1 + pad_y)
                 edge = shapely.LineString([start, end])
-                if edge.intersection(hinged).length <= edge.length / 2:
+                if edge.intersection(hinged).length <= edge.length / 2 and not _filled(ink, start, end, reach):
                     doors.append(DetectionPx(label="door", box=door, confidence=_CONFIDENCE))
                 rails.append(_rail(start, end, mm_per_px))
         for run in _runs(outer, house, _RUN_MIN_MM / mm_per_px):

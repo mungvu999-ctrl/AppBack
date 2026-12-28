@@ -24,7 +24,7 @@ from packages.vision.dimensions.rooms import match_room_label
 __all__ = ["balcony_rails"]
 
 Mask = NDArray[np.bool_]
-type _XY = tuple[float, float]
+type _XY = tuple[float, ...]
 
 _AREA_SLACK: Final = 0.12
 """Lệch cho phép giữa vùng đổ màu và số m² in (100 căn thực tế: 100/102 ban công lệch dưới mức này)."""

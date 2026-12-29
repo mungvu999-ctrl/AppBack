@@ -968,6 +968,27 @@ def test_blank_gap_is_a_passage_not_a_door(fake_clock: FakeClock) -> None:
     assert guessed == ("fixed", 0.5, None)
 
 
+@pytest.mark.parametrize(("known", "low", "kept"), [(True, 240, 0), (False, 240, 1), (True, 130, 1), (True, 80, 1)])
+def test_build_walls__opening_on_a_solid_wall_is_dropped(
+    known: bool, low: int, kept: int, fake_clock: FakeClock
+) -> None:
+    """Hộp cửa rơi trọn vào tường đặc → bỏ và đếm; trang không tách được mực đậm, hay ô mở chạm khe thật thì giữ."""
+    page = _door_page(90, arc=False)
+    page = PageRaster(gray=page.gray, walls=page.walls, solid=page.walls if known else None)
+    dropped: Counter[str] = Counter()
+    result = build_walls(
+        [wall_px(0, 100, 400, 100, thickness_px=10)],
+        [det("door", low, 90, low + 90, 110)],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(10.0, 10.0),
+        clock=fake_clock,
+        dropped=dropped,
+        page=page,
+    )
+    assert len(result.openings) == kept
+    assert dropped["openingUnattached"] == 1 - kept
+
+
 @pytest.mark.parametrize(("kind", "swing", "leaf"), [("double", "double", (0.0, 1.0)), ("sliding", "sliding", None)])
 def test_gap_door__reads_kind(kind: str, swing: str, leaf: tuple[float, float] | None) -> None:
     """K-13a: cửa đoán trên khe (C5) dùng cùng kiểu đọc được: hai cánh → `double` có hướng cánh, ray → `sliding`."""

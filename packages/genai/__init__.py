@@ -1,8 +1,9 @@
-"""packages.genai — cổng gọi mô hình sinh (Gemini trên Vertex AI) cho AID-01."""
+"""packages.genai — cổng gọi mô hình sinh (Gemini API bằng khoá thường, hoặc Vertex AI) cho AID-01."""
 
 from packages.genai.port import (
     GENAI_AUTH,
     GENAI_BAD_RESPONSE,
+    GENAI_REFUSED,
     GENAI_UNAVAILABLE,
     GenAI,
     GenAIError,
@@ -13,12 +14,14 @@ from packages.genai.port import (
     Thinking,
 )
 from packages.genai.settings import GenAISettings, get_genai_settings, reset_genai_settings_cache
-from packages.genai.vertex import VertexGemini, create_genai
+from packages.genai.vertex import ApiKeyGemini, VertexGemini, create_genai
 
 __all__ = [
     "GENAI_AUTH",
     "GENAI_BAD_RESPONSE",
+    "GENAI_REFUSED",
     "GENAI_UNAVAILABLE",
+    "ApiKeyGemini",
     "GenAI",
     "GenAIError",
     "GenAIResult",

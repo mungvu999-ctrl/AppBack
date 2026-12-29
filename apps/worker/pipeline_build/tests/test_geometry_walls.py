@@ -5,6 +5,7 @@
 
 import math
 from collections import Counter
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ import pytest
 from apps.worker.pipeline_build.clusters import axis_share, region_labels
 from apps.worker.pipeline_build.geometry import Scaling, build_walls
 from apps.worker.pipeline_build.ids import new_spatial_id
-from packages.ml_contracts.artifacts import PointPx, WallPx
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, WallPx
 from packages.testing.fixtures.clock import FakeClock
 
 
@@ -153,6 +154,54 @@ def test_build_walls__short_piece_near_main_box(piece: WallPx, kept: bool, fake_
     assert (4 in result.input_to_wall) is kept
 
 
+@pytest.mark.parametrize("beside", [2, 1, 0])
+def test_build_walls__short_pier_between_two_doors_kept(beside: int, fake_clock: FakeClock) -> None:
+    """Trụ 0,43 m thẳng hàng tường, xa hộp căn (can03 T2): kẹp giữa hai cửa thì giữ, thiếu một cửa là nét gióng."""
+    walls = [*_room(2000, 2000, 12000, 10000), wall_px(13100, 10000, 13530, 10000)]
+    spans = [(12100, 13100), (13530, 14530)][:beside]
+    result = build_walls(
+        walls,
+        [
+            DetectionPx(label="door", box=BoxPx(x_min=a, y_min=9890, x_max=b, y_max=10110), confidence=0.8)
+            for a, b in spans
+        ],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(1.0, 1.0),
+        clock=fake_clock,
+        dropped=Counter(),
+    )
+    assert (4 in result.input_to_wall) == (beside == 2)
+
+
+@pytest.mark.parametrize(
+    ("label", "confidence", "kept"), [("door", 0.88, True), ("door", 0.5, False), ("window", 0.9, False)]
+)
+def test_build_walls__outbuilding_with_sure_door_kept(
+    label: Literal["door", "window"], confidence: float, kept: bool, fake_clock: FakeClock
+) -> None:
+    """CUA-01: kho 3 x 2,4 m cách căn 4 m có cửa đi chắc chắn giữa hai khúc tường → giữ; cửa kém tin hay chỉ có cửa sổ
+    (sơ đồ vị trí căn) → bỏ như cũ."""
+    unit = _room(0, 0, 20000, 10000)
+    shed = [
+        wall_px(24000, 0, 27000, 0),
+        wall_px(27000, 0, 27000, 2400),
+        wall_px(27000, 2400, 26000, 2400),
+        wall_px(24800, 2400, 24000, 2400),
+        wall_px(24000, 2400, 24000, 0),
+    ]
+    box = BoxPx(x_min=24900, y_min=2300, x_max=25900, y_max=2500)
+    result = build_walls(
+        unit + shed,
+        [DetectionPx(label=label, box=box, confidence=confidence)],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(1.0, 1.0),
+        clock=fake_clock,
+        dropped=Counter(),
+    )
+    assert (set(range(4, 9)) <= set(result.input_to_wall)) == kept
+    assert len(result.openings) == int(kept)
+
+
 def test_build_walls__far_large_cluster_kept(fake_clock: FakeClock) -> None:
     """Cụm xa nhưng không nhỏ (căn thứ hai cùng cỡ) không phải sơ đồ vị trí: giữ cả hai."""
     dropped: Counter[str] = Counter()
@@ -263,6 +312,30 @@ def test_build_walls__far_region_off_axis_dropped(second: list[WallPx], kept: bo
     assert dropped["isolatedBlock"] == (0 if kept else len(second))
     assert set(result.input_to_wall) >= set(range(4))
     assert (len(result.input_to_wall) == 4 + len(second)) is kept
+
+
+@pytest.mark.parametrize(
+    ("rail", "kept"),
+    [
+        pytest.param(wall_px(10200, 1000, 10200, 6100, 60), True, id="balcony-rail"),
+        pytest.param(wall_px(1000, 8200, 6000, 8200, 60), True, id="rail-below"),
+        pytest.param(wall_px(10200, 500, 10200, 2500, 60), False, id="too-short"),
+        pytest.param(wall_px(11500, 500, 11500, 5000, 60), False, id="too-far"),
+        pytest.param(wall_px(10200, 3000, 10200, 9000, 60), False, id="past-the-house"),
+        pytest.param(wall_px(10100, 500, 10500, 5000, 60), False, id="slanted"),
+    ],
+)
+def test_build_walls__lone_rail_in_front_of_the_house_is_kept(rail: WallPx, kept: bool, fake_clock: FakeClock) -> None:
+    """Lan can ban công vẽ rời hai đầu, cách tường nhà 2,2 m (anh12) được giữ; nét xa, ngắn, xiên thì bỏ."""
+    result = build_walls(
+        _room(0, 0, 8000, 6000) + _room(1000, 1000, 7000, 5000) + [rail],
+        [],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(1.0, 1.0),
+        clock=fake_clock,
+        dropped=Counter(),
+    )
+    assert (8 in result.input_to_wall) is kept
 
 
 @pytest.mark.parametrize(("gap", "joined"), [(2000, False), (1200, True)])

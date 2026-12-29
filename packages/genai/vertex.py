@@ -1,26 +1,31 @@
-"""`VertexGemini`: gọi Gemini trên Vertex AI bằng service account (AID-01).
+"""Gọi Gemini `generateContent`: `ApiKeyGemini` (khoá Gemini API thường) và `VertexGemini` (service account, AID-01).
 
-Port hành vi `call()`/`endpoint()` của bản thử `F:/runs/design-director/director.py`:
-đầu ra JSON theo `responseJsonSchema`, thử lại 429/500/503/504 lùi dần (2, 4, 8 s),
-tối đa 4 lượt, timeout 120 s. Lớp HTTP (`Post`) và `sleep` tiêm được để test không cần mạng.
+Hai lớp chỉ khác địa chỉ và cách xác thực; phần chung ở `_Gemini`: dựng thân, thử lại 429/500/503/504 lùi dần trong một
+trần thời gian, che bí mật trong câu lỗi, đọc đáp án JSON hoặc ảnh. Lớp HTTP (`Post`) và `sleep` tiêm được để test
+không cần mạng.
 """
 
 import base64
+import http.client
 import json
+import re
 import threading
 import time
 import urllib.error
 import urllib.request
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Final, Protocol
+from typing import Any, ClassVar, Final, Protocol
 
 from packages.genai.port import (
     GENAI_AUTH,
     GENAI_BAD_RESPONSE,
+    GENAI_REFUSED,
     GENAI_UNAVAILABLE,
     GenAI,
     GenAIError,
     GenAIResult,
+    ImagePart,
     Part,
     TextPart,
     Thinking,
@@ -32,9 +37,14 @@ ENDPOINT: Final = (
     "https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/google/models/{model}"
     ":generateContent"
 )
+API_KEY_ENDPOINT: Final = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TIMEOUT_S: Final = 60.0
 MAX_ATTEMPTS: Final = 3
-"""Xấu nhất một lời gọi 3 lần 60 s + lùi 2 + 4 s; bốn lời gọi một lượt ~12,4 phút, dưới trần quét `running` 15 phút."""
+BUDGET_S: Final = 150.0
+"""Trần thời gian một lời gọi JSON, gồm mọi lần thử lại: năm lời gọi một lượt ≤ 12,5 phút, dưới trần quét `running`
+15 phút (`design_director_running_max_age_s`)."""
+IMAGE_BUDGET_S: Final = 120.0
+"""Trần một lời gọi tạo ảnh, một lần đợi được dùng hết: người dùng đang chờ request này, nginx cắt sau 130 s."""
 MAX_OUTPUT_TOKENS: Final = 8192
 RETRY_STATUSES: Final = frozenset({429, 500, 503, 504})
 _ERROR_BODY_CHARS: Final = 300
@@ -92,10 +102,33 @@ def request_body(parts: Sequence[Part], schema: Mapping[str, Any], thinking: Thi
         "generationConfig": {
             "responseMimeType": "application/json",
             "responseJsonSchema": dict(schema),
-            "thinkingConfig": {"thinkingLevel": thinking},
+            "thinkingConfig": {"thinkingLevel": thinking.upper()},  # enum của `generateContent` viết hoa
             "maxOutputTokens": MAX_OUTPUT_TOKENS,
         },
     }
+
+
+def image_request_body(parts: Sequence[Part]) -> dict[str, Any]:
+    """Thân `generateContent` xin ảnh cỡ 2K; tỉ lệ khung để mô hình theo ảnh gửi kèm. Mô hình tạo ảnh không nhận
+    `maxOutputTokens` (https://ai.google.dev/gemini-api/docs/image-generation)."""
+    return {
+        "contents": [{"role": "user", "parts": [_part_json(p) for p in parts]}],
+        "generationConfig": {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"imageSize": "2K"}},
+    }
+
+
+def parse_image(raw: bytes) -> ImagePart:
+    """Ảnh đầu tiên của `candidates[0]` không phải phần `thought`. Đáp án không có ảnh → `GENAI_REFUSED` kèm lý do của
+    Google; sai dạng → `GENAI_BAD_RESPONSE`."""
+    try:
+        parts = json.loads(raw)["candidates"][0]["content"]["parts"]
+        blob = next(p["inlineData"] for p in parts if "inlineData" in p and not p.get("thought"))
+        return ImagePart(base64.b64decode(blob["data"], validate=True), blob["mimeType"])
+    except (LookupError, StopIteration):
+        reasons = re.findall(r'"(?:blockReason|finishReason)"\s*:\s*"(\w+)"', raw.decode(errors="replace"))
+        raise GenAIError(GENAI_REFUSED, f"không có ảnh: {', '.join(reasons) or 'không nêu lý do'}") from None
+    except (ValueError, TypeError, AttributeError):
+        raise GenAIError(GENAI_BAD_RESPONSE, "đáp án ảnh sai dạng") from None
 
 
 def parse_response(raw: bytes) -> tuple[dict[str, Any], int, int]:
@@ -116,8 +149,90 @@ def parse_response(raw: bytes) -> tuple[dict[str, Any], int, int]:
     return data, int(usage.get("promptTokenCount", 0)), int(usage.get("candidatesTokenCount", 0))
 
 
-class VertexGemini:
-    """Bản `GenAI` thật; dùng chung được giữa các luồng (làm mới token có khoá)."""
+class _Gemini(ABC):
+    """Phần chung của hai bản `GenAI` thật; lớp con cho địa chỉ, tên header xác thực và bí mật."""
+
+    auth_header: ClassVar[str]
+    auth_format: ClassVar[str]
+
+    def __init__(self, url: str, post: Post, sleep: Callable[[float], None]) -> None:
+        """Giữ địa chỉ `generateContent` (không bao giờ chứa khoá) và hai hàm tiêm được."""
+        self._url = url
+        self._post = post
+        self._sleep = sleep
+
+    @abstractmethod
+    def _secret(self) -> str:
+        """Khoá hay token gửi trong header của lần thử này."""
+
+    def generate_json(
+        self, parts: Sequence[Part], schema: Mapping[str, Any], *, thinking: Thinking = "low"
+    ) -> GenAIResult:
+        """Xem `GenAI.generate_json`."""
+        started = time.monotonic()
+        data, tokens_in, tokens_out = parse_response(
+            self._call(request_body(parts, schema, thinking), TIMEOUT_S, BUDGET_S)
+        )
+        return GenAIResult(data, tokens_in, tokens_out, round(time.monotonic() - started, 3))
+
+    def generate_image(self, parts: Sequence[Part]) -> ImagePart:
+        """Xem `GenAI.generate_image`."""
+        return parse_image(self._call(image_request_body(parts), IMAGE_BUDGET_S, IMAGE_BUDGET_S))
+
+    def _call(self, payload: Mapping[str, Any], timeout_s: float, budget_s: float) -> bytes:
+        """Thân đáp án 200; thử lại lỗi tạm thời trong `budget_s`. Khoá bị từ chối → `GENAI_AUTH`, hết lượt →
+        `GENAI_UNAVAILABLE`, mã khác → `GENAI_BAD_RESPONSE`; câu lỗi đã che bí mật."""
+        deadline = time.monotonic() + budget_s
+        body = json.dumps(payload).encode()
+        last = ""
+        for attempt in range(MAX_ATTEMPTS):
+            if attempt:
+                self._sleep(2.0 * 2 ** (attempt - 1))
+            secret = self._secret()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            headers = {"Content-Type": "application/json", self.auth_header: self.auth_format.format(secret)}
+            try:
+                status, raw = self._post(self._url, headers, body, min(timeout_s, left))
+            except (OSError, http.client.HTTPException) as exc:  # URLError, TimeoutError, đứt giữa thân
+                last = f"lỗi mạng: {type(exc).__name__}"
+                continue
+            if status == 200:
+                return raw
+            detail = f"HTTP {status}: {raw.decode(errors='replace').replace(secret, '***')[:_ERROR_BODY_CHARS]}"
+            # Gemini API trả 400 `INVALID_ARGUMENT` cho khoá sai, không phải 401.
+            if status in (401, 403) or (status == 400 and b"API_KEY_INVALID" in raw):
+                raise GenAIError(GENAI_AUTH, detail)
+            if status not in RETRY_STATUSES:
+                raise GenAIError(GENAI_BAD_RESPONSE, detail)
+            last = detail
+        raise GenAIError(GENAI_UNAVAILABLE, f"hết lượt thử hoặc hết giờ; {last}")
+
+
+class ApiKeyGemini(_Gemini):
+    """Gemini API bằng khoá thường; `repr` mặc định của lớp không in trường nào nên không lộ khoá."""
+
+    auth_header = "x-goog-api-key"
+    auth_format = "{}"
+
+    def __init__(
+        self, key: str, *, model: str, post: Post = urllib_post, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
+        """Nhận khoá đã kiểm (`GenAISettings.api_key`) và tên mô hình."""
+        super().__init__(API_KEY_ENDPOINT.format(model=model), post, sleep)
+        self._key = key
+
+    def _secret(self) -> str:
+        """Chính khoá, không hết hạn."""
+        return self._key
+
+
+class VertexGemini(_Gemini):
+    """Gemini trên Vertex AI; dùng chung được giữa các luồng (làm mới token có khoá)."""
+
+    auth_header = "Authorization"
+    auth_format = "Bearer {}"
 
     def __init__(
         self,
@@ -130,14 +245,12 @@ class VertexGemini:
         google_request: Callable[[], Any] = _google_request,
     ) -> None:
         """Nhận credentials (đã gắn scope), dự án, mô hình; `post`/`sleep`/`google_request` tiêm cho test."""
+        super().__init__(ENDPOINT.format(project=project, model=model), post, sleep)
         self._credentials = credentials
-        self._url = ENDPOINT.format(project=project, model=model)
-        self._post = post
-        self._sleep = sleep
         self._google_request = google_request
         self._lock = threading.Lock()
 
-    def _token(self) -> str:
+    def _secret(self) -> str:
         """Bearer token còn hạn; làm mới dưới khoá khi hết hạn. Lỗi làm mới → `GENAI_AUTH`/`GENAI_UNAVAILABLE`."""
         from google.auth import exceptions
 
@@ -154,36 +267,15 @@ class VertexGemini:
             raise GenAIError(GENAI_AUTH, "không có token")
         return token
 
-    def generate_json(
-        self, parts: Sequence[Part], schema: Mapping[str, Any], *, thinking: Thinking = "low"
-    ) -> GenAIResult:
-        """Gọi `generateContent`, thử lại lỗi tạm thời; 401/403 → `GENAI_AUTH`, hết lượt → `GENAI_UNAVAILABLE`."""
-        started = time.monotonic()
-        body = json.dumps(request_body(parts, schema, thinking)).encode()
-        last = ""
-        for attempt in range(MAX_ATTEMPTS):
-            if attempt:
-                self._sleep(2.0 * 2 ** (attempt - 1))
-            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._token()}"}
-            try:
-                status, raw = self._post(self._url, headers, body, TIMEOUT_S)
-            except OSError as exc:  # URLError, TimeoutError, ConnectionError
-                last = f"lỗi mạng: {type(exc).__name__}"
-                continue
-            if status == 200:
-                data, tokens_in, tokens_out = parse_response(raw)
-                return GenAIResult(data, tokens_in, tokens_out, round(time.monotonic() - started, 3))
-            detail = f"HTTP {status}: {raw[:_ERROR_BODY_CHARS].decode(errors='replace')}"
-            if status in (401, 403):
-                raise GenAIError(GENAI_AUTH, detail)
-            if status not in RETRY_STATUSES:
-                raise GenAIError(GENAI_BAD_RESPONSE, detail)
-            last = detail
-        raise GenAIError(GENAI_UNAVAILABLE, f"hết {MAX_ATTEMPTS} lượt; {last}")
 
+def create_genai(settings: GenAISettings, *, model: str | None = None) -> GenAI | None:
+    """Cổng thật từ cấu hình: có khoá thường thì Gemini API, không thì Vertex; `None` khi chưa có khoá (tính năng tắt).
 
-def create_genai(settings: GenAISettings) -> GenAI | None:
-    """`VertexGemini` từ cấu hình; `None` khi chưa có khoá (tính năng tắt)."""
+    `model` vắng = `design_director_model`.
+    """
+    model = model or settings.design_director_model
+    if key := settings.api_key():
+        return ApiKeyGemini(key, model=model)
     info = settings.service_account_info()
     project = settings.project()
     if info is None or project is None:
@@ -196,4 +288,4 @@ def create_genai(settings: GenAISettings) -> GenAI | None:
         )
     except (ValueError, KeyError):
         raise GenAIError(GENAI_AUTH, "khoá service account không hợp lệ") from None
-    return VertexGemini(creds, project=project, model=settings.design_director_model)
+    return VertexGemini(creds, project=project, model=model)

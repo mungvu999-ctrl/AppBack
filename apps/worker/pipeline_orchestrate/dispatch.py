@@ -56,6 +56,24 @@ async def is_multistorey(db: AsyncSession, floor_pk: int) -> bool:
     return (await db.execute(count)).scalar_one() >= MULTISTOREY_MIN_FLOORS
 
 
+async def storey_place(db: AsyncSession, floor_pk: int) -> tuple[bool, bool]:
+    """Tầng `floor_pk` là (tầng trệt, tầng trên cùng) của dự án nhiều tầng; một tầng hay tầng lạ → `(False, False)`.
+
+    Tầng trệt là tầng thấp nhất có cốt sàn từ 0 trở lên (hầm có cốt âm). Tầng đếm như `is_multistorey`.
+    """
+    project = select(FloorRow.project_id).where(FloorRow.pk == floor_pk).scalar_subquery()
+    rows = await db.execute(
+        select(FloorRow.pk, FloorRow.elevation_mm)
+        .where(FloorRow.project_id == project, FloorRow.deleted_at.is_(None), FloorRow.is_section.is_(False))
+        .order_by(FloorRow.elevation_mm, FloorRow.floor_order)
+    )
+    floors = [(pk, elevation) for pk, elevation in rows]
+    if len(floors) < MULTISTOREY_MIN_FLOORS:
+        return False, False
+    ground = next((pk for pk, elevation in floors if elevation >= 0), None)
+    return floor_pk == ground, floor_pk == floors[-1][0]
+
+
 def queue_infer(
     db: AsyncSession,
     *,

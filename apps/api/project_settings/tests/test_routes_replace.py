@@ -4,6 +4,7 @@ C14 (hai người song song) ở `test_concurrency.py`.
 """
 
 import unicodedata
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -23,6 +24,7 @@ from apps.api.project_settings.tests.support import (
 )
 from packages.db.models.projects import Project
 from packages.testing.factories.auth import make_user
+from packages.testing.factories.drawing_sets import make_drawing_set
 from packages.testing.fixtures.access import activity_rows, assert_one_activity
 from packages.testing.fixtures.clock import FakeClock
 
@@ -42,6 +44,7 @@ async def test_settings_replace_settings__C01(api_client: httpx.AsyncClient, db_
         "defaultScaleMmPerPx": 2.5,
         "detectFurniture": True,
         "separateUnits": False,
+        "useDocumentLook": True,
     }
     second = await put_settings(api_client, project.id, owner, replace_body(1, snapToleranceMm=41))
     assert second.status_code == 200
@@ -129,6 +132,8 @@ async def test_settings_replace_settings__rounding_and_writer(
         {"separateUnits": 1},
         {"houseType": "lau-dai"},
         {"houseType": 1},
+        {"useDocumentLook": "no"},
+        {"useDocumentLook": 0},
     ],
 )
 async def test_settings_replace_settings__C02(
@@ -187,6 +192,35 @@ async def test_settings_replace_settings__C01_house_type(
     assert cleared.status_code == 200
     assert "houseType" not in cleared.json()
     assert (await read_settings(db_session, project.id)).house_type is None
+
+
+async def test_settings_replace_settings__C01_document_look(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """MAU-01: màu của bộ hồ sơ mới nhất còn sống ra ở `documentLook` (N5 lẫn N6); tắt `useDocumentLook` thì vẫn trả màu
+    (để bật lại được), vắng khoá giữ lựa chọn cũ."""
+    owner, project = await seed_engineer_project(db_session)
+    assert "documentLook" not in (await api_client.get(settings_path(project.id), headers=headers_of(owner))).json()
+    old, new, gone = [await make_drawing_set(db_session, project=project) for _ in range(3)]
+    for row, colour, minutes in ((old, "#111111", 0), (new, "#e2c9ac", 1), (gone, "#222222", 2)):
+        row.appearance = {"source": "both", "wallColor": colour, "wallMaterial": "plaster", "shutters": True}
+        row.created_at += timedelta(minutes=minutes)
+    gone.deleted_at = gone.created_at
+    await db_session.commit()
+
+    off = await put_settings(api_client, project.id, owner, replace_body(0, useDocumentLook=False))
+    assert off.status_code == 200, off.text
+    kept = await put_settings(api_client, project.id, owner, replace_body(1, snapToleranceMm=41))
+    read = await api_client.get(settings_path(project.id), headers=headers_of(owner))
+    assert read.json() == kept.json()
+    assert kept.json()["useDocumentLook"] is False
+    assert kept.json()["documentLook"] == {
+        "source": "both",
+        "wallColor": "#e2c9ac",
+        "wallMaterial": "plaster",
+        "woodSlats": False,
+        "shutters": True,
+    }
 
 
 async def test_settings_replace_settings__C01_detect_furniture(

@@ -9,9 +9,10 @@ Hai nửa, một nguồn sự thật:
   ML dừng ở điểm kiểm gần nhất (trước nạp model, trước đọc trang, giữa từng ô ảnh, trước ghi),
   task còn xếp hàng thoát ngay khi tới lượt — giải phóng tiến trình ML.
 
-Idempotent theo nghĩa kết quả: sau lời gọi, lượt tải không còn lượt chạy sống. Bấm đôi, huỷ lượt
-đã xong hay đã huỷ đều 200 với `Progress` hiện tại (lượt đã `completed` giữ nguyên — kết quả không
-bị bỏ chỉ vì người dùng bấm chậm). Không ghi nhật ký hoạt động (cột Nhật ký "—", như N51).
+Idempotent theo nghĩa kết quả: sau lời gọi, lượt tải không còn lượt chạy nào chưa lưu kết quả. Bấm đôi,
+huỷ lượt đã xong hay đã huỷ đều 200 với `Progress` hiện tại (lượt đã `completed`, hay đã lưu lớp và đang ở
+bước cuối `qualityCheck`, giữ nguyên — kết quả không bị bỏ chỉ vì người dùng bấm chậm; NO-1190).
+Không ghi nhật ký hoạt động (cột Nhật ký "—", như N51).
 """
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,5 +26,5 @@ from packages.core.clock import Clock
 async def cancel_upload(db: AsyncSession, *, project_id: str, upload_id: str, clock: Clock) -> dict[str, object]:
     """Huỷ lượt chạy sống của lượt tải; trả `Progress` sau huỷ. 404 `upload` khi không thuộc dự án/tầng đã xoá."""
     facts = await load_upload(db, project_id=project_id, upload_id=upload_id)
-    await cancel_upload_runs(db, upload_id=facts.id, clock=clock)
+    await cancel_upload_runs(db, upload_id=facts.id, clock=clock, keep_saved=True)
     return await progress_wire(db, facts.id)

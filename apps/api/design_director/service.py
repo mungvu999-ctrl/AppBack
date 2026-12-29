@@ -38,6 +38,7 @@ async def read_state(db: AsyncSession, *, project_id: str, settings: DesignDirec
     suggested = (await db.execute(_SUGGESTED, {"p": project_id})).scalar_one_or_none()
     return DesignConceptState(
         enabled=settings.available,
+        photo_enabled=settings.photo_available,
         suggested_style_id=suggested,
         active=_wire(dict(active)) if active is not None else None,
     )

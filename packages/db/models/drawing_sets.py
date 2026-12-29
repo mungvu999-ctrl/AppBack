@@ -76,6 +76,9 @@ class DrawingSetRow(Base, TimestampMixin, SoftDeleteMixin):
     nhất của bộ mà màn loại hình và đề xuất ngôi nhà dùng chung. NULL = bộ phân tích trước NHA-50."""
     units_imperial: Mapped[int | None] = mapped_column(Integer, default=None)
     """Số chữ feet-inch đếm cùng lượt với `units_metric`; hai cột cùng NULL hay cùng có."""
+    appearance: Mapped[Any] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)
+    """Màu và vật liệu mặt ngoài đọc từ hồ sơ (MAU-01, `packages/domain/drawing_set/appearance.py`); N5 trả ở
+    `documentLook`. NULL = không đọc được gì, hoặc bộ phân tích trước MAU-01."""
 
     __table_args__ = (
         CheckConstraint(one_of("status", SET_STATUSES), name="status"),

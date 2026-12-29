@@ -43,6 +43,14 @@ def scale_status(scale_source: ScaleSource) -> Literal["unresolved"] | None:
     return "unresolved" if scale_source in ("pipeline", "project_default") else None
 
 
+def is_scale_provisional(doc: FloorDocument) -> bool:
+    """Tỉ lệ đang lưu chỉ là tạm: máy đoán, mặc định dự án, hay số máy người chỉ chấp nhận (H4, K4), chưa ai đo thật.
+
+    Mục đã duyệt lúc ấy là duyệt hình dạng theo pixel, không duyệt số mm, nên phải đi theo khi tỉ lệ đổi.
+    """
+    return scale_status(doc.scale_source) == "unresolved" or doc.scale_accepted is not None
+
+
 def provisional_scale_source(scale_source: ScaleSource) -> Literal["pipeline", "project_default"] | None:
     """Nguồn của tỉ lệ tạm, đi kèm `scaleStatus` (UX-R1 K12): vắng đúng khi `scaleStatus` vắng.
 

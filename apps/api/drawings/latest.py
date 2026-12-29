@@ -11,10 +11,11 @@ ngoài sắp và cắt trang theo `(floor_order, floors.pk)` — thứ tự `Flo
 """
 
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Annotated, Any, Final
 
 from fastapi import Depends
-from sqlalchemy import Row, Select, or_, select, true, tuple_
+from sqlalchemy import Row, Select, and_, func, or_, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.core.deps import DbSession
@@ -32,6 +33,10 @@ LATEST_OP: Final = "drawings_list_latest_uploads"
 
 MAX_LIMIT: Final = 200
 
+RECEIVING_IDLE: Final = timedelta(minutes=10)
+"""Lượt tải `receiving` im quá ngần này (không khúc mới) là bỏ dở: không còn là mục "đang chờ" của tầng (NO-1191).
+Dòng vẫn nhận khúc tiếp được tới khi lịch dọn xoá nó (`UPLOAD_ABANDON_AFTER_H`)."""
+
 router = protected_router(tags=["drawings"])
 LatestPage = Annotated[PageParams, Depends(page_params(MAX_LIMIT))]
 
@@ -41,7 +46,8 @@ def _candidates(project_id: str) -> Select[Any]:
 
     Thứ tự trong `DISTINCT ON` **là** luật chọn: ứng viên có lượt chạy đứng trước
     (`nulls_last` trên `run.created_at`), rồi lượt chạy mới nhất, rồi lượt tải mới nhất.
-    Tầng không có lượt chạy nào thì `rejected` bị loại — nó chưa bao giờ là ảnh của tầng. Lượt tải đã gỡ
+    Tầng không có lượt chạy nào thì `rejected` bị loại — nó chưa bao giờ là ảnh của tầng; `receiving` im
+    quá `RECEIVING_IDLE` cũng vậy (so bằng `now()` của Postgres, nơi đặt `updated_at`). Lượt tải đã gỡ
     (`removed_at`, `remove.py`) bị loại hẳn: tầng vừa gỡ bản vẽ không còn mục cho "Xử lý lại" chạy lại.
     """
     latest_run = (
@@ -65,7 +71,13 @@ def _candidates(project_id: str) -> Select[Any]:
         .outerjoin(latest_run, true())
         .outerjoin(DrawingRow, (DrawingRow.floor_pk == FloorRow.pk) & (DrawingRow.upload_id == UploadRow.id))
         .where(FloorRow.project_id == project_id, FloorRow.deleted_at.is_(None), UploadRow.removed_at.is_(None))
-        .where(or_(latest_run.c.run_id.is_not(None), UploadRow.status != "rejected"))
+        .where(
+            or_(
+                latest_run.c.run_id.is_not(None),
+                UploadRow.status == "complete",
+                and_(UploadRow.status == "receiving", UploadRow.updated_at >= func.now() - RECEIVING_IDLE),
+            )
+        )
         .distinct(FloorRow.pk)
         .order_by(
             FloorRow.pk,

@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
+from apps.worker.pipeline_build import geometry
 from apps.worker.pipeline_build.geometry import (
     DOOR_KIND_UNREAD,
     Scaling,
@@ -26,6 +27,7 @@ from apps.worker.pipeline_build.geometry import (
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.rooms import build_rooms
+from apps.worker.pipeline_build.swing import Leaf
 from apps.worker.pipeline_build.tests.helpers import build_wrapped
 from apps.worker.pipeline_build.tests.test_geometry_walls import wall_px
 from packages.domain.spatial import Point, Segment
@@ -438,6 +440,27 @@ def test_build_walls__overlapping_openings_keep_higher_confidence(fake_clock: Fa
     assert dropped["openingOverlap"] == 2
 
 
+@pytest.mark.parametrize(
+    ("beside", "spans"),
+    [
+        pytest.param(det("door", 2100, 950, 3000, 1050, 0.5), [(1000, 1200), (2200, 800)], id="cua-sat-cua-so"),
+        pytest.param(det("door", 200, 950, 1100, 1050, 0.5), [(1000, 1200), (200, 800)], id="cua-truoc-cua-so"),
+        pytest.param(det("window", 2100, 950, 3000, 1050, 0.5), [(1000, 1200), (2261, 739)], id="hai-cua-so"),
+        pytest.param(det("door", 1750, 950, 2650, 1050, 0.5), [(1000, 1200)], id="lan-nua-o"),
+        pytest.param(det("door", 2050, 950, 2450, 1050, 0.5), [(1000, 1200)], id="con-lai-qua-hep"),
+    ],
+)
+def test_build_walls__slightly_lapping_neighbour_is_trimmed(
+    fake_clock: FakeClock, beside: DetectionPx, spans: list[tuple[int, int]]
+) -> None:
+    """Cửa sát cửa sổ, hai hộp lấn nhau ít: cắt phần lấn; bỏ cả cửa thì tường đặc chắn lối đi (tt033, tt094)."""
+    dropped: Counter[str] = Counter()
+    window = det("window", 1000, 950, 2200, 1050, 0.9)
+    result = run([wall_px(0, 1000, 4000, 1000)], [window, beside], fake_clock, dropped)
+    assert [(o.offset_mm, o.width_mm) for o in result.openings] == spans
+    assert dropped["openingOverlap"] == 2 - len(spans)
+
+
 def test_build_walls__furniture_labels_ignored_without_counting(fake_clock: FakeClock) -> None:
     """Nhãn đồ đạc không thành ô mở và **không** vào `dropped` (việc của `build_furniture`)."""
     dropped: Counter[str] = Counter()
@@ -836,6 +859,7 @@ def _door_page(width_px: int, *, arc: bool) -> PageRaster:
     ("width_px", "arc", "swing"),
     [
         pytest.param(160, False, "sliding", id="wide-no-arc"),
+        pytest.param(160, True, "sliding", id="wide-with-lone-leaf"),
         pytest.param(140, True, "double", id="1.4m-with-arc"),
         pytest.param(140, False, "left", id="1.4m-no-arc"),
         pytest.param(90, True, "left", id="single-leaf"),
@@ -844,7 +868,10 @@ def _door_page(width_px: int, *, arc: bool) -> PageRaster:
 def test_build_walls__door_swing_from_width_and_arc(
     width_px: int, arc: bool, swing: str, fake_clock: FakeClock
 ) -> None:
-    """C3: cửa đi không cung mà rộng ≥ 1,5 m → lùa; có cung mà rộng > 1,2 m → hai cánh; còn lại cánh đơn."""
+    """C3: cửa đi không cung mà rộng ≥ 1,5 m → lùa; có cung mà rộng > 1,2 m → hai cánh; còn lại cánh đơn.
+
+    CUA-01: khe ≥ 1,5 m mà chỉ thấy một cánh là nét đồ đạc trong phòng → vẫn là cửa lùa.
+    """
     result = build_walls(
         [wall_px(0, 100, 400, 100, thickness_px=10)],
         [det("door", 130, 90, 130 + width_px, 110)],
@@ -923,6 +950,24 @@ def test_build_walls__wide_unread_door_counted(fake_clock: FakeClock) -> None:
     assert narrow[DOOR_KIND_UNREAD] == 0
 
 
+def test_blank_gap_is_a_passage_not_a_door(fake_clock: FakeClock) -> None:
+    """Khe không vẽ cánh, ray nào (moi5 T1: ba lối thông thành cửa lùa) → `fixed`, web dựng ô trống không cánh."""
+    page = _door_page(160, arc=False)
+    page.gray[~page.walls] = 255
+    (opening,) = build_walls(
+        [wall_px(0, 100, 400, 100, thickness_px=10)],
+        [det("door", 130, 90, 290, 110)],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(10.0, 10.0),
+        clock=fake_clock,
+        dropped=Counter(),
+        page=page,
+    ).openings
+    assert (opening.kind, opening.width_mm, opening.swing) == ("door", 1600, "fixed")
+    guessed = _gap_door(Point(x=1300, y=1000), Point(x=2900, y=1000), 100, page, Scaling(10.0, 10.0))
+    assert guessed == ("fixed", 0.5, None)
+
+
 @pytest.mark.parametrize(("kind", "swing", "leaf"), [("double", "double", (0.0, 1.0)), ("sliding", "sliding", None)])
 def test_gap_door__reads_kind(kind: str, swing: str, leaf: tuple[float, float] | None) -> None:
     """K-13a: cửa đoán trên khe (C5) dùng cùng kiểu đọc được: hai cánh → `double` có hướng cánh, ray → `sliding`."""
@@ -930,6 +975,12 @@ def test_gap_door__reads_kind(kind: str, swing: str, leaf: tuple[float, float] |
     assert got[0] == swing
     assert got[1] == 0.5
     assert got[2] == leaf
+
+
+def test_gap_door__wide_gap_with_lone_leaf_is_sliding() -> None:
+    """CUA-01: cửa đoán trên khe (C5) cũng theo luật đó."""
+    got = _gap_door(Point(x=1300, y=1000), Point(x=2900, y=1000), 100, _door_page(160, arc=True), Scaling(10.0, 10.0))
+    assert got == ("sliding", 0.5, None)
 
 
 def test_build_walls__wide_door_without_page_is_sliding(fake_clock: FakeClock) -> None:
@@ -1093,3 +1144,17 @@ def test_close_envelope_gaps__extended_host_not_reread_from_input(fake_clock: Fa
     result = close_envelope_gaps(fanned, rooms, **shared)
     assert result.walls[left].centreline.end == Point(x=2400, y=0)
     assert result.walls[-1].centreline == Segment(start=Point(x=2000, y=0), end=far)
+
+
+@pytest.mark.parametrize(
+    ("width", "blank", "expected"), [(100, True, True), (130, False, True), (130, True, False), (160, False, False)]
+)
+def test_single_leaf_on_a_wide_gap_needs_a_real_leaf(
+    width: int, blank: bool, expected: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Một cánh trên khe 1,3 m chỉ tin khi khe không phải lối thông; từ 1,5 m thì không bao giờ (CUA-01)."""
+    leaf = Leaf(hinge_at_b=False, side=1)
+    monkeypatch.setattr(geometry, "read_leaf", lambda *_: leaf)
+    monkeypatch.setattr(geometry, "is_passage", lambda *_: blank)
+    found = geometry._door_leaf(_door_page(width, arc=False), (100, 100), (100 + width, 100), 50, 10.0)
+    assert found == (leaf if expected else None)

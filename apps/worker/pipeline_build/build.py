@@ -21,7 +21,9 @@ import shapely
 from shapely import STRtree
 
 from apps.worker.pipeline_build.arcs import explode_arcs, join_arcs
+from apps.worker.pipeline_build.balcony_rails import balcony_regions
 from apps.worker.pipeline_build.clusters import Box, grow_region, wall_clusters
+from apps.worker.pipeline_build.columns import add_columns
 from apps.worker.pipeline_build.constants import DROPPED_KEYS
 from apps.worker.pipeline_build.furniture_dedup import dedupe_furniture
 from apps.worker.pipeline_build.geometry import (
@@ -33,10 +35,14 @@ from apps.worker.pipeline_build.geometry import (
     close_envelope_gaps,
 )
 from apps.worker.pipeline_build.ids import new_spatial_id
+from apps.worker.pipeline_build.jambs import settle_openings
+from apps.worker.pipeline_build.low_walls import names_balcony, settle_low_walls
+from apps.worker.pipeline_build.planters import add_planters
 from apps.worker.pipeline_build.residual import PageRaster, residual_ink_boxes
+from apps.worker.pipeline_build.room_areas import grid_axes, without_axes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
 from apps.worker.pipeline_build.swing import settle_reversed
-from apps.worker.pipeline_build.wall_runs import merge_wall_runs
+from apps.worker.pipeline_build.wall_runs import merge_wall_runs, open_twin_walls
 from packages.core.clock import Clock
 from packages.core.pipeline import PipelineCode
 from packages.domain.rules_ai import apply_post_rules
@@ -72,6 +78,7 @@ from packages.ml_contracts.artifacts import (
     WallsResult,
 )
 from packages.vision.dimensions import pair_dimension_lines, parse_length_mm, parse_scale_note, wall_spans
+from packages.vision.dimensions.areas import area_values
 from packages.vision.dimensions.chains import CLUSTER_TOLERANCE, densest_cluster
 from packages.vision.stairs import TextBox, plan_stairs
 
@@ -132,6 +139,13 @@ _AXIS_AGREEMENT: Final = 0.15
 """Cụm chuỗi chung hoà nhưng cụm chữ ngang và chữ dọc đều suy được, lệch <= 15 % → ảnh giãn không đều (scan/in
 lệch trục vài %, f-23 7 %, ch-13 13 %), lấy trung bình nhân hai trục; lệch hơn (1:100 vs 1:50 là 2 lần) → không đoán.
 Tỉ lệ cứu bằng luật này luôn ghi `scaleChecks.anisotropic` (cụm khác vẫn cạnh tranh) nên vẫn báo `scaleUnresolved`."""
+_CONFLICT_WALL_LIMIT: Final = 3.0
+"""Không có ước cửa: tỉ lệ đo lệch ước bề dày tường quá 3 lần mới nghi (NO-1183/1184). Đo trên 135 bản vẽ thật đọc đúng
+tỉ lệ: ước tường lệch nhiều nhất 2,95 lần, ước cửa 1,52 lần (dưới `_DOOR_WALL_LIMIT`)."""
+_RIVAL_MIN: Final = 3
+_RIVAL_SPREAD: Final = 1.5
+"""Cụm chuỗi ≥ 3 mẫu lệch tỉ lệ đã chọn > 1,5 lần là hình vẽ thứ hai trên tờ (1:100 cạnh 1:50); ít mẫu hay lệch ít hơn
+là chữ đọc nhầm, số đo lọt lòng (hay gặp ở mặt bằng thật: 7-10 %)."""
 _ROOT_KEYS: Final = frozenset({"schemaVersion", "layer", "dimensions", "scaleMmPerPx", "scaleSource", "dropped"})
 _SUGGESTION_CONFIDENCE: Final = 0.5
 """Gợi ý mực dư chưa có điểm của mô hình: lấy đúng trần "kém tin" `LOW_CONFIDENCE_CAP` nên luật 2 không hạ nữa."""
@@ -167,9 +181,9 @@ _OPTIONAL_KEYS: Final = frozenset(
 
 ScaleChecks = Mapping[str, Mapping[str, float]]
 """Nghi vấn về tỉ lệ cho bước kiểm chất lượng (chưa lên API): `anisotropic` {x, y} mm/px của hai trục chữ,
-`estimateSpread` {door, wallThickness} mm/px của hai ước. Chỉ ghi khi có; `anisotropic` đổi tỉ lệ chuỗi thành
-trung bình nhân hai trục khi hai cụm trục cùng sát khung tường chính (`_anisotropy`), `estimateSpread` không đổi
-tỉ lệ."""
+`estimateSpread` {door, wallThickness} mm/px của hai ước, `sourceConflict` {measured, estimate} mm/px khi tỉ lệ đo từ
+chữ mâu thuẫn ước từ cửa/tường (`_source_conflict`). Chỉ ghi khi có; `anisotropic` đổi tỉ lệ chuỗi thành trung bình
+nhân hai trục khi hai cụm trục cùng sát khung tường chính (`_anisotropy`), hai nghi vấn kia không đổi tỉ lệ."""
 
 
 class AreaLabel(NamedTuple):
@@ -184,6 +198,7 @@ _AREA_LABEL_KEYS: Final = frozenset({"x", "y", "m2"})
 _SCALE_CHECK_KEYS: Final = {
     "anisotropic": frozenset({"x", "y"}),
     "estimateSpread": frozenset({"door", "wallThickness"}),
+    "sourceConflict": frozenset({"measured", "estimate"}),
 }
 
 
@@ -646,6 +661,29 @@ def _door_scale(
     return _single_leaf_scale(rects, sides, wall_scale) or door
 
 
+def _source_conflict(
+    measured: float, texts: Sequence[TextPx], detections: Sequence[DetectionPx], walls: Sequence[WallPx]
+) -> dict[str, float]:
+    """`{measured, estimate}` khi tỉ lệ đo từ chữ không thể đúng với cửa và tường trên cùng bản vẽ, không thì `{}`.
+
+    Hai lỗi im lặng nó bắt: chi tiết cùng tờ có nhiều số đo hơn mặt bằng (NO-1183), và số nguyên ghi bằng cm đọc như mm
+    (NO-1184, nhỏ đi 10 lần). Chỉ báo để người dùng hiệu chỉnh, không chọn tỉ lệ khác. Nghi khi lệch ước cửa (thiếu
+    cửa: ước bề dày tường) quá ngưỡng, hay khi trên tờ còn cụm chuỗi khớp ước đó hơn mà mm/px lớn hơn tỉ lệ đã chọn:
+    chi tiết luôn vẽ to hơn mặt bằng, nên cụm mm/px nhỏ hơn chỉ là chi tiết cạnh một mặt bằng đọc đúng.
+    """
+    if not walls:
+        return {}
+    wall = _build_scale(walls, measured)
+    door = _door_scale(detections, walls, wall)
+    estimate, limit = (wall, _CONFLICT_WALL_LIMIT) if door is None else (door, _DOOR_WALL_LIMIT)
+    off = _spread(measured, estimate)
+    rival = _largest_cluster([s for s in _chain_samples(texts) if _ratio(s) > _RIVAL_SPREAD * measured])
+    closer = len(rival) >= _RIVAL_MIN and _spread(_ratio(rival[0]), estimate) < off
+    if off <= limit and not closer:
+        return {}
+    return {"measured": round(measured, 6), "estimate": round(estimate, 6)}
+
+
 def _single_leaf_scale(rects: np.ndarray, sides: np.ndarray, wall_scale: float) -> float | None:
     """R6 (sửa sau phản biện): hộp `door` đa số là cửa lùa/cửa đôi -> tỉ lệ từ cụm cửa một cánh, hay `None`.
 
@@ -896,6 +934,12 @@ class _Attempt:
     """Trang + mặt nạ tường: đọc chiều mở cửa từ nét vẽ (QT-SWING)."""
     stairs: bool = False
     """Dự án nhiều tầng (NHA-56): hộp `stair` thành đồ đạc kể cả khi `furniture=False` (thang là kết cấu, NO-871)."""
+    ground: bool = False
+    """Tầng thấp nhất từ cốt 0 của dự án (`build_layer.ground_storey`)."""
+    axes: tuple[shapely.LineString, ...] = ()
+    """Đường trục (px) của trang gốc: `page` ở trên chỉ còn mực đen, đã mất nét trục."""
+    scan: PageRaster | None = None
+    """Trang gốc còn nét xám: gạch chéo của bồn cây (`add_planters`)."""
 
 
 def _assembled(
@@ -922,6 +966,8 @@ def _assembled(
         scale_trusted=trusted,
         closers_out=closers,
         page=context.page,
+        axes=context.axes,
+        balconies=balcony_regions(context.scan, context.detections, context.texts, scaling.build) if trusted else (),
         **shared,
     )
     joined, rooms = join_arcs(wall_set, rooms, context.arc_of)
@@ -963,6 +1009,13 @@ def _attempt(
     # Khúc thẳng hàng chạm nhau cùng `kind` → một tường một bề dày (WALL-RUN), rồi `reversed` so với luật phía mở FE
     # trên phòng sau luật hậu xử lý (QT-SWING, `swing.py`).
     layer, dimensions = merge_wall_runs(dedupe_furniture(apply_post_rules(layer)), dimensions)
+    layer, dimensions = open_twin_walls(layer, dimensions, clock)
+    # RAO-01: lan can, tường rào hạ thấp sau khi gộp khúc (gộp sau đó sẽ nối lại nhà với rào).
+    layer = settle_low_walls(
+        layer, texts=context.texts, page=context.page, scaling=scaling, clock=clock, ground=context.ground
+    )
+    layer = add_planters(layer, context.scan, scaling=scaling, level_id=context.level_id, clock=clock)
+    layer = add_columns(layer, context.scan, scaling=scaling, level_id=context.level_id, clock=clock)
     layer = settle_reversed(layer, wall_set.leaves)
     if has_critical(check_integrity(layer, level_id=context.level_id)):
         raise ValueError("lớp dựng ra có lỗi toàn vẹn critical")
@@ -974,7 +1027,9 @@ def _corners(box: BoxPx) -> tuple[float, float, float, float]:
     return (box.x_min, box.y_min, box.x_max, box.y_max)
 
 
-def _stairs(page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float | None) -> tuple[DetectionPx, ...]:
+def _stairs(
+    page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float | None, *, top_storey: bool
+) -> tuple[DetectionPx, ...]:
     """Hộp `stair` từ bộ dò thang hình học (NHA-56, NO-869, luật R1 của `packages.vision.stairs.plan`).
 
     Không có trang hay tỉ lệ còn đoán (`None`) → `()`: ngưỡng bậc/bước thang tính bằng mm, tỉ lệ sai thì dò sai.
@@ -982,7 +1037,8 @@ def _stairs(page: PageRaster | None, texts: Sequence[TextPx], mm_per_px: float |
     """
     if page is None or mm_per_px is None:
         return ()
-    found = plan_stairs(page.gray, mm_per_px, [TextBox(t.text, _corners(t.box)) for t in texts])
+    boxes = [TextBox(t.text, _corners(t.box)) for t in texts]
+    found = plan_stairs(page.gray, mm_per_px, boxes, top_storey=top_storey)
     out: list[DetectionPx] = []
     for check in found:
         x0, y0, x1, y1 = check.well.box
@@ -1035,6 +1091,8 @@ def build_layer(
     vector_page: bool = True,
     furniture: bool = True,
     stairs: bool = False,
+    ground_storey: bool = False,
+    top_storey: bool = False,
 ) -> BuiltLayer:
     """Ba artifact ML (px) → lớp không gian (mm) theo B5-05 [6]; không sửa đối số, không I/O.
 
@@ -1048,7 +1106,8 @@ def build_layer(
     chuỗi là trung bình nhân hai trục. `furniture=False` (cài đặt dự án `detectFurniture` tắt):
     không dựng đồ, không gợi ý mực dư; hộp phát hiện vẫn cho ô mở, tỉ lệ theo cửa và nhãn phòng. `stairs=True` (dự án
     nhiều tầng, NHA-56): thêm hộp `stair` của bộ dò hình học trước khi tìm mực dư, thành đồ đạc `kind="stair"` kể
-    cả khi `furniture=False` (NO-871).
+    cả khi `furniture=False` (NO-871). `ground_storey`/`top_storey`: chỗ của tầng trong dự án; tầng trệt có rào sân dù
+    không đọc được cốt ±0.000 (NO-1153), tầng trên cùng thì hộp thang ôm cả phần vẽ nét đứt (NO-1147).
     """
     if width_px < 1 or height_px < 1:
         raise ValueError(f"ảnh {width_px}x{height_px} px không hợp lệ")
@@ -1058,7 +1117,6 @@ def build_layer(
     base: Counter[str] = Counter()
     whole = _filtered_walls(walls.walls, size, base)
     walls_px, arc_of = explode_arcs(whole)
-    first_of = tuple(k for k, arc in enumerate(arc_of) if arc is None or k == 0 or arc_of[k - 1] != arc)
     detections = _filtered_boxes(objects.detections, MAX_DETECTIONS, size, base, "detections")
     texts = _filtered_boxes(text.items, MAX_TEXTS, size, base, "texts")
     scale, basis, samples, rejected, axes = _resolved_scale(whole, texts, fallback_mm_per_px, base)
@@ -1070,6 +1128,8 @@ def build_layer(
         checks["anisotropic"] = anisotropic
         if basis == "chain" and same_plan:  # cụm đông nhất chỉ là một trục; trung bình nhân chia đều phần giãn
             scale = Decimal(repr(math.sqrt(anisotropic["x"] * anisotropic["y"]))).quantize(_QUANTUM)
+    if basis != "default" and (conflict := _source_conflict(float(scale), texts, detections, walls_px)):
+        checks["sourceConflict"] = conflict
     noted = _note_scale(walls_px, texts, px_per_paper_mm) if basis == "default" else None
     noted = _trusted_note(noted, vector_page=vector_page, detections=detections, walls=walls_px)
     if noted is not None:
@@ -1085,8 +1145,13 @@ def build_layer(
     final = float(scale)
     build = final if source == "pipeline" else _build_scale(walls_px, final)
     trusted = source == "pipeline" and not estimated
+    ground_storey = ground_storey and not names_balcony(texts)
+    # CUA-01: tường và hộp ô mở đối chiếu với nét đậm của trang; sau bước tỉ lệ vì ngưỡng tính bằng mm.
+    whole, detections, strokes = settle_openings(whole, detections, texts, page, build, ground=ground_storey)
+    walls_px, arc_of = explode_arcs(whole)
+    first_of = tuple(k for k, arc in enumerate(arc_of) if arc is None or k == 0 or arc_of[k - 1] != arc)
     if stairs:
-        detections = (*detections, *_stairs(page, texts, final if trusted else None))
+        detections = (*detections, *_stairs(page, texts, final if trusted else None, top_storey=top_storey))
     suggestions = _suggestions(page, walls_px, detections, texts, final if trusted else None) if furniture else ()
     # Tỉ lệ ước từ tường chỉ đúng tầm ±30 %: không dựng `Dimension` từ mẫu "khớp" nó (bước 7).
     attempt_source = source if trusted else "estimate"
@@ -1104,7 +1169,9 @@ def build_layer(
         first_of,
         furniture,
     )
-    context = replace(context, page=page, stairs=stairs)
+    grid = grid_axes(page, _plan_frame(whole, build), build)
+    strokes = strokes and replace(strokes, raw=without_axes(page, grid))
+    context = replace(context, page=strokes, scan=page, stairs=stairs, axes=grid, ground=ground_storey)
     dropped = base.copy()
     layer, dimensions = _attempt(context, scaling=Scaling(build, final), clock=clock, dropped=dropped)
     if build != final:
@@ -1171,7 +1238,6 @@ def text_shape(texts: Sequence[TextPx]) -> dict[str, int]:
 
 AREA_NOTE_MIN_M2: Final = 25.0
 """Số "N m²" nhỏ hơn là diện tích một phòng (phòng khách căn hộ hiếm quá 25 m²); từ đây trở lên có thể là cả căn."""
-_AREA_NOTE: Final = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:m2|m²|㎡)", re.IGNORECASE)
 
 
 def area_notes(texts: Sequence[TextPx]) -> tuple[float, ...]:
@@ -1181,7 +1247,7 @@ def area_notes(texts: Sequence[TextPx]) -> tuple[float, ...]:
     dựng (BENCH3D-24 `AREA_TEXT_MISMATCH`). Đơn vị m² đủ phân biệt với số đo dài nên không lọc theo `span_px` (bước
     ghép chuỗi kích thước có khi gán nhầm đường kích thước cho chữ diện tích).
     """
-    values = {float(match.replace(",", ".")) for text in texts for match in _AREA_NOTE.findall(text.text)}
+    values = {value for text in texts for value in area_values(text.text)}
     return tuple(sorted(value for value in values if value >= AREA_NOTE_MIN_M2))
 
 
@@ -1194,8 +1260,8 @@ def area_labels(texts: Sequence[TextPx], mm_per_px: float) -> tuple[AreaLabel, .
     scaling = Scaling(mm_per_px, mm_per_px)
     found: set[AreaLabel] = set()
     for text in texts:
-        values = _AREA_NOTE.findall(text.text)
-        value = float(values[0].replace(",", ".")) if len(values) == 1 else 0.0
+        values = area_values(text.text)
+        value = values[0] if len(values) == 1 else 0.0
         if value > 0:
             centre = scaling.point((text.box.x_min + text.box.x_max) / 2, (text.box.y_min + text.box.y_max) / 2)
             found.add(AreaLabel(centre.x, centre.y, value))

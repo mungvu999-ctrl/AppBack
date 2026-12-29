@@ -178,6 +178,8 @@ async def _build_and_write(storage: ObjectStorage, payload: BuildStepPayload, ke
             vector_page=vector_page,
             furniture=payload.detect_furniture,
             stairs=payload.detect_stairs,
+            ground_storey=payload.ground_storey,
+            top_storey=payload.top_storey,
         )
     except ValueError as exc:
         raise PermanentError(PIPELINE_BUILD_INVALID) from exc

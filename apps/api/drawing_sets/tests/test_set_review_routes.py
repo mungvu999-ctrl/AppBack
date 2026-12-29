@@ -534,7 +534,7 @@ async def test_replace_views_rereads_roof_lines_when_the_view_region_changes(
     assert response.status_code == 200, response.text
     with pytest.raises(AppError):
         await analysis.read_pending_roof_lines(db_sessionmaker, local_storage, set_id)
-    assert pages[2:] == [0, 1]  # có thử tải trang 1, kho hỏng
+    assert pages[2:] == [0]  # kho hỏng ngay lúc tải chữ của trang 1 (MAI-01), chưa tới ảnh
     assert [view.get("roofLines") for view in response.json()["views"]] == [None, None, None]
     rows = await _views(db_sessionmaker, set_id)
     assert ["roofLines" in (row.machine or {}) for row in rows] == [False, False, False]

@@ -12,6 +12,8 @@ from typing import Final
 
 import pytest
 
+from apps.api.project_settings.schemas import DocumentLookOut
+from packages.domain.design_director.answer import LOOK_COLOURS, LOOK_FLAGS, LOOK_OPTIONS
 from packages.testing.boundary import WORKER_BLOCKED
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[4]
@@ -36,3 +38,12 @@ def test_imports_without_web_or_crypto_packages(module: str) -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_look_uses_the_document_look_wire_shape() -> None:
+    """Tên trường và giá trị của `result.look` khớp `documentLook` của N5 (trừ `source`, `style`), để web dùng chung."""
+    schema = DocumentLookOut.model_json_schema()["properties"]
+    assert {*LOOK_COLOURS, *LOOK_FLAGS, *LOOK_OPTIONS} == set(schema) - {"source", "style"}
+    for name, values in LOOK_OPTIONS.items():
+        enum = next(option["enum"] for option in schema[name]["anyOf"] if "enum" in option)
+        assert set(values) == set(enum), name

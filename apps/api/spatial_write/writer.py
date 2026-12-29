@@ -20,10 +20,11 @@ Python** truyền sai đối số (không bao giờ do dây gửi lên).
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
+from math import dist
 from typing import Final, Literal, Protocol
 
 from sqlalchemy import BigInteger, DateTime, Insert, Text, cast, func, insert, literal, select, update
@@ -32,10 +33,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api.drawings.drawings import current_drawing
 from apps.api.projects.summaries import set_layer_counts, touch_project
-from apps.api.spatial_read.assemble import scale_status
+from apps.api.spatial_read.assemble import is_scale_provisional
 from apps.api.spatial_read.codec import document_to_json, entity_ids
 from apps.api.spatial_read.counts import layer_counts
-from apps.api.spatial_read.documents import FloorDocument, ScaleSource, ensure_document, load_document
+from apps.api.spatial_read.documents import (
+    FloorDocument,
+    ScaleChange,
+    ScaleSource,
+    ensure_document,
+    load_document,
+    scale_history_to_json,
+)
 from apps.api.spatial_read.entity_ids import claim_entity_ids
 from apps.api.spatial_read.readiness import latest_run_facts, scale_snapshot_of
 from apps.api.spatial_write.changes import remote_changes_since
@@ -74,6 +82,7 @@ from packages.domain.spatial import (
     mark_edited_dimensions,
     polygon_area_m2,
 )
+from packages.domain.spatial.arc import arc_points
 
 _log: Final = logging.getLogger(__name__)
 
@@ -99,6 +108,9 @@ _TOUCH_FIELD: Final[Mapping[ChangeEntityType, str]] = {
     "roof": "nodes",
 }
 """Trường đại diện của dấu chạm (HOP-DONG-MOI §1.3): một dòng cho thay đổi ngoài bảng diff."""
+
+_SCALE_HISTORY_MAX: Final = 20
+"""Số lần đổi tỉ lệ còn hoàn tác được; lần cũ hơn bị bỏ, quay về nó thì theo luật K21 thường."""
 
 _LOG_CHUNK_ROWS: Final = 20_000
 """Dòng nhật ký mỗi câu `INSERT`: ~1 s một câu trên máy cổng, xa `statement_timeout` 10 s."""
@@ -173,23 +185,41 @@ class _Request:
     scale_source: ScaleWriter
     page_key: str | None
     may_approve: bool
+    drop_scale_history: bool
     project_id: str
     level_id: str
 
 
+type _Reviewable = Wall | Opening | Room | Furniture | Roof | Dimension | Axis
+"""Mục mang dấu duyệt và `id` trong một tài liệu tầng."""
+
+
+@dataclass(frozen=True)
+class _Step:
+    """Một phép co giãn `old → new`: mục đã duyệt chỉ đổi khi `include_reviewed`.
+
+    `kept` (bước hoàn tác): id mà lần đổi tỉ lệ không co giãn vì đã duyệt.
+    """
+
+    old: float
+    new: float
+    include_reviewed: bool
+    kept: frozenset[str] = frozenset()
+
+
 @dataclass(frozen=True)
 class _Scale:
-    """Tỉ lệ đích của lượt ghi; `factor` khác `None` nghĩa là tỉ lệ đổi và lớp phải tính lại.
+    """Tỉ lệ đích của lượt ghi; `steps` khác rỗng nghĩa là tỉ lệ đổi và lớp phải tính lại lần lượt qua từng bước.
 
-    `include_reviewed`: tỉ lệ cũ chỉ là đoán (`scale_status` = `unresolved`, hay số máy người chỉ chấp nhận),
-    nên co giãn cả mục đã duyệt — người dùng duyệt hình dạng theo pixel, không duyệt số mm của tỉ lệ tạm (H4).
+    `include_reviewed`: tỉ lệ cũ chỉ là tạm (`is_scale_provisional`), nên co giãn cả mục đã duyệt — người dùng
+    duyệt hình dạng theo pixel, không duyệt số mm của tỉ lệ tạm (H4).
     `accepted`: ảnh chụp căn cứ máy khi tỉ lệ `human` này là chấp nhận số máy (K4); `None` = đo thật / không phải người.
     """
 
     value: Decimal | None
     source: ScaleSource
     page_key: str | None
-    factor: tuple[float, float] | None
+    steps: tuple[_Step, ...]
     include_reviewed: bool
     accepted: ScaleAcceptance | None = None
 
@@ -249,12 +279,16 @@ async def write_layer(
     scale_source: ScaleWriter = "human",
     page_key: str | None = None,
     may_approve: bool = False,
+    drop_scale_history: bool = False,
 ) -> WriteResult:
     """Ghi lớp (và/hoặc tỉ lệ) của một tầng trong giao dịch của người gọi; **không** `commit`.
 
     `may_approve`: người ghi có `qc.approve` (NFR-02). Thiếu mà lượt ghi làm một thực thể hay
     kích thước **mới** mang `reviewed=True` (tức là duyệt) → `FORBIDDEN`. Mặc định `False` (đóng):
     pipeline không bao giờ duyệt, route của người truyền `can(role, "qc.approve")`.
+
+    `drop_scale_history`: lớp gửi lên thay cả hình học (phục hồi phiên bản) nên các lần đổi tỉ lệ đã ghi không còn nói
+    về nó; đổi tỉ lệ sau đó theo luật K21 thường.
 
     Ném `NOT_FOUND` (`resource="floor"`), `FORBIDDEN`, `VALIDATION`, `REVIEW_BY_AI_FORBIDDEN`,
     `LAYER_LEVEL_MISMATCH`, `LAYER_INTEGRITY_BROKEN`, `VersionConflictError` (W20), hay
@@ -280,6 +314,7 @@ async def write_layer(
         scale_source=scale_source,
         page_key=page_key,
         may_approve=may_approve,
+        drop_scale_history=drop_scale_history,
         project_id=floor.project_id,
         level_id=floor.level_id,
     )
@@ -444,6 +479,8 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
     settled = await _settle_base(db, request, current)
     if isinstance(settled, WriteResult):
         return settled
+    if request.drop_scale_history:
+        current = replace(current, scale_history=())
     scale = await _target_scale(db, request, current)
     nxt = _next_layer(request, current, scale)
     dimensions = _next_dimensions(request, current, scale, nxt)
@@ -454,16 +491,21 @@ async def _attempt(db: AsyncSession, request: _Request) -> WriteResult | None:
         (*current.layer.entities(), *current.dimensions, *current.axes), (*nxt.layer.entities(), *dimensions, *axes)
     ):
         raise FORBIDDEN.error()
+    history = _scale_history(request, current, scale, (*nxt.layer.entities(), *dimensions))
     document = document_to_json(nxt.layer, axes, dimensions, origin, scale.accepted)
     if _unchanged(current, document, scale):
         return WriteResult(current.revision, current.layer, applied=False)
     return await _commit(
-        db, request, current, expected=settled, nxt=nxt, document=document, scale=scale, dimensions=dimensions
+        db,
+        request,
+        current,
+        expected=settled,
+        nxt=nxt,
+        document=document,
+        scale=scale,
+        history=history,
+        dimensions=dimensions,
     )
-
-
-type _Reviewable = Wall | Opening | Room | Furniture | Roof | Dimension | Axis
-"""Mục mang dấu duyệt và `id` trong một tài liệu tầng."""
 
 
 def _approves(before: Sequence[_Reviewable], after: Sequence[_Reviewable]) -> bool:
@@ -507,7 +549,7 @@ async def _settle_base(db: AsyncSession, request: _Request, current: FloorDocume
 
 
 async def _target_scale(db: AsyncSession, request: _Request, current: FloorDocument) -> _Scale:
-    """Bước 6: tỉ lệ, nguồn và trang sau lượt ghi; `factor` khác `None` thì lớp phải tính lại.
+    """Bước 6: tỉ lệ, nguồn và trang sau lượt ghi; `steps` khác rỗng thì lớp phải tính lại.
 
     Luật theo trang: một lượt `merge` mang tỉ lệ của **trang khác** thì tỉ lệ đang có không nói gì về trang ấy, nên
     hạng của nó tính là `none`. Mục giữ lại chưa duyệt phải cùng hệ với mục AI mới, không thì lớp trộn chồng lên nhau
@@ -515,21 +557,22 @@ async def _target_scale(db: AsyncSession, request: _Request, current: FloorDocum
     `project_default` thì không phải số đo: nền giữ nguyên, FE đã báo đỏ theo `scaleStatus`. Cùng tệp thì
     `upsert_drawing` đã chuyển khoá nên không vào nhánh này.
 
+    Người đưa tỉ lệ về một số tầng từng có (`_undone`) là hoàn tác: đảo đúng những lần đổi ấy thay vì hiệu chỉnh mới,
+    nên mục đã duyệt mà lần đổi đã co giãn cũng về chỗ cũ (NO-1179).
+
     Cờ chấp nhận số máy (K4) đi theo **lần đặt** tỉ lệ: không đặt (thiếu tỉ lệ, bị hạng chặn) → giữ ảnh chụp cũ;
     đặt → ảnh chụp mới khi người gửi `machineAccepted`, còn lại xoá (đo thật, pipeline, `project_default`).
     """
     other_page = _merge_on_other_page(request, current)
     rank = 0 if other_page else _RANK[current.scale_source]
     target = request.body.scale_mm_per_px
-    provisional = not other_page and (
-        scale_status(current.scale_source) == "unresolved" or current.scale_accepted is not None
-    )
+    provisional = not other_page and is_scale_provisional(current)
     if target is None or _RANK[request.scale_source] < rank:
         return _Scale(
             current.scale_mm_per_px,
             current.scale_source,
             current.scale_page_key,
-            factor=None,
+            steps=(),
             include_reviewed=provisional,
             accepted=current.scale_accepted,
         )
@@ -537,12 +580,52 @@ async def _target_scale(db: AsyncSession, request: _Request, current: FloorDocum
     unmeasured = other_page and request.scale_source == "project_default"
     # ponytail: giữ pixel, đúng khi hai tệp cùng độ phân giải. Tệp khác độ phân giải thì mm mục chưa duyệt lệch theo;
     # hoàn tác bằng phiên bản "trước khi ghi kết quả AI". Thêm phép đặt khớp hai trang nếu người dùng hay gặp ca này.
-    factor = None if unmeasured or previous is None or previous == target else (float(previous), float(target))
+    steps: tuple[_Step, ...] = ()
+    if not (unmeasured or previous is None or previous == target):
+        steps = tuple(
+            _Step(float(change.new), float(change.old), include_reviewed=True, kept=change.kept)
+            for change in reversed(_undone(request, current, target))
+        ) or (_Step(float(previous), float(target), include_reviewed=provisional),)
     page_key = await _page_of(db, request, current)
     accepted = await _acceptance(db, request, current)
-    return _Scale(
-        target, request.scale_source, page_key, factor=factor, include_reviewed=provisional, accepted=accepted
-    )
+    return _Scale(target, request.scale_source, page_key, steps=steps, include_reviewed=provisional, accepted=accepted)
+
+
+def _undone(request: _Request, current: FloorDocument, target: Decimal | None) -> tuple[ScaleChange, ...]:
+    """Các lần đổi tỉ lệ (cũ trước) mà đưa tầng về `target` sẽ đảo ngược; rỗng = tỉ lệ mới, không phải hoàn tác.
+
+    Đo độc lập mà ra đúng số cũ cũng vào đây, và đúng: cùng bản vẽ, cùng mm/px thì mục đã co giãn phải về mm cũ mới khớp
+    nét vẽ; giữ mm của tỉ lệ vừa bị bác là để một tầng lẫn hai tỉ lệ.
+
+    Nhận ra bằng **con số** vì thân hoàn tác của FE không khác một lần hiệu chỉnh; `scaleEvidence` không dùng được, FE
+    gửi `machineAccepted` cả khi nó không biết nguồn cũ. Có thể đảo nhiều lần một lượt: FE gộp mấy lần Ctrl+Z liền nhau.
+    """
+    if request.merge is not None:
+        return ()
+    history = current.scale_history
+    starts = [index for index, change in enumerate(history) if change.old == target]
+    return history[starts[-1] :] if starts else ()
+
+
+def _scale_history(
+    request: _Request, current: FloorDocument, scale: _Scale, items: Sequence[_Reviewable]
+) -> tuple[ScaleChange, ...]:
+    """Lịch sử tỉ lệ sau lượt ghi: hoàn tác thì cắt phần vừa đảo, lần đổi mới thì thêm một mục.
+
+    `items` là mọi mục sắp ghi: mục đã duyệt mà lần đổi này không co giãn (K21) vào `kept`. Lượt pipeline đổi tỉ lệ hay
+    đổi bản vẽ thì lịch sử cũ hết nghĩa.
+    """
+    changed = scale.value != current.scale_mm_per_px
+    if request.merge is not None and (changed or _merge_on_other_page(request, current)):
+        return ()
+    if not changed or scale.value is None or current.scale_mm_per_px is None:
+        return current.scale_history
+    undone = _undone(request, current, scale.value)
+    if undone:
+        return current.scale_history[: -len(undone)]
+    kept = frozenset(item.id for item in items if item.reviewed and not scale.include_reviewed)
+    change = ScaleChange(current.scale_mm_per_px, scale.value, kept)
+    return (*current.scale_history, change)[-_SCALE_HISTORY_MAX:]
 
 
 def _merge_on_other_page(request: _Request, current: FloorDocument) -> bool:
@@ -578,22 +661,74 @@ async def _page_of(db: AsyncSession, request: _Request, current: FloorDocument) 
     return None if drawing is None else drawing.page_key
 
 
-def _rescaled_layer(layer: SpatialLayer, factor: tuple[float, float], *, include_reviewed: bool) -> SpatialLayer:
-    """`rescale_unreviewed` với lỗi đổi sang 422 của #35 (người dùng sửa bằng cách gửi tỉ lệ khác)."""
-    try:
-        return rescale_unreviewed(layer, *factor, include_reviewed=include_reviewed)
-    except RescaleError as error:
-        raise VALIDATION.error(field="body.scaleMillimetresPerPixel") from error
+def _still(step: _Step, layer: SpatialLayer, dimensions: Sequence[Dimension] = ()) -> set[str]:
+    """Id mục đứng yên ở một bước hoàn tác; bước thường (`kept` rỗng) → rỗng.
+
+    Mục `kept` đứng yên khi **lúc này** còn dấu duyệt: số mm đã duyệt là căn cứ (K21), kể cả sau khi sửa. Không gỡ id
+    khỏi `kept` lúc sửa: FE bỏ dấu duyệt khi kéo tường, và hoàn tác lần kéo trả lại cả hình lẫn dấu.
+
+    Ô mở, phòng, kích thước đã duyệt mà mọi mục chúng gắn vào đều đứng yên thì đứng yên theo, dù thêm sau lần đổi tỉ lệ.
+    Mục chưa duyệt vẫn co giãn, như `rescale_unreviewed`. Ngược lại, cửa `kept` trên tường **đã duyệt** đang co lại mà
+    không còn lọt thì đi theo tường.
+    """
+    if not step.kept:
+        return set()
+    still = {item.id for item in (*layer.entities(), *dimensions) if item.reviewed and item.id in step.kept}
+    moving = {wall.id: wall for wall in layer.walls if wall.reviewed and wall.id not in still}
+    for opening in layer.openings:
+        if not opening.reviewed:
+            continue
+        if opening.wall_id in still:
+            still.add(opening.id)
+        elif opening.wall_id in moving and not _fits(opening, moving[opening.wall_id], step.new / step.old):
+            still.discard(opening.id)
+    hosted = [(room, room.wall_ids) for room in layer.rooms] + [(item, item.reference_ids) for item in dimensions]
+    still.update(item.id for item, hosts in hosted if item.reviewed and hosts and still.issuperset(hosts))
+    return still
+
+
+def _fits(opening: Opening, wall: Wall, k: float) -> bool:
+    """Ô mở giữ nguyên mm có còn nằm trong `wall` sau khi tường nhân `k` không (đo dọc cung, dung sai làm tròn 1 mm)."""
+    start, end = wall.centreline.start, wall.centreline.end
+    points = arc_points((start.x, start.y), (end.x, end.y), wall.curve_offset_mm)
+    return opening.offset_mm + opening.width_mm <= sum(map(dist, points, points[1:])) * k + 1
+
+
+def _rescaled_layer(layer: SpatialLayer, steps: Sequence[_Step]) -> SpatialLayer:
+    """`rescale_unreviewed` qua từng bước, với lỗi đổi sang 422 của #35 (người dùng sửa bằng cách gửi tỉ lệ khác).
+
+    Mục đứng yên (`_still`) rút ra trước khi co giãn rồi đặt lại đúng chỗ.
+    """
+    for step in steps:
+        still = _still(step, layer)
+        moving = {name: tuple(item for item in getattr(layer, name) if item.id not in still) for name in _LISTS}
+        try:
+            scaled = rescale_unreviewed(
+                layer.model_copy(update=moving), step.old, step.new, include_reviewed=step.include_reviewed
+            )
+        except RescaleError as error:
+            raise VALIDATION.error(field="body.scaleMillimetresPerPixel") from error
+        after = {item.id: item for item in scaled.entities()}
+        layer = layer.model_copy(
+            update={name: tuple(after.get(item.id, item) for item in getattr(layer, name)) for name in _LISTS}
+        )
+    return layer
 
 
 def _rescaled_dimensions(
-    dimensions: Sequence[Dimension], factor: tuple[float, float], *, include_reviewed: bool
+    dimensions: tuple[Dimension, ...], steps: Sequence[_Step], layer: SpatialLayer
 ) -> tuple[Dimension, ...]:
-    """`rescale_dimensions` với cùng cách đổi lỗi như `_rescaled_layer`."""
-    try:
-        return rescale_dimensions(dimensions, *factor, include_reviewed=include_reviewed)
-    except RescaleError as error:
-        raise VALIDATION.error(field="body.scaleMillimetresPerPixel") from error
+    """`rescale_dimensions` với cách đổi lỗi và luật đứng yên của `_rescaled_layer`; `layer`: lớp trước co giãn."""
+    for step in steps:
+        still = _still(step, layer, dimensions)
+        moving = [item for item in dimensions if item.id not in still]
+        try:
+            scaled = rescale_dimensions(moving, step.old, step.new, include_reviewed=step.include_reviewed)
+        except RescaleError as error:
+            raise VALIDATION.error(field="body.scaleMillimetresPerPixel") from error
+        after = {item.id: item for item in scaled}
+        dimensions = tuple(after.get(item.id, item) for item in dimensions)
+    return dimensions
 
 
 def _with_areas(layer: SpatialLayer) -> SpatialLayer:
@@ -627,11 +762,7 @@ def _next_layer(request: _Request, current: FloorDocument, scale: _Scale) -> _Ne
     Lớp người ghi gửi được đánh `edited` **trước** khi co giãn: thân #35 mang lớp ở tỉ lệ cũ,
     so ở cùng tỉ lệ thì co giãn không bị nhận nhầm là sửa (H1 §2.3).
     """
-    base = (
-        current.layer
-        if scale.factor is None
-        else _rescaled_layer(current.layer, scale.factor, include_reviewed=scale.include_reviewed)
-    )
+    base = _rescaled_layer(current.layer, scale.steps)
     if request.merge is not None:
         if _merge_on_other_page(request, current):
             # L2-N03 (chủ dự án chọn phương án 2): bản vẽ khác → mất trạng thái đã duyệt, duyệt lại toàn tầng.
@@ -643,9 +774,7 @@ def _next_layer(request: _Request, current: FloorDocument, scale: _Scale) -> _Ne
         sent = request.body.layer
         if request.actor_id != SYSTEM_PIPELINE:
             sent = _kept_detected_thickness(current.layer, mark_edited(current.layer, sent))
-        if scale.factor is not None:
-            sent = _rescaled_layer(sent, scale.factor, include_reviewed=scale.include_reviewed)
-        return _Next(_with_areas(sent), {})
+        return _Next(_with_areas(_rescaled_layer(sent, scale.steps)), {})
     return _Next(_with_areas(base), {})
 
 
@@ -654,13 +783,10 @@ def _next_dimensions(request: _Request, current: FloorDocument, scale: _Scale, n
 
     Đường `merge` trộn danh sách AI gửi vào nền thay vì thay cả danh sách (H3):
     `merge_dimensions` giữ mục người đã chạm và tự ánh xạ `referenceIds` qua `id_map`.
-    Đường người ghi lấy nguyên danh sách gửi, đã đánh `edited` trước khi co giãn (H1 §2.3).
+    Đường người ghi lấy nguyên danh sách gửi, đã đánh `edited` trước khi co giãn (H1 §2.3): như `layer`, thân #35 mang
+    kích thước ở tỉ lệ **cũ**.
     """
-    base = (
-        current.dimensions
-        if scale.factor is None
-        else _rescaled_dimensions(current.dimensions, scale.factor, include_reviewed=scale.include_reviewed)
-    )
+    base = _rescaled_dimensions(current.dimensions, scale.steps, request.body.layer or current.layer)
     sent = request.body.dimensions
     if sent is None:
         dimensions = base
@@ -670,19 +796,19 @@ def _next_dimensions(request: _Request, current: FloorDocument, scale: _Scale, n
     else:
         if request.actor_id != SYSTEM_PIPELINE:
             sent = mark_edited_dimensions(current.dimensions, sent)
-        dimensions = _sent_dimensions(sent, request.body.scale_mm_per_px, scale)
+        dimensions = _rescaled_dimensions(sent, scale.steps, request.body.layer or current.layer)
     return _drop_missing_refs(dimensions, entity_ids(nxt.layer))
 
 
 def _sent_dimensions(
     dimensions: tuple[Dimension, ...], sent_scale: Decimal | None, scale: _Scale
 ) -> tuple[Dimension, ...]:
-    """Kích thước người gọi gửi, đưa từ hệ tỉ lệ của thân về hệ tỉ lệ đích."""
+    """Kích thước lượt `merge` gửi, đưa từ hệ tỉ lệ của thân về hệ tỉ lệ đích."""
     target = scale.value
     if sent_scale is None or target is None or sent_scale == target:
         return dimensions
-    factor = (float(sent_scale), float(target))
-    return _rescaled_dimensions(dimensions, factor, include_reviewed=scale.include_reviewed)
+    step = _Step(float(sent_scale), float(target), scale.include_reviewed)
+    return _rescaled_dimensions(dimensions, (step,), _EMPTY_LAYER)
 
 
 def _drop_missing_refs(dimensions: tuple[Dimension, ...], live: frozenset[str]) -> tuple[Dimension, ...]:
@@ -715,11 +841,12 @@ async def _commit(
     nxt: _Next,
     document: Mapping[str, object],
     scale: _Scale,
+    history: tuple[ScaleChange, ...],
     dimensions: tuple[Dimension, ...],
 ) -> WriteResult | None:
     """Bước 11-15 trong một SAVEPOINT; `None` = `UPDATE` ăn 0 dòng, lượt này thua đua."""
     async with db.begin_nested() as savepoint:
-        if not await _bump(db, request, expected=expected, document=document, scale=scale):
+        if not await _bump(db, request, expected=expected, document=document, scale=scale, history=history):
             await savepoint.rollback()
             return None
         await _claim(db, request, current=current, layer=nxt.layer)
@@ -739,7 +866,13 @@ async def _commit(
 
 
 async def _bump(
-    db: AsyncSession, request: _Request, *, expected: int, document: Mapping[str, object], scale: _Scale
+    db: AsyncSession,
+    request: _Request,
+    *,
+    expected: int,
+    document: Mapping[str, object],
+    scale: _Scale,
+    history: tuple[ScaleChange, ...],
 ) -> bool:
     """Bước 11: `UPDATE … WHERE revision = :expected` (K07); `False` khi không ăn dòng nào.
 
@@ -755,6 +888,7 @@ async def _bump(
             scale_mm_per_px=scale.value,
             scale_source=scale.source,
             scale_page_key=scale.page_key,
+            scale_history=scale_history_to_json(history),
             last_writer_id=request.actor_id,
             last_body_sha256=body_sha256(request.body),
             last_base_revision=expected if request.merge is not None else request.base_revision,

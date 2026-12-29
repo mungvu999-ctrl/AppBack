@@ -247,6 +247,87 @@ def test_cover_does_not_override_confirmed_title_or_crowded_page() -> None:
     assert classify_page([line("MUC LUC"), *filler(80)], SIZE).kind != "cover"
 
 
+def sheets(n: int, prefix: str = "KT-") -> list[Ocr]:
+    """`n` dòng số tờ xếp dọc như cột đầu của bảng danh mục."""
+    return [line(f"{prefix}{i:02d}", 200, 300 + 40 * i, 260, 325 + 40 * i) for i in range(1, n + 1)]
+
+
+def test_drawing_index_table_is_cover_however_long() -> None:
+    """NO-1015: bìa can07 (82 dòng) lấy "MAT BANG TANG 2" trong bảng danh mục làm tên và thành mặt bằng tầng 2."""
+    picked = PickedTitle("MAT BANG TANG 2", "title_block", 0.6)
+    got = classify_page([*sheets(13), *filler(70)], SIZE, picked=picked)
+    assert (got.kind, got.confidence, got.reason) == ("cover", 0.75, "COVER_WORDS")
+    assert classify_page([*sheets(6), *filler(70)], SIZE, picked=picked).kind == "cover"
+
+
+def test_real_plan_is_not_taken_for_a_drawing_index() -> None:
+    """Vài số tờ tham chiếu, nhiều ký hiệu cửa hai chữ số, hay tên đã được khung tên xác nhận: vẫn là mặt bằng."""
+    picked = PickedTitle("MAT BANG TANG 2", "title_block", 0.6)
+    assert classify_page([*sheets(5), *filler(70)], SIZE, picked=picked).kind == "plan"
+    assert classify_page([*sheets(12, "D"), *filler(70)], SIZE, picked=picked).kind == "plan"
+    assert classify_page([*sheets(1) * 9, *filler(70)], SIZE, picked=picked).kind == "plan"
+    confirmed = PickedTitle("MAT BANG TANG 2", "under_drawing", 0.9)
+    assert classify_page([*sheets(5), *filler(70)], SIZE, picked=confirmed).kind == "plan"
+
+
+def test_drawing_index_beats_a_title_its_own_header_confirmed() -> None:
+    """Đầu cột "TÊN BẢN VẼ" của bảng danh mục từng tự xác nhận "MẶT BẰNG TẦNG 1": bìa vẫn là bìa."""
+    confirmed = PickedTitle("MAT BANG TANG 1", "under_drawing", 0.9)
+    assert classify_page([*sheets(10), *filler(70)], SIZE, picked=confirmed).kind == "cover"
+    spread = [
+        line(f"KT-{i:02d}", 300 * i, 300, 300 * i + 60, 325) for i in range(1, 11)
+    ]  # số tờ chi tiết rải trên hình
+    assert classify_page([*spread, *filler(70)], SIZE, picked=confirmed).kind == "plan"
+    # NO-1122: khung tên chưa xác nhận tên thì số tờ rải trên hình vẫn không phải bảng danh mục
+    unconfirmed = PickedTitle("MAT BANG TANG 1", "title_block", 0.6)
+    assert classify_page([*spread, *filler(70)], SIZE, picked=unconfirmed).kind == "plan"
+
+
+@pytest.mark.parametrize("row", ["{0} KT-{0:02d} MAT BANG", "{0:02d}. KC-{0:02d} CHI TIET", "{0} | KT {0:02d}"])
+def test_drawing_index_rows_may_start_with_a_row_number(row: str) -> None:
+    """OCR gộp cột số thứ tự vào dòng ("1 KT-01 MAT BANG…"): vẫn là bìa; cùng chữ ấy rải trên hình thì không."""
+    unconfirmed = PickedTitle("MAT BANG TANG 1", "title_block", 0.6)
+    table = [line(row.format(i), 200, 300 + 40 * i, 700, 325 + 40 * i) for i in range(1, 13)]
+    assert classify_page([*table, *filler(70)], SIZE, picked=unconfirmed).kind == "cover"
+    spread = [line(row.format(i), 200 * i, 300, 200 * i + 150, 325) for i in range(1, 13)]
+    assert classify_page([*spread, *filler(70)], SIZE, picked=unconfirmed).kind == "plan"
+
+
+def schedule(sizes: int, *extra: str) -> list[Ocr]:
+    """Tờ bảng thống kê cửa: tên bảng, `sizes` ô kích thước, và chữ thêm."""
+    cells = [line(f"{900 + 100 * i} x 2200", 700, 300 + 40 * i, 860, 325 + 40 * i) for i in range(sizes)]
+    return [line("BANG THONG KE CU'A"), *cells, *(line(t) for t in extra), *filler(30)]
+
+
+def test_door_schedule_header_is_not_a_floor() -> None:
+    """Đầu cột "T3 | TUM | SL" của bảng thống kê cửa từng thành mặt bằng tum, đẩy tờ tum thật ra ngoài (anh16)."""
+    header = PickedTitle("T3 TUM SL", "under_drawing", 0.8)
+    got = classify_page(schedule(6), SIZE, picked=header)
+    assert (got.kind, got.reason) == ("other", "SCHEDULE_TABLE")
+    # mặt bằng có kèm bảng thống kê: tên có từ loại hình, hay có chuỗi kích thước, hay bảng quá ngắn thì giữ nguyên
+    assert classify_page(schedule(6), SIZE, picked=PickedTitle("MAT BANG TUM", "under_drawing", 0.8)).kind == "plan"
+    storey = PickedTitle("TANG 1", "under_drawing", 0.8)
+    assert classify_page(schedule(6, "4000", "3600", "1200", "900"), SIZE, picked=storey).kind == "plan"
+    assert classify_page(schedule(3), SIZE, picked=header).kind == "plan"
+
+
+def test_schedule_with_width_and_height_columns_is_not_a_floor() -> None:
+    """Dòng "Cửa sổ tum" của bảng có cột rộng, cột cao riêng từng thành tầng 5 trống trên mái (moi6)."""
+    row = PickedTitle("Cira so tum", "under_drawing", 0.8)
+    heads = [line("RONG (mm)", 700, 300, 800, 325), line("CAO (mm)", 900, 300, 1000, 325)]
+    cells = [line(str(700 + 100 * i), x, 340 + 40 * i, x + 60, 365 + 40 * i) for i in range(5) for x in (720, 920)]
+    table = [*schedule(0), *heads, *cells]
+    assert classify_page(table, SIZE, picked=row).reason == "SCHEDULE_TABLE"
+    note = PickedTitle("1. Số lượng đếm từ mặt bằng các tầng.", "under_drawing", 0.8)
+    assert classify_page(table, SIZE, picked=note).reason == "SCHEDULE_TABLE"
+    # bảng nằm cạnh mặt bằng: có tên hình, hay có chuỗi kích thước ngoài bảng; bảng thiếu một cột thì không đủ chứng cứ
+    plan = PickedTitle("MAT BANG TUM", "under_drawing", 0.8)
+    assert classify_page([*table, line("MAT BANG TUM")], SIZE, picked=plan).kind == "plan"
+    chain = [line("3600", 1200 + 90 * i, 900, 1260 + 90 * i, 925) for i in range(6)]
+    assert classify_page([*table, *chain], SIZE, picked=row).kind == "plan"
+    assert classify_page([*schedule(0), heads[0], *cells], SIZE, picked=row).kind == "plan"
+
+
 # ---------------------------------------------------------------- cốt không đủ làm dấu hiệu đứng
 def test_floor_plan_with_room_and_balcony_levels_keeps_its_title() -> None:
     """Cốt phòng, WC, ban công của một sàn cộng ±0.000 của bảng ký hiệu: hai sàn, vẫn là mặt bằng (KIEM-8-CAN căn 3)."""

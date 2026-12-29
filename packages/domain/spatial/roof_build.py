@@ -15,8 +15,8 @@ from pydantic import JsonValue
 
 type RoofForm = Literal["flat", "shed", "gable", "hip", "mansard"]
 
-_FLAT_PITCH_DEG: Final = 40.0  # mặc định của schema Pascal; dạng `flat` bỏ qua `pitch` khi dựng hình
-_MAX_PITCH_DEG: Final = 85.0  # trần của schema Pascal
+FLAT_PITCH_DEG: Final = 40.0  # mặc định của schema Pascal; dạng `flat` bỏ qua `pitch` khi dựng hình
+MAX_PITCH_DEG: Final = 85.0  # trần của schema Pascal
 _DECK_M: Final = 0.1  # hai bề dày mặc định của Pascal, ghi tường minh để BE tính được cốt đỉnh hoàn thiện
 _SHINGLE_M: Final = 0.05
 _QUARTER_TURN: Final = math.pi / 2
@@ -87,7 +87,7 @@ def mansard_steep(short_mm: float, wall_top_mm: float, pitch_deg: float, band_mm
     Pascal nhận (`_MANSARD_RATIO` x `short_mm`) rồi mới tính diềm, để node nạp vào không bị Pascal tự sửa.
     """
     tan = math.tan(math.radians(pitch_deg))
-    if band_mm is None or not 0 < pitch_deg < _MAX_PITCH_DEG or short_mm <= 0:
+    if band_mm is None or not 0 < pitch_deg < MAX_PITCH_DEG or short_mm <= 0:
         return _MANSARD_DEFAULT * short_mm, wall_top_mm
     run = _clamp(min(band_mm, wall_top_mm / tan) / short_mm, _MANSARD_RATIO) * short_mm
     return run, max(0.0, wall_top_mm - run * tan)
@@ -108,6 +108,53 @@ def _mansard_ratios(short_mm: float, run_mm: float | None, pitch_deg: float, top
 def _metres(mm: float) -> float:
     """mm → m, tròn tới micromet; cộng 0.0 để số không âm không ra JSON."""
     return round(mm / 1000, 6) + 0.0
+
+
+def head_node(roof_id: str, at_mm: tuple[float, float, float], *, rotation: float = 0.0) -> dict[str, JsonValue]:
+    """Node `roof` (cha của các `roof-segment`): gốc `at_mm` theo `(x, cao, z)` của Pascal, quay `rotation` rad."""
+    return {
+        "object": "node",
+        "id": f"roof_{roof_id}",
+        "type": "roof",
+        "visible": True,
+        "metadata": {},
+        "position": [_metres(value) for value in at_mm],
+        "rotation": rotation,
+        "support": {"kind": "level"},
+    }
+
+
+def segment_node(
+    node_id: str,
+    form: RoofForm,
+    *,
+    at_mm: tuple[float, float, float],
+    size_mm: tuple[float, float],
+    rotation: float,
+    pitch_deg: float,
+    wall_thickness_mm: float,
+    overhang_mm: float,
+    wall_height_mm: float = 0.0,
+) -> dict[str, JsonValue]:
+    """Một node `roof-segment` đủ khoá hình học: tâm `at_mm` so với node `roof`, `size_mm` = (`width`, `depth`)."""
+    return {
+        "object": "node",
+        "id": node_id,
+        "type": "roof-segment",
+        "visible": True,
+        "metadata": {},
+        "position": [_metres(value) for value in at_mm],
+        "rotation": rotation,
+        "roofType": form,
+        "width": _metres(size_mm[0]),
+        "depth": _metres(size_mm[1]),
+        "wallHeight": _metres(wall_height_mm),
+        "pitch": pitch_deg,
+        "wallThickness": _metres(wall_thickness_mm),
+        "deckThickness": _DECK_M,
+        "overhang": _metres(overhang_mm),
+        "shingleThickness": _SHINGLE_M,
+    }
 
 
 def roof_nodes(
@@ -143,8 +190,8 @@ def roof_nodes(
         0 <= t < math.inf for t in (overhang_mm, wall_thickness_mm)
     ):
         raise ValueError("kích thước mái phải hữu hạn: cạnh chữ nhật dương, độ đua và bề dày tường không âm")
-    if sloped and not 0 < pitch_deg < _MAX_PITCH_DEG:
-        raise ValueError(f"độ dốc mái {pitch_deg}° nằm ngoài (0, {_MAX_PITCH_DEG})")
+    if sloped and not 0 < pitch_deg < MAX_PITCH_DEG:
+        raise ValueError(f"độ dốc mái {pitch_deg}° nằm ngoài (0, {MAX_PITCH_DEG})")
     if quarter_turns not in range(4):
         raise ValueError(f"hướng mái {quarter_turns} phải là 0..3 phần tư vòng")
     if form == "shed" and len(rects.rects) > 1:
@@ -155,45 +202,28 @@ def roof_nodes(
     framed = [(r.cx_mm * cos + r.cy_mm * sin, -r.cx_mm * sin + r.cy_mm * cos, r) for r in rects.rects]
     mid_u = (min(u - r.along_mm / 2 for u, _, r in framed) + max(u + r.along_mm / 2 for u, _, r in framed)) / 2
     mid_v = (min(v - r.across_mm / 2 for _, v, r in framed) + max(v + r.across_mm / 2 for _, v, r in framed)) / 2
-    pitch = pitch_deg if sloped else _FLAT_PITCH_DEG
+    pitch = pitch_deg if sloped else FLAT_PITCH_DEG
     slope_cos = math.cos(math.radians(pitch)) if sloped else 1.0
 
-    roof: dict[str, JsonValue] = {
-        "object": "node",
-        "id": f"roof_{roof_id}",
-        "type": "roof",
-        "visible": True,
-        "metadata": {},
-        "position": [
-            _metres(mid_u * cos - mid_v * sin),
-            _metres(eave_above_floor_mm),
-            _metres(mid_u * sin + mid_v * cos),
-        ],
-        "rotation": -angle + 0.0,
-        "support": {"kind": "level"},
-    }
+    roof = head_node(
+        roof_id,
+        (mid_u * cos - mid_v * sin, eave_above_floor_mm, mid_u * sin + mid_v * cos),
+        rotation=-angle + 0.0,
+    )
     segments: list[dict[str, JsonValue]] = []
     for index, (u, v, rect) in enumerate(framed):
         turns = (quarter_turns + int(rect.along_mm < rect.across_mm)) % 4
         width, depth = (rect.across_mm, rect.along_mm) if turns % 2 else (rect.along_mm, rect.across_mm)
-        segment: dict[str, JsonValue] = {
-            "object": "node",
-            "id": f"rseg_{roof_id}_{index}",
-            "type": "roof-segment",
-            "visible": True,
-            "metadata": {},
-            "position": [_metres(u - mid_u), 0.0, _metres(v - mid_v)],
-            "rotation": turns * _QUARTER_TURN,
-            "roofType": form,
-            "width": _metres(width),
-            "depth": _metres(depth),
-            "wallHeight": 0.0,
-            "pitch": pitch,
-            "wallThickness": _metres(wall_thickness_mm),
-            "deckThickness": _DECK_M,
-            "overhang": _metres(overhang_mm / slope_cos),
-            "shingleThickness": _SHINGLE_M,
-        }
+        segment = segment_node(
+            f"rseg_{roof_id}_{index}",
+            form,
+            at_mm=(u - mid_u, 0.0, v - mid_v),
+            size_mm=(width, depth),
+            rotation=turns * _QUARTER_TURN,
+            pitch_deg=pitch,
+            wall_thickness_mm=wall_thickness_mm,
+            overhang_mm=overhang_mm / slope_cos,
+        )
         if form == "mansard":
             segment |= _mansard_ratios(min(width, depth), mansard_run_mm, pitch_deg, mansard_top_deg)
         segments.append(segment)

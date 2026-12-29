@@ -51,6 +51,24 @@ async def test_drawing_sets_read_set__C01(
     assert [view["pageIndex"] for view in wire["views"]] == [0, 1]
 
 
+async def test_read_set_tells_unread_page_from_page_without_text(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """NO-1189: trang máy chưa đọc (ML không chạy) → `NO_TEXT` kèm `reason: "notRead"`; trang đã đọc mà không có chữ
+    thì vắng `reason`; câu hỏi khác không kèm lý do."""
+    stage = await make_stage(db_session)
+    seeded = await seed_review_set(db_session, local_storage, stage, views=2, pages=2)
+    seeded.views[0].machine = {"read": False, "questions": ["NO_TEXT", "STOREY_UNSURE"]}
+    seeded.views[1].machine = {"read": True, "questions": ["NO_TEXT"]}
+    await db_session.commit()
+    response = await api_client.get(set_path(stage.project_id, seeded.drawing_set.id), headers=stage.headers)
+    assert response.status_code == 200, response.text
+    assert [view["questions"] for view in response.json()["views"]] == [
+        [{"code": "NO_TEXT", "reason": "notRead"}, {"code": "STOREY_UNSURE"}],
+        [{"code": "NO_TEXT"}],
+    ]
+
+
 def _block(**fields: str) -> dict[str, object]:
     """`machine` của một hình có khung tên (dạng `set_analysis._block`: mỗi trường `{value, confidence}`)."""
     return {"titleBlock": {name: {"value": value, "confidence": 0.9} for name, value in fields.items()}}

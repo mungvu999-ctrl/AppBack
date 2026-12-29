@@ -141,8 +141,9 @@ FurnitureVariant = Literal[
     "planter",
     "bamboo",
     "shrub",
+    "roundColumn",
 ]
-"""35 `FURNITURE_VARIANTS` của FE `src/domain/spatial/types.ts`, đúng thứ tự."""
+"""36 `FURNITURE_VARIANTS` của FE `src/domain/spatial/types.ts`, đúng thứ tự."""
 
 
 def _straight(curve_offset_mm: int) -> bool:
@@ -311,6 +312,7 @@ class Furniture(Reviewed):
         "other",
         "washingMachine",
         "shower",
+        "column",
     ]
     centre: Point
     bounding_box: BoundingBox

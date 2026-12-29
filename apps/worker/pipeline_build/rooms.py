@@ -11,6 +11,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import shapely
+from numpy.typing import NDArray
 from shapely import affinity
 from shapely.errors import GEOSException
 from shapely.geometry.base import BaseGeometry
@@ -28,12 +29,29 @@ from apps.worker.pipeline_build.constants import (
 from apps.worker.pipeline_build.geometry import Geoms, RoomCloser, Scaling, ink_rail
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
+from apps.worker.pipeline_build.room_areas import (
+    PlanMarks,
+    RoomSeed,
+    fit_printed_areas,
+    join_unnamed,
+    settle_balconies,
+    split_on_axes,
+    without_leftovers,
+)
 from packages.core.clock import Clock
 from packages.domain.rules_ai import LOW_CONFIDENCE_CAP
 from packages.domain.spatial import BoundingBox, Furniture, Point, Room, Wall, js_round, polygon_area_m2
-from packages.ml_contracts.artifacts import DetectionPx, TextPx
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, TextPx
 from packages.ml_contracts.labels import LABEL_TARGETS
-from packages.vision.dimensions.rooms import ROOM_USAGE_NAMES, RoomLabel, RoomUsage, match_room_label, name_rooms
+from packages.vision.dimensions.areas import printed_areas
+from packages.vision.dimensions.rooms import (
+    DRYING_ROOM,
+    ROOM_USAGE_NAMES,
+    RoomLabel,
+    RoomUsage,
+    match_room_label,
+    name_rooms,
+)
 
 _OPENING_LABELS = frozenset({"door", "double_door", "window"})
 _SOFA_LONG_MM = 1400
@@ -105,7 +123,8 @@ _KITCHEN_RUN_MM = 2000
 _WARDROBE_MIN_MM = 900
 """Tủ áo có cạnh dài ngắn hơn không làm phòng ngủ: kệ/tủ nhỏ ở lô gia, phòng tắm."""
 
-_WET_LABELS = frozenset({"washing_machine", "sanitary_fixture", "shower"})
+_SANITARY_LABELS = frozenset({"sanitary_fixture", "shower"})
+_WET_LABELS = _SANITARY_LABELS | {"washing_machine"}
 """Phòng có máy giặt/thiết bị vệ sinh không thành phòng ngủ vì tủ áo."""
 
 _OUTSIDE_SHARE = 0.3
@@ -152,6 +171,11 @@ Còn chưa có phòng khách thì phòng không tên lớn nhất, rộng hơn s
 "Hành lang" và phòng không tên chỉ đổi khi không hẹp (chứa được hình tròn đường kính `_CORRIDOR_DEPTH_MM`): hành
 lang căn hộ, hành lang chung tầng điển hình rộng 1,2-2 m dù dài trên 18 m² hay gấp chữ L/T (hộp bao sâu ~6 m) vẫn là
 hành lang (BENCH3D-14)."""
+
+_DINING_CHAIRS = 4
+"""Bàn và từ 4 ghế là bộ bàn ăn (bàn làm việc có 1-2 ghế). Tầng có phòng ngủ, chưa có phòng khách, không phòng không tên
+nào rộng hơn `_OPEN_SPACE_M2`: phòng không tên có bộ bàn ăn, không giường, không thiết bị vệ sinh → phòng khách
+(bench-3d cn-09, f-04, f-09: khách + bếp + ăn 13,6-16,4 m² thành "phòng chưa rõ tên")."""
 
 _LIVING_OVER_BEDROOM = 1.3
 """Còn chưa có phòng khách mà tầng có ≥ 2 phòng ngủ suy từ đồ đạc, phòng ngủ lớn nhất rộng hơn `_OPEN_SPACE_M2` và
@@ -357,7 +381,10 @@ def _corner_pieces(a: Wall, b: Wall, tip: np.ndarray) -> tuple[float, list[shape
 
 
 def _outline_points(polygon: shapely.Polygon) -> list[Point]:
-    """Vành ngoài của `polygon` thành điểm mm `js_round`, bỏ điểm trùng liên tiếp và điểm khép."""
+    """Vành ngoài của `polygon` thành điểm mm `js_round`, bỏ điểm trùng liên tiếp và điểm khép.
+
+    Làm tròn có thể làm gai mảnh tự cắt; `union_all` về sau ném `GEOSException` và hỏng cả lượt dựng: giữ mảnh lớn nhất.
+    """
     points = [Point(x=js_round(x), y=js_round(y)) for x, y in polygon.exterior.coords[:-1]]
     deduped: list[Point] = []
     for point in points:
@@ -365,7 +392,12 @@ def _outline_points(polygon: shapely.Polygon) -> list[Point]:
             deduped.append(point)
     if len(deduped) > 1 and deduped[0] == deduped[-1]:
         deduped.pop()
-    return deduped
+    if len(deduped) < 3 or (rounded := shapely.Polygon([(p.x, p.y) for p in deduped])).is_valid:
+        return deduped
+    # Tách hai tầng: `make_valid` có thể trả `GeometryCollection` chứa `MultiPolygon`.
+    parts = shapely.get_parts(shapely.get_parts(shapely.set_precision(shapely.make_valid(rounded), 1.0)))
+    solid = max(parts, key=lambda part: part.area, default=None)
+    return _outline_points(solid) if isinstance(solid, shapely.Polygon) and solid.area > 0 else deduped
 
 
 def _door_closers(
@@ -454,10 +486,29 @@ def _room_closer(line: shapely.LineString, label: str | None) -> RoomCloser:
 
 
 def _room_lines(walls: Sequence[Wall], bridges: Sequence[tuple[Point, Point]]) -> list[shapely.LineString]:
-    """Tường kéo dài `ROOM_SNAP_MM` và `bridges`; `build_rooms` thêm `_gap_closers`, `_door_closers`."""
+    """Tường kéo dài `ROOM_SNAP_MM`, `bridges`, `_tip_joints`; `build_rooms` thêm `_gap_closers`, `_door_closers`."""
     lines: list[shapely.LineString] = [_extend(wall, ROOM_SNAP_MM) for wall in walls]
     lines.extend(shapely.LineString([(a.x, a.y), (b.x, b.y)]) for a, b in bridges)
-    return lines
+    return [*lines, *_tip_joints(walls)]
+
+
+def _tip_joints(walls: Sequence[Wall]) -> list[shapely.LineString]:
+    """Nối đầu hai mẩu tường song song sát nhau: vách đọc thành hai mẩu lệch ngang vài mm thì kéo dài tới đâu cũng không
+    cắt nhau, phòng hai bên vách thông làm một (can07 T2: lệch 17 mm, giếng trời gộp buồng thang)."""
+    tips = [(tip, wall) for wall in walls for tip in (wall.centreline.start, wall.centreline.end)]
+    if not tips:
+        return []
+    points = np.asarray(shapely.points([_xy(tip) for tip, _ in tips]), dtype=object)
+    pairs = shapely.STRtree(points).query(points, predicate="dwithin", distance=ROOM_SNAP_MM).T
+    joints = []
+    for i, j in pairs[pairs[:, 0] < pairs[:, 1]].tolist():
+        (a, first), (b, second) = tips[i], tips[j]
+        ends = [(w.centreline.start, w.centreline.end) for w in (first, second)]
+        (ux, uy), (vx, vy) = ((q.x - p.x, q.y - p.y) for p, q in ends)
+        along = abs(ux * vx + uy * vy) / (math.hypot(ux, uy) * math.hypot(vx, vy))
+        if a != b and along >= ROOM_GAP_ALIGNED_COS:
+            joints.append(shapely.LineString([_xy(a), _xy(b)]))
+    return joints
 
 
 _SPLIT_OPEN_MAX_MM = 2500
@@ -607,6 +658,129 @@ def _rail_closers(
     return found
 
 
+_VOID_NAMES = ("thông tầng", "giếng trời")
+_VOID_INK = 160
+"""Nét ngăn ô thông tầng đậm hơn mức xám này; lưới gạch lát nhạt hơn."""
+_VOID_HIT = 0.9
+_VOID_RUN_MM = 1000.0
+_VOID_DEPTH_MM = 600.0
+_VOID_MIN_M2 = 1.5
+_VOID_PITCH_MM = 150.0
+_VOID_GRID_MM = 1500.0
+"""Nét ngăn liền ≥ 1 m, chạy suốt ≥ 90 % cạnh ô, phần bị cắt đi sâu ≥ 0,6 m (gần hơn là mặt tường). Nét cách nhau dưới
+150 mm là một lan can; sau nét đầu còn từ hai nét nữa trong 1,5 m là lưới gạch, bậc thang."""
+
+
+def _void_closers(
+    rooms: Sequence[Sequence[Point]],
+    parsed: Sequence[RoomLabel | None],
+    centres: Sequence[Point],
+    page: PageRaster | None,
+    scaling: Scaling,
+) -> list[shapely.LineString]:
+    """Đoạn khép ô thông tầng chung phòng với lối đi, phòng sinh hoạt: bản vẽ ngăn bằng nét lan can, không có tường.
+
+    Từ chữ tên ô đi ra bốn phía tới nét ngăn đầu tiên (`_void_edge`); các nét ấy và tường của phòng khép thành ô chữ
+    nhật, kể cả khi lan can chỉ chạy quanh hai cạnh của ô. Bỏ khi ô vẫn chứa tên phòng khác hay nhỏ hơn `_VOID_MIN_M2`.
+    shortcut: chỉ dò nét ngang và dọc theo khung ảnh; nhà vẽ xiên cần dò theo hướng tường.
+    """
+    if page is None:
+        return []
+    names = [(shapely.Point(_xy(c)), label) for c, label in zip(centres, parsed, strict=True) if label is not None]
+    voids = [point for point, label in names if label.name.startswith(_VOID_NAMES)]
+    others = [point for point, label in names if not label.name.startswith(_VOID_NAMES)]
+    found: list[shapely.LineString] = []
+    for outline in rooms:
+        whole = shapely.Polygon([_xy(p) for p in outline] if len(outline) >= 3 else None)
+        for seat in voids if whole.is_valid else ():
+            if not whole.contains(seat):
+                continue
+            sides = _void_sides(whole, seat, page, scaling)
+            frame = [side if side is not None else edge for side, edge in zip(sides, whole.bounds, strict=True)]
+            left, top, right, bottom = frame
+            pieces = whole.intersection(shapely.box(left, top, right, bottom))
+            piece = next((g for g in getattr(pieces, "geoms", [pieces]) if g.contains(seat)), None)
+            if piece is None or piece.area / 1e6 < _VOID_MIN_M2 or any(piece.contains(name) for name in others):
+                continue
+            found.extend(_overshoot(_frame_side(frame, k)) for k, side in enumerate(sides) if side is not None)
+    return found
+
+
+def _frame_side(frame: Sequence[float], index: int) -> shapely.LineString:
+    """Cạnh trái, trên, phải, dưới (`index` 0-3) của khung `(x0, y0, x1, y1)`."""
+    x0, y0, x1, y1 = frame
+    ends = (((x0, y0), (x0, y1)), ((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1)))[index]
+    return shapely.LineString(ends)
+
+
+def _void_sides(whole: shapely.Polygon, seat: shapely.Point, page: PageRaster, scaling: Scaling) -> list[float | None]:
+    """Toạ độ nét ngăn ở bốn phía (trái, trên, phải, dưới) của `seat`; `None`: phía đó là tường của phòng.
+
+    Nét không chạy suốt cạnh ô do các nét kia tạo ra (cạnh bàn, bậc thang) bị bỏ."""
+    dark = page.gray < _VOID_INK
+    sides = [_void_edge(whole, seat, index, dark, scaling.build) for index in range(4)]
+    frame = [side if side is not None else edge for side, edge in zip(sides, whole.bounds, strict=True)]
+    drawn = []
+    for index, side in enumerate(sides):
+        inside = whole.intersection(_frame_side(frame, index))
+        solid = isinstance(inside, shapely.LineString) and inside.length > 0 and _drawn_across(inside, page, scaling)
+        drawn.append(side if solid else None)
+    return drawn
+
+
+def _void_edge(
+    whole: shapely.Polygon, seat: shapely.Point, index: int, dark: NDArray[np.bool_], mm_per_px: float
+) -> float | None:
+    """Toạ độ nét ngăn liền ≥ `_VOID_RUN_MM` gần `seat` nhất về phía `index` (trái, trên, phải, dưới)."""
+    axis, sign = index % 2, 1 if index >= 2 else -1
+    reach = whole.bounds[index] - (seat.x, seat.y)[axis]
+    tip = (seat.x + reach, seat.y) if axis == 0 else (seat.x, seat.y + reach)
+    ray = whole.intersection(shapely.LineString([(seat.x, seat.y), tip]))
+    near = next((g for g in getattr(ray, "geoms", [ray]) if g.distance(seat) < 1), ray)
+    lines = dark.T if axis == 0 else dark  # hàng = vị trí dọc tia
+    row, col = (round(value / mm_per_px) for value in ((seat.x, seat.y)[axis], (seat.x, seat.y)[1 - axis]))
+    strokes: list[tuple[int, int]] = []
+    for at in range(1, int(near.length / mm_per_px)):
+        line = row + sign * at
+        if not (0 <= line < lines.shape[0] and 0 <= col < lines.shape[1]):
+            break
+        if lines[line, col] and (run := _run_length(lines[line], col)) * mm_per_px >= _VOID_RUN_MM:
+            strokes.append((at, run))
+    pitch = _VOID_PITCH_MM / mm_per_px
+    firsts = [stroke for k, stroke in enumerate(strokes) if k == 0 or stroke[0] - strokes[k - 1][0] > pitch]
+    if not firsts or near.length - firsts[0][0] * mm_per_px < _VOID_DEPTH_MM:
+        return None
+    edge, span = firsts[0]
+    if sum(at - edge <= _VOID_GRID_MM / mm_per_px and run >= span * _VOID_HIT for at, run in firsts) > 2:
+        return None  # các nét dài như nhau; tủ, kệ sau lan can ngắn hơn nên không tính
+    return (row + sign * edge) * mm_per_px
+
+
+def _run_length(line: NDArray[np.bool_], at: int) -> int:
+    """Số điểm mực liền nhau quanh vị trí `at` của một hàng."""
+    gaps = np.flatnonzero(~line)
+    after = int(np.searchsorted(gaps, at))
+    return int((gaps[after] if after < len(gaps) else len(line)) - (gaps[after - 1] if after else -1) - 1)
+
+
+def _overshoot(chord: shapely.LineString) -> shapely.LineString:
+    """`chord` lố `ROOM_SNAP_MM` về mỗi đầu để chạm hẳn tường hay nét ngăn kề góc."""
+    (x0, y0), (x1, y1) = chord.coords[0], chord.coords[-1]
+    dx, dy = ((x1 - x0) / chord.length * ROOM_SNAP_MM, (y1 - y0) / chord.length * ROOM_SNAP_MM)
+    return shapely.LineString([(x0 - dx, y0 - dy), (x1 + dx, y1 + dy)])
+
+
+def _drawn_across(chord: shapely.LineString, page: PageRaster, scaling: Scaling) -> bool:
+    """Có nét đậm liền suốt `chord` (bỏ 5 % mỗi đầu: bề dày tường)."""
+    (x0, y0), (x1, y1) = chord.coords[0], chord.coords[-1]
+    t = np.linspace(0.05, 0.95, max(8, round(chord.length / scaling.build)))
+    cols, rows = (np.rint((a + (b - a) * t) / scaling.build).astype(int) for a, b in ((x0, x1), (y0, y1)))
+    height, width = page.gray.shape
+    if cols.min() < 0 or rows.min() < 0 or cols.max() >= width or rows.max() >= height:
+        return False
+    return float((page.gray[rows, cols] < _VOID_INK).mean()) >= _VOID_HIT
+
+
 def _blank_inside(strip: shapely.Polygon, page: PageRaster, scaling: Scaling) -> bool:
     """Lòng `strip` (giữa 50 % hộp bao mỗi chiều, tránh tường, ray) gần trắng: mực ngoài mặt nạ ≤ `_RAIL_STRIP_INK`."""
     if page.gray.shape != page.walls.shape:
@@ -669,17 +843,42 @@ def _rail_cut(
     return (strip.area, cut, strip) if outside.length >= far.length / 2 else None
 
 
+_GRID_LINES = range(3, 21)
+"""Số đường của một lưới trục nhà. Đo 23/12/2026: nhà ở 4-12 đường; căn hộ dò nhầm 2 đường (syn-can-ho-4pn) hay 43
+đường (ch-09, ảnh nhỏ, mép tường thành trục)."""
+
+
+def _upright(side: shapely.LineString) -> bool:
+    """Cạnh ngang hay dọc (lệch ≤ ~6°), hay ngắn dưới `ROOM_SNAP_MM`."""
+    (x0, y0), (x1, y1) = side.coords
+    return min(abs(x1 - x0), abs(y1 - y0)) <= max(ROOM_SNAP_MM, _T_JUNCTION_COS * side.length)
+
+
+def _first_hit(
+    point: shapely.Point, way: tuple[int, int], tree: shapely.STRtree, *, inside: shapely.Polygon
+) -> float | None:
+    """Khoảng cách từ `point` theo hướng `way` tới đường gần nhất của `tree` trong `_SEED_RAY_MM`, không ra khỏi
+    `inside` quá `ROOM_SNAP_MM`; không có → `None`."""
+    end = (point.x + way[0] * _SEED_RAY_MM, point.y + way[1] * _SEED_RAY_MM)
+    ray = shapely.LineString([(point.x, point.y), end]).intersection(inside.buffer(ROOM_SNAP_MM))
+    hits = [ray.intersection(tree.geometries[i]) for i in tree.query(ray, predicate="intersects")]
+    return min((float(point.distance(hit)) for hit in hits), default=None)
+
+
 def _seeded_outlines(
     lines: Sequence[shapely.LineString],
     rooms: Sequence[Sequence[Point]],
     labels: Sequence[RoomLabel | None],
     centres: Sequence[Point],
+    axes: Sequence[shapely.LineString] = (),
 ) -> list[list[Point]]:
     """Phòng mọc từ nhãn chữ nằm ngoài mọi phòng đã khép (lô gia biên ngoài là lan can, không gian mở hở cửa).
 
-    Bốn tia ngang/dọc từ tâm chữ tới đường khép gần nhất hay biên bao lồi của tường (thay lan can), dài ≤
-    `_SEED_RAY_MM`; đủ bốn phía mới dựng hộp, trừ các phòng đã có, giữ mảnh chứa tâm chữ. Nhãn đã nằm trong một
-    phòng (kể cả phòng vừa mọc) bị bỏ qua. Phòng và đường tra bằng `STRtree` (K18: 5 000 chữ x 20 000 tường).
+    Bốn tia ngang/dọc từ tâm chữ tới đường khép gần nhất hay cạnh ngang/dọc của biên bao lồi (thay lan can), dài ≤
+    `_SEED_RAY_MM`; phía chỉ có cạnh xiên của biên bao (không vật gì vẽ ở đó, can08 tầng 2) thì dừng ở đường trục đầu
+    tiên, không gặp trục thì không mọc (tờ không vẽ lưới trục thì cạnh xiên vẫn tính như lan can); đủ bốn
+    phía mới dựng hộp, trừ các phòng đã có, giữ mảnh chứa tâm chữ. Nhãn đã nằm trong một phòng (kể cả phòng vừa mọc) bị
+    bỏ qua. Phòng và đường tra bằng `STRtree` (K18: 5 000 chữ x 20 000 tường).
     """
     seeds = [centre for label, centre in zip(labels, centres, strict=True) if label is not None]
     if not lines or not seeds:
@@ -687,7 +886,10 @@ def _seeded_outlines(
     hull = shapely.convex_hull(shapely.MultiLineString(list(lines)))
     if not isinstance(hull, shapely.Polygon):
         return []
-    obstacles = shapely.STRtree([*lines, hull.exterior])
+    sides = [shapely.LineString(side) for side in itertools.pairwise(hull.exterior.coords)]
+    firm = shapely.STRtree([*lines, *(side for side in sides if not axes or _upright(side))])
+    slanted = shapely.STRtree([side for side in sides if not _upright(side)])
+    grid = shapely.STRtree(list(axes))
     closed = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in rooms if len(outline) >= 3]
     closed_tree = shapely.STRtree(closed)
     grown: list[shapely.Polygon] = []
@@ -700,19 +902,14 @@ def _seeded_outlines(
             or any(g.contains(point) for g in grown)
         ):
             continue
-        reach: list[float] = []
-        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            ray = shapely.LineString(
-                [(centre.x, centre.y), (centre.x + dx * _SEED_RAY_MM, centre.y + dy * _SEED_RAY_MM)]
-            )
-            near = obstacles.query(ray, predicate="intersects")
-            if len(near):
-                reach.append(
-                    float(min(shapely.distance(point, ray.intersection(obstacles.geometries[i])) for i in near))
-                )
-        if len(reach) < 4:
+        reach = [
+            _first_hit(point, way, firm, inside=hull)
+            or (_first_hit(point, way, slanted, inside=hull) and _first_hit(point, way, grid, inside=hull))
+            for way in ((-1, 0), (1, 0), (0, -1), (0, 1))
+        ]
+        if not all(reach):
             continue
-        left, right, up, down = reach
+        left, right, up, down = (value or 0.0 for value in reach)
         box = shapely.box(centre.x - left, centre.y - up, centre.x + right, centre.y + down)
         blockers = [closed[i] for i in closed_tree.query(box, predicate="intersects")] + grown
         free = box.difference(shapely.unary_union(blockers)) if blockers else box
@@ -756,13 +953,35 @@ def _rim_outlines(lines: Sequence[shapely.LineString], rooms: Sequence[Sequence[
         overlap = sum(face.intersection(polygons[int(i)]).area for i in room_tree.query(face, predicate="intersects"))
         if overlap > 0.5 * face.area:
             continue
-        x0, y0, x1, y1 = face.bounds
-        if face.area < _RIM_FILL * (x1 - x0) * (y1 - y0) or face.buffer(-_RAIL_MIN_DEPTH_MM / 2).is_empty:
+        if not _boxy(face):
             continue
         if _walled_sides(face, _near_walls(face, lines, line_tree)) < 3:
             continue
         found.append(_outline_points(shapely.Polygon(face.exterior)))
     return found
+
+
+def _boxy(face: shapely.Polygon) -> bool:
+    """`face` có dáng lô gia: gần chữ nhật (≥ `_RIM_FILL` hộp bao) và chứa được hình tròn đường kính
+    `_RAIL_MIN_DEPTH_MM` (chỗ đứng, không phải dải mảnh giữa tường và biên)."""
+    x0, y0, x1, y1 = face.bounds
+    return face.area >= _RIM_FILL * (x1 - x0) * (y1 - y0) and not face.buffer(-_RAIL_MIN_DEPTH_MM / 2).is_empty
+
+
+def _entered(face: shapely.Polygon, near_walls: BaseGeometry, openings: shapely.STRtree) -> bool:
+    """Có hộp cửa đi/cửa sổ nằm dọc cạnh tường của `face` không (≥ nửa cạnh dài hộp): người ở trong nhà ra được lô gia
+    qua đó. Hốc ngoài nhà giữa hai khối cũng có ba mặt tường nhưng không có cửa (bench-3d cn-08, cn-19).
+
+    Hộp chỉ nới `ROOM_SNAP_MM` ngang tường và chiều dài chỉ đo dọc tường: cửa sổ phòng bên dừng sát góc hốc không tính.
+    """
+    walled = face.exterior.intersection(near_walls)
+    for i in openings.query(walled, predicate="dwithin", distance=ROOM_SNAP_MM):
+        x0, y0, x1, y1 = openings.geometries[int(i)].bounds
+        across_y = walled.intersection(shapely.box(x0, y0 - ROOM_SNAP_MM, x1, y1 + ROOM_SNAP_MM)).bounds
+        across_x = walled.intersection(shapely.box(x0 - ROOM_SNAP_MM, y0, x1 + ROOM_SNAP_MM, y1)).bounds
+        if max(across_y[2] - across_y[0], across_x[3] - across_x[1]) >= max(x1 - x0, y1 - y0) / 2:
+            return True
+    return False
 
 
 def _near_walls(face: shapely.Polygon, lines: Sequence[shapely.LineString], line_tree: shapely.STRtree) -> BaseGeometry:
@@ -787,6 +1006,7 @@ def _envelope_outlines(
     rooms: Sequence[Sequence[Point]],
     labels: Sequence[RoomLabel | None],
     centres: Sequence[Point],
+    openings: shapely.STRtree,
 ) -> list[tuple[list[Point], bool, list[shapely.LineString]]]:
     """Phòng hở ra mặt ngoài: ô do đường khép `lines` và đường bao căn chia ra, kèm cờ lô gia và biên hở.
 
@@ -799,7 +1019,9 @@ def _envelope_outlines(
 
     Mỗi ô lấy vòng ngoài (tính cả lỗ) trừ các phòng có sẵn; còn < 50 % thì bỏ (vòng ôm các phòng có sẵn là bao cả
     căn), không thì giữ mảnh lớn nhất. Mảnh thành phòng khi ≥ `_ENVELOPE_WALLED` cạnh hộp bao sát đường khép
-    (`_walled_sides`: chặn chẻ thừa lô gia), chứa tâm nhãn chữ hay rộng ≥ `_ENVELOPE_MIN_M2`, và không ôm quanh các
+    (`_walled_sides`: chặn chẻ thừa lô gia), chứa tâm nhãn chữ, rộng ≥ `_ENVELOPE_MIN_M2` hay là lô gia nhỏ lõm vào mặt
+    nhà (≥ 3 cạnh, ≥ `_RIM_M2[0]`, `_boxy`: chuẩn của `_rim_outlines`, vốn bỏ sót nó vì biên bao lồi nằm xa; 9/21 lô gia
+    mất vùng ở bench-3d rộng 1,65-3,63 m²) có hộp ô mở `openings` trên cạnh tường (`_entered`), và không ôm quanh các
     phòng có sẵn (`_ENVELOPE_WRAP`): vành giữa căn và mép bàn/khung ảnh dò thành tường bao lấy cả căn, không phải
     phòng (bench-3d photo-tilted-ch05). Cờ lô gia: không nhãn, trong `_RIM_M2`, nông
     (`_depth_mm` ≤ `_LOGGIA_DEPTH_MM`), cạnh dài ≤ 2·`_LOGGIA_DEPTH_MM` hoặc ≤ hai lần biên hở (xa đường khép): hành
@@ -852,8 +1074,9 @@ def _envelope_outlines(
         parts = [part for part in getattr(free, "geoms", [free]) if isinstance(part, shapely.Polygon)]
         if free.area <= 0.5 * shell.area or not parts:
             continue
-        for face in _simple_parts(max(parts, key=lambda part: part.area)):
-            room = _envelope_room(face, lines, line_tree, (taken, room_tree), seeds)
+        for part in _simple_parts(max(parts, key=lambda part: part.area)):
+            face = _squared(part, _near_walls(part, lines, line_tree))
+            room = _envelope_room(face, lines, line_tree, (taken, room_tree), seeds, openings)
             if room is None:
                 continue
             outline, loggia = room
@@ -926,25 +1149,55 @@ def _simple_parts(face: shapely.Polygon) -> list[shapely.Polygon]:
     return [simple for piece in pieces for simple in _simple_parts(piece)]
 
 
+_SQUARED_KEEP = 0.7
+
+
+def _squared(face: shapely.Polygon, near_walls: BaseGeometry) -> shapely.Polygon:
+    """`face` bỏ phần dựa vào cạnh xiên không có tường: phép đóng hình thái nối chéo đầu lan can về góc nhà (anh02
+    tầng 3: ban công thành hình thang). Cắt ngang/dọc qua đầu cạnh xiên, giữ phần lớn nhất không chạm cạnh đó nếu
+    còn ≥ `_SQUARED_KEEP`."""
+    x0, y0, x1, y1 = face.bounds
+    for side in [shapely.LineString(edge) for edge in itertools.pairwise(face.exterior.coords)]:
+        if _upright(side) or side.intersection(near_walls).length > side.length / 2:
+            continue
+        cuts = [((x, y0 - 1), (x, y1 + 1)) for x, _ in side.coords]
+        cuts += [((x0 - 1, y), (x1 + 1, y)) for _, y in side.coords]
+        middle = side.interpolate(0.5, normalized=True)
+        kept = [
+            part
+            for cut in cuts
+            for part in split(face, shapely.LineString(cut)).geoms
+            if isinstance(part, shapely.Polygon) and part.distance(middle) > 1
+        ]
+        kept = [part for part in kept if part.area >= _SQUARED_KEEP * face.area]
+        face = max(kept, key=lambda part: part.area, default=face)
+    return face
+
+
 def _envelope_room(
     face: shapely.Polygon,
     lines: Sequence[shapely.LineString],
     line_tree: shapely.STRtree,
     rooms: tuple[Sequence[shapely.Polygon], shapely.STRtree],
     seeds: shapely.STRtree,
+    openings: shapely.STRtree,
 ) -> tuple[list[Point], bool] | None:
     """Outline + cờ lô gia của mảnh không lỗ `face` theo luật `_envelope_outlines`; `None` nếu không thành phòng."""
     taken, room_tree = rooms
     labelled = bool(seeds.query(face, predicate="contains").size)
     area_m2 = face.area / 1e6
-    if not labelled and area_m2 < _ENVELOPE_MIN_M2:
+    if not labelled and area_m2 < _RIM_M2[0]:
+        return None
+    near_walls = _near_walls(face, lines, line_tree)
+    sides = _walled_sides(face, near_walls)
+    wide = labelled or area_m2 >= _ENVELOPE_MIN_M2
+    if not wide and not (sides >= 3 and _boxy(face) and _entered(face, near_walls, openings)):
         return None
     hull = shapely.convex_hull(face)
     wrapped = sum(hull.intersection(taken[int(i)]).area for i in room_tree.query(hull, predicate="intersects"))
     if wrapped > _ENVELOPE_WRAP * face.area:
         return None
-    near_walls = _near_walls(face, lines, line_tree)
-    if _walled_sides(face, near_walls) < _ENVELOPE_WALLED:
+    if sides < _ENVELOPE_WALLED:
         return None
     outline = _outline_points(face)
     depth = _depth_mm(outline)
@@ -1005,6 +1258,10 @@ def _text_centres(texts: Sequence[TextPx], scaling: Scaling) -> list[Point]:
     return [scaling.point((t.box.x_min + t.box.x_max) / 2, (t.box.y_min + t.box.y_max) / 2) for t in texts]
 
 
+_NESTED = 0.8
+_DRYING_WALLED = 0.6
+
+
 def _room_labels(
     outlines: Sequence[Sequence[Point]],
     texts: Sequence[TextPx],
@@ -1014,19 +1271,49 @@ def _room_labels(
     """Nhãn phòng của mỗi `outline` từ chữ trong biên có `match_room_label`.
 
     Nhiều nhãn trong một phòng (không gian mở "khách + bếp + sảnh", phòng ngủ có WC riêng) → công năng chính theo
-    `_USAGE_PRIORITY`, rồi `confidence` cao nhất, hoà thì chữ đứng trước.
+    `_USAGE_PRIORITY`, rồi `confidence` (tròn 0,1) cao nhất, tên dài hơn, hoà thì chữ đứng trước.
     """
     tree = shapely.STRtree([shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines])
-    best: list[tuple[tuple[int, float], RoomLabel] | None] = [None for _ in outlines]
+    best: list[tuple[tuple[int, float, int], RoomLabel] | None] = [None for _ in outlines]
     for text, label, centre in zip(texts, parsed, centres, strict=True):
         if label is None:
             continue
-        key = (_USAGE_PRIORITY.index(label.usage), text.confidence)
+        key = (_USAGE_PRIORITY.index(label.usage), round(text.confidence, 1), len(label.name))
         for room in tree.query(shapely.Point(centre.x, centre.y), predicate="within"):
             current = best[int(room)]
             if current is None or key > current[0]:
                 best[int(room)] = (key, label)
     return [None if item is None else item[1] for item in best]
+
+
+def _whole_labels(texts: Sequence[TextPx], parsed: Sequence[RoomLabel | None]) -> list[RoomLabel | None]:
+    """`parsed` bỏ nhãn của hộp chữ nằm trong (≥ `_NESTED`) hộp nhãn rộng hơn: OCR trả cả "BẾP" lẫn "BẾP + ĂN"."""
+    boxes: Geoms = np.asarray([shapely.box(t.box.x_min, t.box.y_min, t.box.x_max, t.box.y_max) for t in texts], object)
+    area = shapely.area(boxes)
+    inner, outer = shapely.STRtree(boxes).query(boxes, predicate="intersects")
+    named = np.array([label is not None for label in parsed], dtype=np.bool_)
+    held = shapely.area(shapely.intersection(boxes[inner], boxes[outer])) >= _NESTED * area[inner]
+    nested = set(inner[held & named[outer] & (area[outer] > area[inner])].tolist())
+    return [None if i in nested else label for i, label in enumerate(parsed)]
+
+
+def _indoor_drying(
+    labels: Sequence[RoomLabel | None],
+    outlines: Sequence[Sequence[Point]],
+    walled: Sequence[float],
+    detections: Sequence[DetectionPx],
+    scaling: Scaling,
+) -> list[RoomLabel | None]:
+    """Phòng giặt + phơi có cửa sổ và tường quanh ≥ `_DRYING_WALLED` chu vi là trong nhà (`utility`), không phải sân."""
+    if not any(label is not None and label.name.startswith(DRYING_ROOM) for label in labels):
+        return list(labels)
+    lit = _opening_flags(outlines, detections, frozenset({"window"}), scaling)
+    return [
+        RoomLabel("utility", label.name)
+        if label is not None and label.name.startswith(DRYING_ROOM) and window and share >= _DRYING_WALLED
+        else label
+        for label, window, share in zip(labels, lit, walled, strict=True)
+    ]
 
 
 def _facade_lengths(lines: Sequence[shapely.LineString], outlines: Sequence[Sequence[Point]]) -> list[float]:
@@ -1069,6 +1356,27 @@ def _roomy(outline: Sequence[Point]) -> bool:
     return not shapely.Polygon([(p.x, p.y) for p in outline]).buffer(-_CORRIDOR_DEPTH_MM / 2).is_empty
 
 
+_ROOF_TERRACES = ("sân thượng", "vườn trên mái")
+
+
+def _oversized_bedroom(
+    labels: Sequence[RoomLabel | None], areas_m2: Sequence[float], texted: Sequence[bool], area_factor: float
+) -> list[int]:
+    """Phòng ngủ suy từ đồ, lớn hẳn so với phòng ngủ thứ nhì (`_LIVING_OVER_BEDROOM`); không có → rỗng."""
+    beds = sorted(
+        (i for i, label in enumerate(labels) if label is not None and label.usage == "bedroom"),
+        key=lambda i: -areas_m2[i],
+    )
+    if (
+        len(beds) >= 2
+        and not (texted and texted[beds[0]])
+        and areas_m2[beds[0]] * area_factor > _OPEN_SPACE_M2
+        and areas_m2[beds[0]] >= _LIVING_OVER_BEDROOM * areas_m2[beds[1]] - _AREA_EPS_M2
+    ):
+        return beds[:1]
+    return []
+
+
 def _open_space_labels(
     labels: Sequence[RoomLabel | None],
     outlines: Sequence[Sequence[Point]],
@@ -1076,17 +1384,25 @@ def _open_space_labels(
     *,
     read_level: bool,
     texted: Sequence[bool] = (),
+    terrace: RoomLabel | None = None,
     area_factor: float = 1.0,
+    dining: Sequence[bool] = (),
 ) -> list[RoomLabel | None]:
     """Phòng khách cho tầng chưa có phòng khách (`_OPEN_SPACE_M2`).
 
+    Phòng có tên từ nhãn chữ (`texted[i]`, rỗng = không phòng nào) không bao giờ đổi: chữ trên bản vẽ thắng suy đoán.
+    Tầng ghi sân thượng (`terrace`) là tum, không có phòng khách: chưa phòng nào mang tên đó (chữ nằm ngoài mọi vùng
+    khép) thì phòng không tên lớn nhất, không hẹp nhận nó.
+
     "Bếp" rộng, "hành lang" rộng và không hẹp (`_roomy`) → phòng khách; không có thì phòng không tên lớn nhất, không
     hẹp, khi tầng đã đọc được (`read_level`: nhãn chữ hay tên suy từ đồ đạc; lô gia rìa, hộp kỹ thuật chỉ suy từ hình
-    học nên không tính); không có nữa thì phòng ngủ suy từ đồ lớn hẳn (`_LIVING_OVER_BEDROOM`). `texted[i]`: tên phòng
-    `i` từ nhãn chữ (rỗng = không phòng nào); `area_factor`: `areas_m2` x số này = m² ở tỉ lệ ghi ra lớp.
+    học nên không tính), rồi phòng không tên có bộ bàn ăn (`dining`, `_DINING_CHAIRS`); không có nữa thì phòng
+    ngủ suy từ đồ lớn hẳn (`_LIVING_OVER_BEDROOM`).
+    `area_factor`: `areas_m2` x số này = m² ở tỉ lệ ghi ra lớp.
     """
     named = list(labels)
-    if any(label is not None and label.usage == "livingRoom" for label in named):
+    known = [label for label in named if label is not None]
+    if any(label.usage == "livingRoom" or label.name.startswith(_ROOF_TERRACES) for label in known):
         return named
     living = RoomLabel("livingRoom", ROOM_USAGE_NAMES["livingRoom"])
     wide = [i for i, area in enumerate(areas_m2) if area > _OPEN_SPACE_M2]
@@ -1094,34 +1410,33 @@ def _open_space_labels(
         i
         for i in wide
         if (label := named[i]) is not None
+        and not (texted and texted[i])
         and (label.usage == "kitchen" or (label.usage == "corridor" and _roomy(outlines[i])))
     ]
     unnamed = [i for i in wide if named[i] is None and _roomy(outlines[i])]
+    if terrace is not None:
+        if unnamed:
+            named[max(unnamed, key=lambda i: areas_m2[i])] = terrace
+        return named
+    if not unnamed and any(label.usage == "bedroom" for label in known):
+        unnamed = [i for i, table in enumerate(dining) if table and named[i] is None and _roomy(outlines[i])]
     if not opened and unnamed and read_level:
         opened = [max(unnamed, key=lambda i: areas_m2[i])]
-    beds = sorted(
-        (i for i, label in enumerate(named) if label is not None and label.usage == "bedroom"),
-        key=lambda i: -areas_m2[i],
-    )
-    if (
-        not opened
-        and len(beds) >= 2
-        and not (texted and texted[beds[0]])
-        and areas_m2[beds[0]] * area_factor > _OPEN_SPACE_M2
-        and areas_m2[beds[0]] >= _LIVING_OVER_BEDROOM * areas_m2[beds[1]] - _AREA_EPS_M2
-    ):
-        opened = [beds[0]]
+    if not opened:
+        opened = _oversized_bedroom(named, areas_m2, texted, area_factor)
     for i in opened:
         named[i] = living
     return named
 
 
-def _door_flags(outlines: Sequence[Sequence[Point]], detections: Sequence[DetectionPx], scaling: Scaling) -> list[bool]:
-    """Mỗi `outline` có hộp cửa đi (`_DOOR_LABELS`) chạm biên nới `ROOM_SNAP_MM` không."""
+def _opening_flags(
+    outlines: Sequence[Sequence[Point]], detections: Sequence[DetectionPx], kinds: frozenset[str], scaling: Scaling
+) -> list[bool]:
+    """Mỗi `outline` có hộp ô mở nhãn `kinds` chạm biên nới `ROOM_SNAP_MM` không."""
     corners = [
         (scaling.point(d.box.x_min, d.box.y_min), scaling.point(d.box.x_max, d.box.y_max))
         for d in detections
-        if d.label in _DOOR_LABELS
+        if d.label in kinds
     ]
     boxes = [shapely.box(low.x, low.y, high.x, high.y) for low, high in corners]
     tree = shapely.STRtree(boxes)
@@ -1133,8 +1448,9 @@ def _fixtures_in(
     outlines: Sequence[Sequence[Point]], detections: Sequence[DetectionPx], scaling: Scaling
 ) -> list[set[str]]:
     """Nhãn đồ đạc có tâm trong mỗi `outline`; tủ bếp dài ≥ `_KITCHEN_RUN_MM` → `kitchen_run`, tủ áo ngắn hơn
-    `_WARDROBE_MIN_MM` → `wardrobe_short`."""
+    `_WARDROBE_MIN_MM` → `wardrobe_short`; bàn và ≥ `_DINING_CHAIRS` ghế → thêm `dining_set`."""
     found_in: list[set[str]] = [set() for _ in outlines]
+    chairs = Counter[int]()
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines]
     tree = shapely.STRtree(polygons)
     for d in detections:
@@ -1148,23 +1464,35 @@ def _fixtures_in(
             label = label if long_side >= _WARDROBE_MIN_MM else "wardrobe_short"
         for room in tree.query(shapely.Point(centre.x, centre.y), predicate="within"):
             found_in[int(room)].add(label)
+            chairs[int(room)] += label == "chair"
+    for room, count in chairs.items():
+        if count >= _DINING_CHAIRS and "table" in found_in[room]:
+            found_in[room].add("dining_set")
     return found_in
 
 
+_WC_WINDOW_MM = 1200.0
+"""Cửa sổ có nửa chu vi hộp ≤ 1,2 m (rộng ~0,8 m trên tường 0,2 m) là cửa thoáng WC: phòng có nó không phải lô gia."""
+
+
 def _fixture_labels(
-    found_in: Sequence[set[str]], areas_m2: Sequence[float], facades_mm: Sequence[float]
+    found_in: Sequence[set[str]],
+    areas_m2: Sequence[float],
+    facades_mm: Sequence[float],
+    lit: Sequence[bool],
 ) -> list[RoomLabel | None]:
     """Công năng suy từ đồ đạc trong phòng (`_fixtures_in`), cho phòng không có nhãn chữ (bản vẽ không ghi tên, chữ
     "WC" nhỏ OCR bỏ sót), theo thứ tự: giường và `_BEDROOM_MIN_M2`-`_BEDROOM_MAX_M2` → phòng ngủ; dãy tủ bếp dài
-    ≥ `_KITCHEN_RUN_MM` → bếp; máy giặt, không buồng tắm đứng, ≤ `_BATHROOM_MAX_M2` và ≥ `_FACADE_MM` mặt ngoài hay
-    không kèm thiết bị vệ sinh → lô-gia; thiết bị vệ sinh/buồng tắm đứng và ≤ `_BATHROOM_MAX_M2` → phòng tắm; tủ
-    bếp + bàn/ghế ăn và > `_BATHROOM_MAX_M2` → bếp; tủ áo cạnh dài ≥ `_WARDROBE_MIN_MM` (không kèm tủ bếp, máy giặt,
-    thiết bị vệ sinh) và `_WARDROBE_BEDROOM_MIN_M2`-`_BEDROOM_MAX_M2` → phòng ngủ; không có gì → `None`.
+    ≥ `_KITCHEN_RUN_MM` → bếp; máy giặt, không buồng tắm đứng, ≤ `_BATHROOM_MAX_M2` và ≥ `_FACADE_MM` mặt ngoài
+    không có cửa sổ nhỏ (`lit`, `_WC_WINDOW_MM`) hay không kèm thiết bị vệ sinh → lô-gia; thiết bị vệ
+    sinh/buồng tắm đứng và ≤ `_BATHROOM_MAX_M2` → phòng tắm; tủ bếp + bàn/ghế ăn và > `_BATHROOM_MAX_M2` → bếp; tủ áo
+    cạnh dài ≥ `_WARDROBE_MIN_MM` (không kèm tủ bếp, máy giặt, thiết bị vệ sinh) và
+    `_WARDROBE_BEDROOM_MIN_M2`-`_BEDROOM_MAX_M2` → phòng ngủ; không có gì → `None`.
 
     Tủ bếp ngắn không tính: model hay dò bàn lavabo phòng tắm thành `kitchen_cabinet` (bench căn hộ 27/10/2026).
     """
     labels: list[RoomLabel | None] = []
-    for found, area_m2, facade_mm in zip(found_in, areas_m2, facades_mm, strict=True):
+    for found, area_m2, facade_mm, window in zip(found_in, areas_m2, facades_mm, lit, strict=True):
         cabinet = bool(found & {"kitchen_cabinet", "kitchen_run"})
         if "bed" in found and _BEDROOM_MIN_M2 <= area_m2 <= _BEDROOM_MAX_M2:
             usage: RoomUsage | None = "bedroom"
@@ -1173,7 +1501,7 @@ def _fixture_labels(
         elif (
             "washing_machine" in found
             and "shower" not in found
-            and (facade_mm >= _FACADE_MM or "sanitary_fixture" not in found)
+            and ((facade_mm >= _FACADE_MM and not window) or "sanitary_fixture" not in found)
             and area_m2 <= _BATHROOM_MAX_M2
         ):
             usage = "loggia"
@@ -1208,13 +1536,15 @@ def _stair_labels(
     """Buồng thang suy từ hộp `stair` của bộ dò hình học, cho phòng không có nhãn chữ; không phải → `None`."""
     found: list[RoomLabel | None] = [None] * len(outlines)
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline in outlines]
+    tree = shapely.STRtree(polygons)
     for d in detections:
         if d.label != "stair":
             continue
         low, high = scaling.point(d.box.x_min, d.box.y_min), scaling.point(d.box.x_max, d.box.y_max)
         box = shapely.box(low.x, low.y, high.x, high.y)
-        for i, (polygon, area_m2) in enumerate(zip(polygons, areas_m2, strict=True)):
-            if area_m2 > _STAIRWELL_MAX_M2 or not polygon.contains(box.centroid):
+        for i in tree.query(box.centroid, predicate="within").tolist():
+            polygon = polygons[i]
+            if areas_m2[i] > _STAIRWELL_MAX_M2:
                 continue
             shared = polygon.intersection(box).area
             fits = shared >= _STAIR_INSIDE * box.area or shared >= _STAIR_COVER * polygon.area
@@ -1355,6 +1685,120 @@ def _walled_shares(bodies: np.ndarray, outlines: Sequence[Sequence[Point]]) -> l
     return shares
 
 
+_FURNITURE_PULL: dict[RoomUsage, int] = {"livingRoom": 1, "bedroom": 1, "corridor": -1, "stairwell": -1}
+"""`RoomSeed.pull`: hai vùng cùng đúng số ghi thì phòng khách, phòng ngủ là vùng có bàn ghế, giường; lối đi thì không.
+Bếp không xét: bàn ăn thường nằm ở phòng ăn kề nó (can02 tầng 1)."""
+_FURNITURE_LABELS = frozenset({"bed", "wardrobe", "table", "chair"})
+_SURE_DOOR = 0.6
+"""Hộp ô mở tin từ mức này là thật (cửa lùa ra ban công hay bị dò thành cửa sổ); ô suy từ nét vẽ
+hay khe tường mang 0,5."""
+_NOTED_ROOMS = 3
+_NOTED_SHARE = 0.8
+"""Tờ ghi diện tích từng phòng (`_areas_noted`): ≥ 3 phòng có tên và ≥ 80 % trong đó kèm số m²."""
+_NAME_LETTERS = 5
+"""Chữ lạ trên dòng diện tích phải có ≥ 5 chữ cái mới là tên phòng: ký hiệu cửa "D3", cao độ, trục "A" thì không."""
+_LOGGIA_DOORS = 2
+"""Dải ngoài tường chạm từ ngần này cửa đi là ban công chung của hai phòng, không phải hành lang trước cửa nhà."""
+
+
+def _areas_noted(seeds: Sequence[RoomSeed]) -> bool:
+    """Tờ ghi diện tích cho hầu hết phòng có tên: chỗ không chữ nào ở rìa nhà là khoảng trống, không phải lô gia."""
+    return len(seeds) >= _NOTED_ROOMS and sum(seed.m2 is not None for seed in seeds) >= _NOTED_SHARE * len(seeds)
+
+
+def _room_signs(centres: Sequence[Point], detections: Sequence[DetectionPx], scaling: Scaling) -> shapely.STRtree:
+    """Dấu hiệu có phòng: tâm chữ và tâm đồ đạc dò được. Cửa thì không: ngoài cửa vào nhà là hành lang chung."""
+    boxes = [_mm_box(d.box, scaling).centroid for d in detections if d.label not in _OPENING_LABELS]
+    return shapely.STRtree([*(shapely.Point(_xy(c)) for c in centres), *boxes])
+
+
+def _signed(outline: Sequence[Point], signs: shapely.STRtree, doors: shapely.STRtree) -> bool:
+    """Trong `outline` có chữ hay đồ đạc (`_room_signs`), hoặc ≥ 2 cửa đi chạm nó: căn hộ chỉ có một cửa vào nhà."""
+    polygon = shapely.Polygon([_xy(p) for p in outline])
+    return bool(signs.query(polygon, predicate="intersects").size) or (
+        doors.query(polygon, predicate="intersects").size >= _LOGGIA_DOORS
+    )
+
+
+def _mm_box(box: BoxPx, scaling: Scaling) -> shapely.Polygon:
+    """Hộp px thành hình chữ nhật mm."""
+    return shapely.box(*_xy(scaling.point(box.x_min, box.y_min)), *_xy(scaling.point(box.x_max, box.y_max)))
+
+
+def _room_seeds(texts: Sequence[TextPx], parsed: Sequence[RoomLabel | None], scaling: Scaling) -> list[RoomSeed]:
+    """Nhãn phòng kèm diện tích ghi ngay dưới nó (`printed_areas`).
+
+    Chữ lạ (≥ `_NAME_LETTERS` chữ cái) có dòng diện tích ngay dưới cũng là tên một phòng. Mỗi dòng diện tích của một
+    nhãn: nhãn đọc được thắng, rồi hộp rộng hơn (OCR trả cả "P. NGỦ" lẫn "P. NGỦ ÔNG BÀ").
+    """
+    plain: list[RoomSeed] = []
+    noted: dict[BoxPx, tuple[tuple[bool, float], RoomSeed]] = {}
+    for text, label, note in zip(texts, parsed, printed_areas(texts), strict=True):
+        name, pull = _mm_box(text.box, scaling), 0 if label is None else _FURNITURE_PULL.get(label.usage, 0)
+        if note is None and label is not None:
+            plain.append(RoomSeed(name.centroid, name, None, pull))
+        if note is None or (label is None and sum(map(str.isalpha, text.text)) < _NAME_LETTERS):
+            continue
+        m2, box = note
+        rank = (label is not None, name.area)
+        if box not in noted or rank > noted[box][0]:
+            block = shapely.box(*name.union(_mm_box(box, scaling)).bounds)
+            noted[box] = rank, RoomSeed(name.centroid, block, m2, pull)
+    return [*plain, *(seed for _, seed in noted.values())]
+
+
+def _plan_marks(
+    lines: Sequence[shapely.LineString],
+    seeds: Sequence[RoomSeed],
+    detections: Sequence[DetectionPx],
+    axes: Sequence[shapely.LineString],
+    words: Sequence[Point],
+    scaling: Scaling,
+) -> PlanMarks:
+    """`PlanMarks` của tầng: đoạn nối `lines` ngắn cỡ khe cửa hay chạm hộp cửa là cửa thật (đoạn dài khác là vách ảo của
+    không gian mở, không phải ranh giới); bốn mép hộp `stair` và đường trục `axes` (px) là đường ranh."""
+    boxes = [(d.label, _mm_box(d.box, scaling)) for d in detections]
+    openings = shapely.STRtree([box for label, box in boxes if label in _OPENING_LABELS])
+    closers = [
+        line
+        for line in lines
+        if line.length <= ROOM_GAP_CLOSE_MM + 2 * _CLOSER_TRIM_MM or openings.query(line, predicate="intersects").size
+    ]
+    stairs = [box.exterior.coords for label, box in boxes if label == "stair"]
+    borders = [shapely.LineString(edge) for ring in stairs for edge in itertools.pairwise(ring)]
+    things = [box.centroid for label, box in boxes if label in _FURNITURE_LABELS]
+    doors = [_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS and d.confidence >= _SURE_DOOR]
+    wet = [box.centroid for label, box in boxes if label in _SANITARY_LABELS]
+    return PlanMarks(
+        closers, borders, seeds, things, _axes_mm(axes, scaling), doors, wet, [shapely.Point(_xy(c)) for c in words]
+    )
+
+
+def _axes_mm(axes: Sequence[shapely.LineString], scaling: Scaling) -> list[shapely.LineString]:
+    """Đường trục `axes` (px) đổi sang mm."""
+    return [shapely.transform(axis, lambda px: px * scaling.build) for axis in axes]
+
+
+def _fit_printed(
+    kept: Sequence[tuple[list[Point], float]],
+    walls: Sequence[Wall],
+    marks: PlanMarks,
+    page: PageRaster | None,
+    scaling: Scaling,
+    balconies: Sequence[shapely.Polygon],
+) -> list[tuple[list[Point], float]]:
+    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes`, `join_unnamed`, `settle_balconies` rồi
+    `without_leftovers`; phòng không đổi giữ biên cũ."""
+    polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline, _ in kept]
+    same = {id(polygon): item for polygon, item in zip(polygons, kept, strict=True)}
+    fitted = fit_printed_areas(polygons, walls, marks, page=page, mm_per_px=scaling.build)
+    fitted = split_on_axes(fitted, walls, marks, scaling.build)
+    fitted = join_unnamed(fitted, walls, marks, page=page, mm_per_px=scaling.build)
+    fitted = settle_balconies(fitted, walls, marks, balconies)
+    fitted = without_leftovers(fitted, walls, marks, page=page, mm_per_px=scaling.build)
+    return [same.get(id(polygon)) or _with_area(_outline_points(polygon)) for polygon in fitted]
+
+
 def build_rooms(
     walls: Sequence[Wall],
     bridges: Sequence[tuple[Point, Point]],
@@ -1368,10 +1812,13 @@ def build_rooms(
     scale_trusted: bool | None = None,
     closers_out: list[RoomCloser] | None = None,
     page: PageRaster | None = None,
+    axes: Sequence[shapely.LineString] = (),
+    balconies: Sequence[shapely.Polygon] = (),
 ) -> tuple[Room, ...]:
     """Phòng từ khép kín của tường + `bridges` + đoạn nối khe `_gap_closers` (B5-05 [6] bước 5, lệch BUG-IT-008).
 
-    Thêm phòng mọc từ nhãn, ô của đường bao căn (`_envelope_outlines`: vòng hở ở mặt ngoài), lô gia rìa.
+    Thêm phòng mọc từ nhãn, ô của đường bao căn (`_envelope_outlines`: vòng hở ở mặt ngoài), lô gia rìa. Bản vẽ ghi
+    diện tích từng phòng mà tỉ lệ đáng tin thì chia lại cho đúng số ghi (`_fit_printed`).
     Tên: nhãn chữ trong phòng, không có thì lô gia rìa, suy từ đồ đạc (`_fixture_labels`), buồng thang
     (`_stair_labels`), lô gia nông của đường bao,
     lô gia mặt ngoài (`_FACADE_MM`), hộp kỹ thuật (`_SHAFT_M2`); cuối cùng phòng khách cho không gian mở
@@ -1386,9 +1833,12 @@ def build_rooms(
     `closers_out` (nếu có) nhận các đoạn khép không có tường cho `geometry.close_envelope_gaps` dựng tường vỏ (C5):
     `_door_closers` kèm nhãn hộp trước (khe có hộp mang ô mở, đoạn góc trùng khe sau đó bị bỏ vì chồng), rồi
     `_gap_closers`, cuối cùng biên hở của phòng đường bao (`_open_edge_closers`, không nhãn); phòng dựng ra không đổi.
-    `page` (nếu có) cho `_rail_closers` tách ban công khỏi phòng dọc ray cửa lùa; đoạn này không vào `closers_out`.
+    `page` (nếu có) cho `_rail_closers` tách ban công khỏi phòng dọc ray cửa lùa và `_void_closers`
+    tách ô thông tầng dọc nét lan can; các đoạn này không vào `closers_out`.
+    `axes`: đường trục (px, `grid_axes`), ranh giới có thể của không gian mở trên tờ ghi diện tích từng phòng.
+    `balconies`: nền ban công (mm, `balcony_regions`), mỗi nền là một phòng.
     """
-    parsed = [match_room_label(text.text) for text in texts]
+    parsed = _whole_labels(texts, [match_room_label(text.text) for text in texts])
     centres = _text_centres(texts, scaling)
     closers = _gap_closers(walls, bridges)
     labelled = _door_closers(walls, detections, scaling)
@@ -1399,19 +1849,36 @@ def build_rooms(
     lines = [*_room_lines(walls, bridges), *closers, *doors]
     closed = _room_outlines(lines)
     rails = _rail_closers(walls, closed, detections, page, scaling)
+    rails += _void_closers(closed, parsed, centres, page, scaling)
     if rails:
         lines.extend(rails)
         closed = _room_outlines(lines)
-    seeded = _seeded_outlines(lines, closed, parsed, centres)
+    seeds = _room_seeds(texts, parsed, scaling)
+    # Căn hộ đặt nhiều tên trong một không gian: tờ không ghi diện tích từng phòng, hay số đường dò được không phải một
+    # lưới trục nhà (`_GRID_LINES`), thì trục không là ranh phòng.
+    grid = len(axes) in _GRID_LINES and any(seed.m2 is not None for seed in seeds)
+    axes = axes if grid else ()
+    seeded = _seeded_outlines(lines, closed, parsed, centres, _axes_mm(axes, scaling))
     tips = [(w.centreline.start.x, w.centreline.start.y, w.centreline.end.x, w.centreline.end.y) for w in walls]
     centrelines: Geoms = np.asarray(shapely.linestrings(np.array(tips, dtype=float).reshape(-1, 2, 2)), dtype=object)
     bare = [*centrelines, *lines[len(walls) :]]
-    envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres)
+    openings = shapely.STRtree([_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS])
+    envelope = _envelope_outlines(lines, bare, [*closed, *seeded], parsed, centres, openings)
+    signs = _room_signs(centres, detections, scaling) if _areas_noted(seeds) else None
+    # Một cửa hay bị dò thành hai hộp chồng nhau: hợp lại rồi mới đếm.
+    door_boxes = shapely.union_all([_mm_box(d.box, scaling) for d in detections if d.label in _DOOR_LABELS])
+    doorways = shapely.STRtree(shapely.get_parts(door_boxes))
+    if signs is not None:
+        envelope = [item for item in envelope if _signed(item[0], signs, doorways)]
+    # Lô gia nhỏ của đường bao theo chuẩn lô gia rìa: tên thắng đồ dò nhầm (ghế, chậu cây), không gộp vào phòng kề.
+    niches = [o for o, loggia, _ in envelope if loggia and polygon_area_m2(o) < _ENVELOPE_MIN_M2]
     opened = [outline for outline, _, _ in envelope]
     if closers_out is not None:
         closers_out.extend(_open_edge_closers([edge for _, _, edges in envelope for edge in edges], walls))
     rims = _rim_outlines(lines, [*closed, *seeded, *opened])
-    rim_keys = {tuple(outline) for outline in rims}
+    if signs is not None:
+        rims = [outline for outline in rims if _signed(outline, signs, doorways)]
+    rim_keys = {tuple(outline) for outline in [*rims, *niches]}
     porch_keys = {tuple(outline) for outline, loggia, _ in envelope if loggia}
     kept: list[tuple[list[Point], float]] = []
     for outline in _split_by_labels([*closed, *seeded, *opened, *rims], walls, parsed, centres):
@@ -1426,16 +1893,25 @@ def build_rooms(
         bodies,
         [*doors, *rails],
         [line for line in closers if line.length > ROOM_GAP_CLOSE_MM + 2 * _CLOSER_TRIM_MM],
-        [centre for label, centre in zip(parsed, centres, strict=True) if label is not None],
+        [centre for label, centre in zip(parsed, centres, strict=True) if label is not None]
+        + [_rounded(*shapely.Polygon([(p.x, p.y) for p in o]).representative_point().coords[0]) for o in niches],
     )
+    trusted = scaling.build == scaling.final if scale_trusted is None else scale_trusted
+    if trusted:  # tỉ lệ đoán thì diện tích ghi không so được với mm
+        joints = [*(shapely.LineString([_xy(a), _xy(b)]) for a, b in bridges), *doors, *closers]
+        marks = _plan_marks(joints, seeds, detections, axes, centres, scaling)
+        kept = _fit_printed(kept, walls, marks, page, scaling, balconies)
     kept.sort(key=lambda item: (min(p.y for p in item[0]), min(p.x for p in item[0])))
     outlines = [outline for outline, _ in kept]
     wall_ids = _wall_id_lists(walls, outlines)
-    from_text = _room_labels(outlines, texts, parsed, centres)
+    walled = _walled_shares(bodies, outlines)
+    from_text = _indoor_drying(_room_labels(outlines, texts, parsed, centres), outlines, walled, detections, scaling)
     areas = [area for _, area in kept]
     found_in = _fixtures_in(outlines, detections, scaling)
     facades = _facade_lengths(lines, outlines)
-    from_fixtures = _fixture_labels(found_in, areas, facades)
+    small = [d for d in detections if d.label == "window" and _mm_box(d.box, scaling).length <= 2 * _WC_WINDOW_MM]
+    lit = _opening_flags(outlines, small, frozenset({"window"}), scaling)
+    from_fixtures = _fixture_labels(found_in, areas, facades, lit)
     from_stairs = _stair_labels(outlines, areas, detections, scaling)
     loggia = RoomLabel("loggia", ROOM_USAGE_NAMES["loggia"])
     from_rim = [loggia if tuple(outline) in rim_keys else None for outline in outlines]
@@ -1463,7 +1939,7 @@ def build_rooms(
         for area_m2, facade_mm, exposed_mm, found, ok in zip(areas, facades, exposed, found_in, shallow, strict=True)
     ]
     shaft = RoomLabel("utility", "hộp kỹ thuật")
-    doored = _door_flags(outlines, detections, scaling)
+    doored = _opening_flags(outlines, detections, _DOOR_LABELS, scaling)
     from_shaft = [
         shaft if area_m2 < _SHAFT_M2 and not door else None for area_m2, door in zip(areas, doored, strict=True)
     ]
@@ -1479,7 +1955,9 @@ def build_rooms(
         areas,
         read_level=read_level,
         texted=[text is not None for text in from_text],
+        terrace=next((label for label in parsed if label is not None and label.name.startswith(_ROOF_TERRACES)), None),
         area_factor=(scaling.final / scaling.build) ** 2,
+        dining=["dining_set" in found and not found & _NOT_LOGGIA for found in found_in],
     )
     labels = name_rooms(merged)
     # Tên đổi khác nhãn chữ (bếp/sảnh rộng → phòng khách) là suy đoán, không mang tin cậy của chữ trên bản vẽ (B12).
@@ -1487,8 +1965,6 @@ def build_rooms(
         "text" if text is not None and text == label else "inferred" if label else "none"
         for text, label in zip(from_text, merged, strict=True)
     ]
-    trusted = scaling.build == scaling.final if scale_trusted is None else scale_trusted
-    walled = _walled_shares(bodies, outlines)
     rooms = []
     for (outline, area_m2), ids, label, source, share in zip(kept, wall_ids, labels, sources, walled, strict=True):
         confidence = room_confidence(source, 1.0 - share, scale_trusted=trusted) if ids else LOW_CONFIDENCE_CAP

@@ -1,6 +1,7 @@
-"""`VertexGemini`, `GenAISettings`, `create_genai`, `FakeGenAI` — không mạng (HTTP tiêm, máy chủ cục bộ)."""
+"""`ApiKeyGemini`, `VertexGemini`, `GenAISettings`, `create_genai`, `FakeGenAI`: không mạng."""
 
 import base64
+import http.client
 import json
 import threading
 from collections.abc import Iterator, Mapping
@@ -16,7 +17,9 @@ from pydantic import SecretStr, ValidationError
 from packages.genai import (
     GENAI_AUTH,
     GENAI_BAD_RESPONSE,
+    GENAI_REFUSED,
     GENAI_UNAVAILABLE,
+    ApiKeyGemini,
     GenAIError,
     GenAIResult,
     GenAISettings,
@@ -27,8 +30,9 @@ from packages.genai import (
     create_genai,
     get_genai_settings,
     reset_genai_settings_cache,
+    vertex,
 )
-from packages.genai.vertex import MAX_ATTEMPTS, TIMEOUT_S, _google_request, urllib_post
+from packages.genai.vertex import IMAGE_BUDGET_S, MAX_ATTEMPTS, TIMEOUT_S, _google_request, urllib_post
 from packages.testing.fixtures.genai import FakeGenAI
 
 SCHEMA = {"type": "object", "properties": {"a": {"type": "integer"}}}
@@ -108,7 +112,7 @@ def test_request_body_and_headers() -> None:
     cfg = sent["generationConfig"]
     assert cfg["responseMimeType"] == "application/json"
     assert cfg["responseJsonSchema"] == SCHEMA
-    assert cfg["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert cfg["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
 
 
 def test_thought_parts_skipped_and_text_joined() -> None:
@@ -116,7 +120,7 @@ def test_thought_parts_skipped_and_text_joined() -> None:
     res = make(post).generate_json([TextPart("x")], SCHEMA)
     assert res.data == {"a": 2}
     assert (res.input_tokens, res.output_tokens) == (0, 0)
-    assert json.loads(post.calls[0][2])["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert json.loads(post.calls[0][2])["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
 
 
 def test_retry_then_success_with_backoff() -> None:
@@ -253,11 +257,12 @@ def sa_json(project_id: str | None = "proj-sa") -> str:
     return json.dumps(info)
 
 
-def settings(sa: str | None, project: str | None = None) -> GenAISettings:
+def settings(sa: str | None, project: str | None = None, key: str | None = None) -> GenAISettings:
     """`GenAISettings` dựng thẳng, không qua môi trường."""
     return GenAISettings(
         design_director_vertex_sa_json=SecretStr(sa) if sa is not None else None,
         design_director_vertex_project=project,
+        design_director_gemini_api_key=SecretStr(key) if key is not None else None,
     )
 
 
@@ -292,13 +297,130 @@ def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DESIGN_DIRECTOR_VERTEX_SA_JSON", '{"project_id": "p9"}')
     monkeypatch.setenv("DESIGN_DIRECTOR_MODEL", "m9")
     monkeypatch.delenv("DESIGN_DIRECTOR_VERTEX_PROJECT", raising=False)
+    monkeypatch.setenv("DESIGN_DIRECTOR_GEMINI_API_KEY", " k9 ")
     reset_genai_settings_cache()
     try:
         got = get_genai_settings()
         assert (got.project(), got.design_director_model) == ("p9", "m9")
+        assert got.api_key() == "k9"
         assert get_genai_settings() is got
     finally:
         reset_genai_settings_cache()
+
+
+# --- khoá Gemini API thường --------------------------------------------------------------------------
+
+KEY = "AIza-khoa-gia"
+
+
+def keyed(post: FakePost) -> ApiKeyGemini:
+    """`ApiKeyGemini` với HTTP giả, không ngủ."""
+    return ApiKeyGemini(KEY, model="m1", post=post, sleep=lambda _: None)
+
+
+def test_api_key_request_goes_to_gemini_api() -> None:
+    """Đúng địa chỉ Gemini API, khoá chỉ ở header `x-goog-api-key`."""
+    post = FakePost(ok([{"text": '{"a": 1}'}]))
+    assert keyed(post).generate_json([TextPart("x")], SCHEMA).data == {"a": 1}
+    url, headers, body, _ = post.calls[0]
+    assert url == "https://generativelanguage.googleapis.com/v1beta/models/m1:generateContent"
+    assert headers == {"Content-Type": "application/json", "x-goog-api-key": KEY}
+    assert KEY not in body.decode()
+
+
+def test_create_genai_prefers_the_api_key() -> None:
+    """Có khoá thường thì không dùng Vertex; khoá rỗng thì về Vertex; `model` thay được."""
+    plain = create_genai(settings(sa_json(), key=KEY), model="anh")
+    assert isinstance(plain, ApiKeyGemini)
+    assert plain._url.endswith("/models/anh:generateContent")
+    assert isinstance(create_genai(settings(sa_json(), key="  ")), VertexGemini)
+
+
+@pytest.mark.parametrize("status", [400, 403, 500])
+def test_api_key_never_reaches_errors_or_repr(status: int) -> None:
+    """Google có vọng lại khoá trong thân lỗi thì câu lỗi cũng đã che; `repr` không in khoá."""
+    gem = keyed(FakePost(*[(status, f"key {KEY} not valid".encode())] * MAX_ATTEMPTS))
+    with pytest.raises(GenAIError) as err:
+        gem.generate_json([TextPart("x")], SCHEMA)
+    assert "key *** not valid" in str(err.value)
+    assert KEY not in str(err.value) + repr(gem) + repr(settings(None, key=KEY))
+
+
+def test_wrong_api_key_is_auth_without_retry() -> None:
+    """Khoá sai: Gemini API trả 400 kèm lý do `API_KEY_INVALID` → `GENAI_AUTH`, gọi đúng một lần."""
+    post = FakePost((400, b'{"error": {"code": 400, "details": [{"reason": "API_KEY_INVALID"}]}}'))
+    with pytest.raises(GenAIError) as err:
+        keyed(post).generate_image([TextPart("x")])
+    assert err.value.code == GENAI_AUTH
+    assert len(post.calls) == 1
+
+
+@pytest.mark.parametrize("bad", ["khoa co dau cach", "dong\nhai", "khoá"])
+def test_settings_reject_a_malformed_api_key_without_printing_it(bad: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Khoá sai ký tự → lỗi lúc nạp, không in khoá (`http.client` ném lỗi có in header)."""
+    monkeypatch.setenv("DESIGN_DIRECTOR_GEMINI_API_KEY", bad)
+    with pytest.raises(ValidationError) as err:
+        GenAISettings()
+    assert bad not in str(err.value) + repr(err.value)
+
+
+def test_broken_vertex_key_is_not_printed_and_not_needed_with_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Khoá Vertex hỏng: lỗi của pydantic không kèm giá trị thô; có khoá thường thì khoá Vertex không bị xét."""
+    monkeypatch.setenv("DESIGN_DIRECTOR_VERTEX_SA_JSON", "{bi-mat")
+    with pytest.raises(ValidationError) as err:
+        GenAISettings()
+    assert "bi-mat" not in str(err.value)
+    monkeypatch.setenv("DESIGN_DIRECTOR_GEMINI_API_KEY", KEY)
+    assert isinstance(create_genai(GenAISettings()), ApiKeyGemini)
+
+
+def test_call_stops_at_the_time_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hết trần thời gian thì thôi, không gọi thêm; lỗi đứt giữa thân được thử lại như lỗi mạng."""
+    post = FakePost(http.client.IncompleteRead(b""), ok([{"text": "{}"}]))
+    assert keyed(post).generate_json([TextPart("x")], SCHEMA).data == {}
+    monkeypatch.setattr(vertex, "BUDGET_S", 0.0)
+    with pytest.raises(GenAIError) as err:
+        keyed(FakePost()).generate_json([TextPart("x")], SCHEMA)
+    assert err.value.code == GENAI_UNAVAILABLE
+
+
+# --- tạo ảnh -----------------------------------------------------------------------------------------
+
+
+def blob(data: bytes, mime: str = "image/jpeg") -> dict[str, Any]:
+    """Một phần `inlineData` của đáp án."""
+    return {"inlineData": {"mimeType": mime, "data": base64.b64encode(data).decode()}}
+
+
+def test_generate_image_request_and_answer() -> None:
+    """Thân xin ảnh 2K không có schema JSON; lấy ảnh thật, bỏ ảnh nháp `thought` và chữ."""
+    post = FakePost(ok([{**blob(b"nhap"), "thought": True}, {"text": "đây"}, blob(b"that")]))
+    got = keyed(post).generate_image([TextPart("đẹp"), ImagePart(b"vao", "image/png")])
+    assert got == ImagePart(b"that", "image/jpeg")
+    _, _, body, timeout = post.calls[0]
+    sent = json.loads(body)
+    assert sent["contents"][0]["parts"] == [{"text": "đẹp"}, blob(b"vao", "image/png")]
+    assert sent["generationConfig"] == {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"imageSize": "2K"}}
+    assert TIMEOUT_S < timeout <= IMAGE_BUDGET_S
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "reason"),
+    [
+        (b'{"promptFeedback": {"blockReason": "SAFETY"}}', GENAI_REFUSED, "SAFETY"),
+        (b'{"candidates": [{"finishReason": "IMAGE_SAFETY"}]}', GENAI_REFUSED, "IMAGE_SAFETY"),
+        (ok([{"text": "tôi không thể"}])[1], GENAI_REFUSED, "không nêu lý do"),
+        (b"khong phai json", GENAI_BAD_RESPONSE, "sai dạng"),
+        (b"[1]", GENAI_BAD_RESPONSE, "sai dạng"),
+        (ok([{"inlineData": {"mimeType": "image/png", "data": "@@"}}])[1], GENAI_BAD_RESPONSE, "sai dạng"),
+    ],
+)
+def test_generate_image_without_an_image(raw: bytes, code: str, reason: str) -> None:
+    """Bị chặn hay chỉ trả chữ → `GENAI_REFUSED` kèm lý do; đáp án sai dạng → `GENAI_BAD_RESPONSE`."""
+    with pytest.raises(GenAIError) as err:
+        keyed(FakePost((200, raw))).generate_image([TextPart("x")])
+    assert err.value.code == code
+    assert reason in str(err.value)
 
 
 # --- FakeGenAI ---------------------------------------------------------------------------------------
@@ -316,3 +438,10 @@ def test_fake_genai_queue_and_calls(fake_genai: FakeGenAI) -> None:
         fake_genai.generate_json(parts, SCHEMA)
     assert [c.thinking for c in fake_genai.calls] == ["low", "medium", "low", "low"]
     assert fake_genai.calls[0].parts == (TextPart("x"),)
+
+
+def test_fake_genai_image(fake_genai: FakeGenAI) -> None:
+    """Lượt ảnh lấy `ImagePart` trong cùng hàng đợi và cũng được ghi lại."""
+    picture = ImagePart(b"x", "image/png")
+    assert fake_genai.queue(picture).generate_image([TextPart("y")]) is picture
+    assert fake_genai.calls[0].parts == (TextPart("y"),)

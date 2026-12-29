@@ -58,6 +58,7 @@ COPY packages/messaging/ packages/messaging/
 COPY packages/mail/ packages/mail/
 COPY packages/observability/ packages/observability/
 COPY packages/ml_contracts/ packages/ml_contracts/
+COPY packages/genai/ packages/genai/
 
 # Đích volume `local-storage` khi STORAGE_BACKEND=local (hợp đồng §1); app
 # không tự tạo thư mục.

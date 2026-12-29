@@ -216,6 +216,14 @@ def test_roof_terrace_and_attic_on_top() -> None:
     assert solve(plan("v00", "MAT BANG TANG AP MAI"))[0].label == "attic"
 
 
+def test_tum_sits_above_the_attic_of_the_same_set() -> None:
+    """can03 (NO-1116): áp mái là tầng 3 nên tum là tầng 4; không có áp mái thì tum vẫn ngay trên tầng cao nhất."""
+    floors = [plan("v00", "MAT BANG TANG 1"), plan("v01", "MAT BANG TANG 2")]
+    got = solve(*floors, plan("v02", "MAT BANG TANG AP MAI"), plan("v03", "MAT BANG TUM THANG"))
+    assert [c.number for c in got] == [1, 2, 3, 4]
+    assert solve(*floors, plan("v02", "MAT BANG TUM THANG"))[2].number == 3
+
+
 def test_second_basement_and_unknown() -> None:
     got = solve(plan("v00", "MAT BANG TANG HAM 2"), plan("v01", "MAT BANG MAI"), PlanView("v02", None))
     assert got[0].number == -1

@@ -38,6 +38,7 @@ _INSIDE: Final = 0.5 + 1e-6  # ô lưới bị cạnh chéo cắt đúng một n
 # Hộp chỉ thò khỏi một hộp khác tới mức này mỗi phía là bậc nhỏ, không phải cánh (NO-760). Bằng khe `_CLOSE_MM` khép
 # (nhiễu bề dày tường); NHA-52 đo trên tầng thật: mọi mẫu dưới mức này là bậc tường, từ 300 mm đã có mấu thật.
 _STEP_MM: Final = 2 * _CLOSE_MM
+_SQUARE_DEG: Final = 1.0  # trục chính lệch trục bản vẽ tới mức này vẫn dựng tấm bằng thẳng trục
 _WALL_SLACK_MM: Final = 50.0  # đường bao mái lệch mép tường tới mức này vẫn là nằm trên tường
 # Nhà hở: phòng có hơn 75 % phần viền ngoài không có tường là phòng tràn ra trời (lô gia, hiên), không phải nhà. Đo trên
 # 22 tầng hở của 8 căn (changes/VIEW-FRAMES.md): phòng tràn 94-96 %, phòng thật nhiều nhất 58 %.
@@ -145,6 +146,36 @@ def lower_outline(
     if parts[0].interiors:
         return "hole"
     return tuple((float(x), float(y)) for x, y in shapely.normalize(parts[0]).exterior.coords[:-1])
+
+
+def open_rects(
+    rooms_mm: Sequence[Sequence[XY]], grow_mm: float, covers: Sequence[Sequence[XY]], min_depth_mm: float
+) -> list[_Box]:
+    """Các chữ nhật thẳng trục phủ phần nhà chưa bị `covers` (khối mái, phòng tầng trên) che (MAI-01): mái bằng còn lại
+    quanh các khối dốc.
+
+    Chỗ hẹp hơn `min_depth_mm` bị bỏ như `lower_outline`. Lỗ được lấp (tấm bằng nằm dưới khối dốc, không lộ ra). Phần
+    không phủ nổi bằng chữ nhật hay nghiêng so với trục bị bỏ qua; không phòng → rỗng.
+    """
+    house = _footprint(rooms_mm, grow_mm)
+    if isinstance(house, str):
+        return []
+    left = house.difference(shapely.union_all([shapely.make_valid(shapely.Polygon(cover)) for cover in covers]))
+    half = min_depth_mm / 2
+    opened = left.buffer(-half, join_style="mitre").buffer(half, join_style="mitre").intersection(left)
+    out: list[_Box] = []
+    for part in shapely.get_parts(opened.simplify(_SIMPLIFY_MM)):
+        if not isinstance(part, shapely.Polygon) or part.area <= 0:
+            continue
+        found = roof_rects([(float(x), float(y)) for x, y in shapely.normalize(part).exterior.coords[:-1]])
+        turn = None if isinstance(found, str) else round(found.angle_deg / 90)
+        if isinstance(found, str) or turn is None or abs(found.angle_deg - 90 * turn) > _SQUARE_DEG:
+            continue
+        for rect in found.rects:
+            x, y = rect.cx_mm, rect.cy_mm
+            wide, tall = (rect.across_mm, rect.along_mm) if turn % 2 else (rect.along_mm, rect.across_mm)
+            out.append((x - wide / 2, y - tall / 2, x + wide / 2, y + tall / 2))
+    return out
 
 
 def lower_excess_mm(lower_mm: Sequence[Sequence[XY]], upper_mm: Sequence[Sequence[XY]]) -> int | None:

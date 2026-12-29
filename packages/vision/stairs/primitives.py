@@ -20,6 +20,9 @@ Array = NDArray[np.float64]
 JOIN_MM: Final = 120.0
 """Khe dài nhất được nối giữa hai mảnh thẳng hàng: bậc thang bị mũi tên, tay vịn, số bậc cắt ngang (không nối thì
 recall 0,12 trên dev)."""
+JOIN_MIN_PX: Final = 10.0
+"""Khe nối không dưới chừng này px: đầu mũi tên và mép mờ của nét chiếm số px gần như cố định, nên ở tờ thu nhỏ
+(can05, 19 mm/px) khe thật 8-9 px đã dài 170 mm. Ở 12,7 mm/px (1:150, 300 dpi) gần đúng bằng `JOIN_MM`."""
 JOIN_TOL_MM: Final = 40.0
 """Lệch pháp tuyến lớn nhất (mm, sàn 3 px) để hai mảnh LSD là một nét: LSD bắt hai mép của nét dày thành hai đoạn."""
 STAIR_MIN_TREADS: Final = 5
@@ -112,7 +115,7 @@ def join_pieces(d: Array, t0: Array, t1: Array, tol: float, gap: float) -> Array
 def join_family(seg: Array, theta_deg: float, mm_per_px: float) -> Array:
     """Nét đã nối của một hướng, sắp theo offset pháp tuyến — đầu vào chung của bộ dò thẳng và bộ lọc."""
     d, t0, t1 = project(seg, theta_deg)
-    lines = join_pieces(d, t0, t1, tol=max(3.0, JOIN_TOL_MM / mm_per_px), gap=JOIN_MM / mm_per_px)
+    lines = join_pieces(d, t0, t1, tol=max(3.0, JOIN_TOL_MM / mm_per_px), gap=max(JOIN_MIN_PX, JOIN_MM / mm_per_px))
     return lines[np.argsort(lines[:, 0])]
 
 

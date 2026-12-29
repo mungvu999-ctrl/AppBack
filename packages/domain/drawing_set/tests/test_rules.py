@@ -17,6 +17,7 @@ from packages.domain.drawing_set.rules import (
     m18_roof_plan,
     m19_ambiguous,
     m20_orphan_roof,
+    m21_roof_sheet,
     t01_stack,
     t02_storey_count,
     t03_height,
@@ -158,7 +159,7 @@ def test_t07_warns_for_assumed_values(source: str) -> None:
 def test_rule_table_lists_the_proposal_time_m_rules() -> None:
     """Mười luật M kiểm lúc đề xuất (M-20 từ NHA-17), M-04 và M-14 kiểm lúc ráp có trong bảng; M-17 chặn xác nhận,
     M-07/09/14 gợi ý."""
-    codes = ["M-02", "M-03", "M-04", "M-05", "M-06", "M-07", "M-09", "M-14", "M-17", "M-18", "M-19", "M-20"]
+    codes = ["M-02", "M-03", "M-04", "M-05", "M-06", "M-07", "M-09", "M-14", "M-17", "M-18", "M-19", "M-20", "M-21"]
     assert sorted(code for code in RULES if code.startswith("M-")) == codes
     assert (RULES["M-02"].tolerance, RULES["M-03"].tolerance, RULES["M-04"].tolerance) == (100, 3, 300)
     assert {code: RULES[code].level for code in ("M-07", "M-09", "M-17")} == {
@@ -329,6 +330,20 @@ def test_m19_passes_for_a_clear_reading_and_warns_for_an_ambiguous_one() -> None
     """Độ dốc ghi rõ thì thôi; dạng `a:b` nhập nhằng thì cảnh báo kèm chữ gốc."""
     assert m19_ambiguous("V2", None) is None
     assert m19_ambiguous("V2", "1:2") == RuleHit(code="M-19", level="warning", floor_refs=("V2",), values=("1:2",))
+
+
+def test_m21_names_what_is_unsure_about_the_roof_sheet() -> None:
+    """M-21: kể từng điều chưa chắc của khối mái; mép mái so với đỉnh tường gần nhất, quá 1,5 m mới báo; không gì thì
+    không báo."""
+    tops = (3300, 6900)
+    assert m21_roof_sheet(("R1",), ("level", "pitch"), 6600.0, tops) == RuleHit(
+        code="M-21", level="warning", floor_refs=("R1",), values=("level", "pitch")
+    )
+    far = m21_roof_sheet(("R1",), (), 8500.0, tops)
+    assert far is not None
+    assert far.values == ("eave",)
+    for eave, against in ((8400.0, tops), (None, tops), (9999.0, ())):
+        assert m21_roof_sheet(("R1",), (), eave, against) is None
 
 
 def test_m20_names_the_dropped_roof_fields() -> None:

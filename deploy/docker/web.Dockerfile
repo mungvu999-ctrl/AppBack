@@ -10,9 +10,10 @@ COPY --from=appfront . .
 # nên cả ảnh web không build được (NO-174, FIX-100). npm có sẵn trong mọi ảnh
 # node; ghim đủ ba số để hai lần build dùng cùng một bản pnpm.
 # VITE_TELEMETRY_ENABLED=true (LOG-01): sender của FE đóng khi vắng cờ, bản web sẽ không gửi /api/telemetry.
+# Node tự chặn 2 GB khi Docker có 12 GB; bản dựng web cần hơn thế.
 RUN npm install -g pnpm@9.4.0 \
     && pnpm install --frozen-lockfile \
-    && VITE_TELEMETRY_ENABLED=true pnpm build \
+    && NODE_OPTIONS=--max-old-space-size=4096 VITE_TELEMETRY_ENABLED=true pnpm build \
     && test -f dist/draco/draco_decoder.wasm \
     && test -f dist/assets/pascal/pascal-mount.js
 

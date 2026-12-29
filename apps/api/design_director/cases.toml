@@ -13,3 +13,10 @@ waive = { C16 = "thân không có chuỗi người nhập" }
 op = "design_director_read_state"
 type = "Đ"
 lock = "thành viên"
+
+[[endpoint]]
+op = "design_director_render_photo"
+type = "G"
+lock = "project.settings.edit"
+# C11: hết `DESIGN_DIRECTOR_PHOTO_DAILY_QUOTA` lượt trong ngày → 429 `DESIGN_DIRECTOR_QUOTA`.
+extra = ["C11"]

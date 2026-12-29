@@ -219,6 +219,22 @@ async def test_hip_lines_need_a_ridge_or_a_pyramid(
     assert (form["source"] == "roofPlan") is decides
 
 
+async def test_unsure_roof_blocks_reach_the_review_screen(
+    api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
+) -> None:
+    """`machine.roofLines.sheet` có khối mái chưa chắc cao độ → màn duyệt nhận M-21 mức cảnh báo trên hình mái; khối
+    chắc thì không (MAI-02)."""
+    stage, seeded = await _house(db_session, local_storage)
+    roof_plan = seeded.views[2]
+    block = {"box": [0, 0, 9000, 8000], "sides": [[0, 1, 30, 6600], [0, -1, 30, 6600]], "cap": None, "level": True}
+    for doubts, expected in ((["level"], [("warning", [roof_plan.id], ["level"])]), ([], [])):
+        sheet = {"status": "ok", "fit": 1.0, "axes": {"x": [], "y": []}, "blocks": [block | {"doubts": doubts}]}
+        roof_plan.machine = {"roofLines": {"status": "ok", "sheet": sheet}}
+        await db_session.commit()
+        found = (await _get(api_client, stage, seeded))["proposal"]["violations"]
+        assert [(hit["level"], hit["floorRefs"], hit["values"]) for hit in found if hit["code"] == "M-21"] == expected
+
+
 async def test_crop_decides_which_text_belongs_to_a_view(
     api_client: httpx.AsyncClient, db_session: AsyncSession, local_storage: LocalDiskStorage
 ) -> None:

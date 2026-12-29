@@ -244,6 +244,9 @@ def _session(data: bytes, threads: int, providers: tuple[str, ...] = CPU_PROVIDE
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
+    # NO-1150: arena CPU của ORT nhân đôi từng khúc và không bao giờ trả RAM, mỗi phiên một arena. Đo 25/12/2026 một
+    # tiến trình con, trang 2331x2241 trên CPU: giữ 2,7 GB với arena, 1,0 GB khi tắt; artifact trùng từng byte.
+    options.enable_cpu_mem_arena = False
     if providers != CPU_PROVIDERS:
         _preload_cuda_dlls()
         try:

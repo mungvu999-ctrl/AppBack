@@ -2,8 +2,11 @@
 
 from typing import Any
 
-from apps.worker.pipeline_build.wall_runs import merge_wall_runs
+from apps.worker.pipeline_build.tests.helpers import build_wrapped
+from apps.worker.pipeline_build.wall_runs import merge_wall_runs, open_twin_walls
 from packages.domain.spatial import Dimension, Opening, Point, Room, Segment, SpatialLayer, Wall
+from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, WallPx
+from packages.testing.fixtures.clock import FakeClock
 
 _LEVEL = "L-LEVEL00000000001"
 _AI: dict[str, Any] = {"confidence": 0.9, "source": "ai", "reviewed": False}
@@ -131,12 +134,24 @@ def test_reversed_piece_moves_its_opening_and_flips_the_swing() -> None:
     assert [(o.wall_id, o.offset_mm, o.swing) for o in merged.openings] == [(long.id, 8600, "right")]
 
 
+def test_narrow_slit_beside_a_door_is_closed() -> None:
+    """Trụ cạnh cửa đo hụt 148 mm (can06): hai khúc thành một tường liền, cửa giữ nguyên chỗ trên bản vẽ."""
+    door = _door(1, "W-WALL0000000001", 0)
+    walls = (
+        _wall(0, (0, 0), (4880, 0), 220),
+        _wall(1, (5028, 0), (9000, 0), 220, opening_ids=(door.id,)),
+    )
+    merged, _ = merge_wall_runs(SpatialLayer(walls=walls, openings=(door,), rooms=(), furniture=()))
+    assert [(w.centreline.start.x, w.centreline.end.x) for w in merged.walls] == [(0, 9000)]
+    assert [(o.wall_id, o.offset_mm) for o in merged.openings] == [(walls[0].id, 5028)]
+
+
 def test_pieces_that_must_stay_apart() -> None:
-    """Không gộp: khác `kind` (tường bao 220 nối vách qua chữ T), khe 300 mm, khúc người vẽ, vuông góc, khúc cong."""
+    """Không gộp: khác `kind` (tường bao 220 nối vách qua chữ T), khe 500 mm, khúc người vẽ, vuông góc, khúc cong."""
     walls = (
         _wall(0, (0, 0), (3000, 0), 220, kind="envelope"),
         _wall(1, (3000, 0), (6000, 0), 100),
-        _wall(2, (6300, 0), (9000, 0), 100),
+        _wall(2, (6500, 0), (9000, 0), 100),
         _wall(3, (9000, 0), (12000, 0), 100, source="human"),
         _wall(4, (12000, 0), (12000, 3000), 100),
         _wall(5, (12000, 3000), (16000, 3000), 100, curve_offset_mm=300),
@@ -176,3 +191,70 @@ def test_bent_chain_and_clashing_openings_stay_apart() -> None:
     )
     layer = SpatialLayer(walls=twins, openings=doors, rooms=(), furniture=())
     assert merge_wall_runs(layer) == (layer, ())
+
+
+def _twins(twin: Wall, *more: Opening) -> SpatialLayer:
+    """Tường chủ 0-6000 có cửa 2000-2900, và `twin` chạy cạnh nó."""
+    host = _wall(0, (0, 0), (6000, 0), 200, opening_ids=("D-OPEN000000000001",))
+    rooms = (_room((host.id, twin.id)),)
+    return SpatialLayer(walls=(host, twin), openings=(_door(1, host.id, 2000), *more), rooms=rooms, furniture=())
+
+
+def test_door_is_opened_through_the_twin_of_its_wall(fake_clock: FakeClock) -> None:
+    """Tường thứ hai lệch tim 150, ngược chiều, mang cửa riêng ở 4500-5400: mỗi cửa đục qua tường kia, không dời."""
+    own = _door(2, "W-WALL0000000001", 600)
+    twin = _wall(1, (6000, 150), (0, 150), 200, opening_ids=(own.id,))
+    layer, _ = open_twin_walls(_twins(twin, own), (), fake_clock)
+    spans = [(w.centreline.start.x, w.centreline.end.x) for w in layer.walls]
+    assert spans == [(0, 4500), (5400, 6000), (6000, 2900), (2000, 0)]
+    assert [w.opening_ids for w in layer.walls] == [("D-OPEN000000000001",), (), (own.id,), ()]
+    assert [(o.wall_id, o.offset_mm) for o in layer.openings] == [("W-WALL0000000000", 2000), (twin.id, 600)]
+    assert layer.rooms[0].wall_ids == tuple(w.id for w in layer.walls)
+
+
+def test_twin_that_only_covers_the_door_is_dropped(fake_clock: FakeClock) -> None:
+    """Tường thứ hai chỉ dài hơn cửa vài phân: bỏ hẳn, phòng và kích thước trỏ sang tường chủ."""
+    twin = _wall(1, (1900, 0), (3000, 0), 100)
+    ids = (twin.id, "W-WALL0000000000")
+    dim = Dimension(
+        id="M-DIM0000000001",
+        level_id=_LEVEL,
+        kind="linear",
+        reference_ids=ids,
+        line=twin.centreline,
+        value_mm=1100,
+        **_AI,
+    )
+    layer, dims = open_twin_walls(_twins(twin), (dim,), fake_clock)
+    assert [w.id for w in layer.walls] == ["W-WALL0000000000"]
+    assert (layer.rooms[0].wall_ids, dims[0].reference_ids) == (("W-WALL0000000000",), ("W-WALL0000000000",))
+
+
+def test_walls_that_are_not_twins_stay_whole(fake_clock: FakeClock) -> None:
+    """Không đục: tường cách 500, vuông góc, chỉ phủ một góc cửa, người vẽ, hay đã có cửa ở đúng chỗ ấy."""
+    own = _door(2, "W-WALL0000000001", 2100)
+    for layer in (
+        _twins(_wall(1, (0, 500), (6000, 500), 200)),
+        _twins(_wall(1, (2400, -3000), (2400, 3000), 200)),
+        _twins(_wall(1, (2700, 0), (6000, 0), 200)),
+        _twins(_wall(1, (0, 0), (6000, 0), 200, source="human")),
+        _twins(_wall(1, (0, 0), (6000, 0), 200, opening_ids=(own.id,)), own),
+    ):
+        assert open_twin_walls(layer, (), fake_clock) == (layer, ())
+
+
+def test_built_layer_has_no_wall_across_a_door(fake_clock: FakeClock) -> None:
+    """Qua `build_layer`: hai tường cách tim 120 mm, hộp cửa ôm cả hai → tường nào cũng hở ở giữa cửa (tt042)."""
+
+    def wall(y: int) -> WallPx:
+        """Tường ngang dày 100 mm ở 10 mm/px."""
+        return WallPx(start=PointPx(x=100, y=y), end=PointPx(x=600, y=y), thickness_px=10, confidence=0.9)
+
+    door = DetectionPx(label="door", box=BoxPx(x_min=300, y_min=294, x_max=390, y_max=318), confidence=0.9)
+    layer = build_wrapped(
+        walls=(wall(300), wall(312)), detections=(door,), width_px=700, height_px=700, clock=fake_clock
+    ).layer
+    host = layer.openings[0].wall_id
+    spans = [sorted((w.centreline.start.x, w.centreline.end.x)) for w in layer.walls if w.id != host]
+    assert spans
+    assert not any(low < 3450 < high for low, high in spans)

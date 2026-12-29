@@ -25,6 +25,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import RowMapping, Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.api.spatial_read.assemble import is_scale_provisional
 from apps.api.spatial_read.codec import DocumentCorruptError, decode_document, document_to_json
 from apps.api.spatial_read.documents import (
     DOCUMENT_SCHEMA_VERSION,
@@ -86,7 +87,8 @@ class DecodedSnapshot:
     """Ảnh chụp đã giải mã: lớp, kích thước và tỉ lệ mm/px lúc chụp (`None` khi chưa hiệu chỉnh).
 
     `axes`/`origin` là `None` khi ảnh chụp có từ trước lúc trục được lưu thật (G4b-17): phục hồi
-    khi đó giữ trục/gốc hiện tại thay vì xoá chúng.
+    khi đó giữ trục/gốc hiện tại thay vì xoá chúng. `scale_provisional`: tỉ lệ lúc chụp chỉ là tạm (NO-1180);
+    ảnh chụp cũ không ghi điều đó nên đọc ra `False`, tức giữ luật K21 như trước.
     """
 
     layer: SpatialLayer
@@ -94,6 +96,7 @@ class DecodedSnapshot:
     scale_mm_per_px: Decimal | None
     axes: tuple[Axis, ...] | None = None
     origin: Point | None = None
+    scale_provisional: bool = False
 
 
 class _SnapshotMismatchError(ValueError):
@@ -105,6 +108,7 @@ def snapshot_of(doc: FloorDocument) -> dict[str, object]:
     snapshot: dict[str, object] = {"schemaVersion": DOCUMENT_SCHEMA_VERSION}
     if doc.scale_mm_per_px is not None:
         snapshot["scaleMmPerPx"] = str(doc.scale_mm_per_px)
+        snapshot["scaleProvisional"] = is_scale_provisional(doc)
     snapshot["document"] = document_to_json(doc.layer, doc.axes, doc.dimensions, doc.origin)
     # Ảnh chụp cũ ghi `axes: []` dù tầng có trục: khoá này phân biệt "không trục" với "chưa chụp trục".
     snapshot["axesRecorded"] = True
@@ -141,6 +145,7 @@ def _decode(raw: Mapping[str, object]) -> DecodedSnapshot:
         scale_mm_per_px=_scale_of(raw.get("scaleMmPerPx")),
         axes=envelope.axes if recorded else None,
         origin=envelope.origin if recorded else None,
+        scale_provisional=raw.get("scaleProvisional") is True,
     )
 
 

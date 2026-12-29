@@ -349,6 +349,19 @@ def _changed(root: Path, tmp_path: Path, *args: str) -> set[str]:
     return set(out.read_text(encoding="utf-8").splitlines())
 
 
+def test_verify__renamed_file_reports_both_paths(worktree: Path, tmp_path: Path) -> None:
+    """Đổi tên tệp: cổng nhận cả đường cũ, để test của đơn vị cũ và của kẻ còn nhập nó vẫn chạy."""
+    git = [GIT, "-C", str(worktree), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    (worktree / "old.py").write_text("x = 1\n" * 20, encoding="utf-8")
+    subprocess.run([*git, "add", "old.py"], check=True)  # noqa: S603 — lệnh cố định trên thư mục tạm
+    subprocess.run([*git, "commit", "-q", "-m", "old"], check=True)  # noqa: S603 — như trên
+    subprocess.run([*git, "branch", "-M", "main"], check=True)  # noqa: S603 — như trên
+    subprocess.run([*git, "checkout", "-q", "-b", "feature/move"], check=True)  # noqa: S603 — như trên
+    subprocess.run([*git, "mv", "old.py", "new.py"], check=True)  # noqa: S603 — như trên
+    for args in ((), ("--fast",)):
+        assert _changed(worktree, tmp_path, *args) >= {"old.py", "new.py"}
+
+
 def test_verify_fast__stacked_branch_compares_with_its_pushed_parent(worktree: Path, tmp_path: Path) -> None:
     """PERF-13: cổng nhanh của nhánh xếp chồng chỉ thấy phần của chính nó, kể cả sau khi nó đã được đẩy.
 

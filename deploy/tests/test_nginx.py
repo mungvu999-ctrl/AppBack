@@ -15,6 +15,7 @@ import pytest
 
 from deploy.tests.nginx_reader import Node, direct_includes, find_directive, parse_nginx, resolve_includes, walk
 from deploy.tests.support import REPO_ROOT, require_path
+from packages.genai.vertex import IMAGE_BUDGET_S
 
 NGINX_ROOT = REPO_ROOT / "deploy" / "nginx"
 _MINIO_VHOST_SUFFIX = "templates/prod/minio.conf.template"
@@ -471,6 +472,24 @@ def test_nginx_security_headers_csp_required_sources() -> None:
         assert required in csp, f"CSP thiếu {required!r}"
 
 
+def test_nginx_csp_allows_blob_fetch_only_on_the_3d_page() -> None:
+    """`connect-src` có `blob:` ở đúng `/editor3d.html` (HDRI, cảnh nướng sáng đọc bằng `fetch(blob:)`), không ở trang
+    khác: snippet header chỉ dùng biến, map quyết định theo `$uri`."""
+    [csp] = [
+        n.args[1]
+        for n in _require_snippet("snippets/security_headers.conf")
+        if n.directive == "add_header" and n.args[0] == "Content-Security-Policy"
+    ]
+    [connect] = [part.split() for part in csp.split(";") if part.split()[:1] == ["connect-src"]]
+    assert connect == ["connect-src", "'self'", "$csp_connect_blob", "$csp_s3_origin"]
+    [blob_map] = [
+        n
+        for n in _require_snippet("snippets/http_hardening.conf")
+        if n.directive == "map" and n.args == ["$uri", "$csp_connect_blob"]
+    ]
+    assert {n.directive: n.args for n in blob_map.children} == {"/editor3d.html": ["blob:"], "default": [""]}
+
+
 def test_nginx_minio_vhost_hardening() -> None:
     """Vhost MinIO: `limit_except GET HEAD { deny all; }`, `X-Content-Type-Options
     nosniff always`, `Content-Security-Policy "sandbox" always`, và `set
@@ -760,3 +779,14 @@ def test_nginx_security_headers_permissions_policy__bug41() -> None:
     assert policies[0][-1] == "always", policies
     for feature in ("camera=()", "microphone=()", "geolocation=()"):
         assert feature in policies[0][1], feature
+
+
+def test_nginx_scene_photo_waits_longer_than_the_ai_call() -> None:
+    """`scene-photo` trả lời sau khi AI vẽ xong: trần đọc của nginx phải dài hơn trần gọi AI (`IMAGE_BUDGET_S`)."""
+    matches = _locations_matching(
+        _all_nginx_files(), lambda loc: loc.args == ["~", "^/api/projects/[^/]+/scene-photo$"]
+    )
+    assert matches, "không tìm thấy location scene-photo"
+    for path, loc in matches:
+        [[timeout]] = [n.args for n in loc.children if n.directive == "proxy_read_timeout"]
+        assert int(timeout.removesuffix("s")) > IMAGE_BUDGET_S, path

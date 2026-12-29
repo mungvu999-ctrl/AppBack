@@ -32,8 +32,10 @@ if [ -n "${F14_DC:-}" ]; then
   DC=$F14_DC
 else
   DC="docker compose -p f14 -f deploy/compose/ci.yml -f $LIMITS -f $HERE/ml-gpu.override.yml"
-  [ "${F14_AI_STYLE:-}" = 1 ] && DC="$DC -f $HERE/ai-style.override.example.yml"
-  DC="$DC --env-file deploy/compose/env.example --profile ml"
+  DC="$DC --env-file deploy/compose/env.example"
+  # Thêm cả `--env-file` vì `environment:` của base.yml (nội suy) đè `env_file:` của tệp override.
+  [ "${F14_AI_STYLE:-}" = 1 ] && DC="$DC -f $HERE/ai-style.override.example.yml --env-file $D/.ai-style.env"
+  DC="$DC --profile ml"
 fi
 BASE=http://localhost:18081   # container web (cổng /api) cho curl; trình duyệt mở $ORIGIN
 ORIGIN=$PUBLIC_BASE_URL

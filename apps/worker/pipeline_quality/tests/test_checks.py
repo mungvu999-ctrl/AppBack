@@ -203,19 +203,19 @@ def test_small_far_cluster__single_plan() -> None:
 def test_three_stub_walls__wall_fragments() -> None:
     stubs = [((10000 + 1000 * i, 10000), (10150 + 1000 * i, 10000)) for i in range(3)]
     walls = _walls(*_box(0, 0, 8000, 8000), *stubs)
-    assert _codes(_layer(walls)) == [("WALL_FRAGMENTS", True)]
+    assert _codes(_layer(walls)) == [("WALL_FRAGMENTS", True), ("NO_ROOMS", True)]
 
 
 def test_doubled_walls__wall_fragments() -> None:
     """Ba tường chồng gần trùng (lệch 10 mm, song song) lên ba cạnh của hộp kín."""
     box = _box(0, 0, 8000, 8000)
     doubled = [((0, 10), (8000, 10)), ((8010, 0), (8010, 8000)), ((8000, 7990), (0, 7990))]
-    assert _codes(_layer(_walls(*box, *doubled))) == [("WALL_FRAGMENTS", True)]
+    assert _codes(_layer(_walls(*box, *doubled))) == [("WALL_FRAGMENTS", True), ("NO_ROOMS", True)]
 
 
 def test_two_stubs__below_threshold() -> None:
     stubs = [((10000 + 1000 * i, 10000), (10150 + 1000 * i, 10000)) for i in range(2)]
-    assert _codes(_layer(_walls(*_box(0, 0, 8000, 8000), *stubs))) == []
+    assert _codes(_layer(_walls(*_box(0, 0, 8000, 8000), *stubs))) == [("NO_ROOMS", True)]
 
 
 def test_rooms_without_any_opening__critical() -> None:
@@ -540,3 +540,38 @@ def test_not_a_floor_plan_likely_is_a_notice_only__bug26(
     )
     found = [c for c in geometry_checks(layer, text_shape=shape) if c.code == "NOT_A_FLOOR_PLAN_LIKELY"]
     assert [c.critical for c in found] == ([False] if fires else [])
+
+
+def test_walls_without_any_room__no_rooms() -> None:
+    """NO-1185: tường không khép thành phòng nào → chặn; lớp rỗng hay có phòng thì không bật."""
+    walls = _walls(((0, 0), (5000, 0)), ((5000, 0), (5000, 4000)))
+    assert _codes(_layer(walls)) == [("NO_ROOMS", True)]
+    assert "NO_ROOMS" not in [code for code, _ in _codes(_layer(walls, (_room(1, 0, 0, 5000, 4000),)))]
+
+
+@pytest.mark.parametrize(
+    ("floor_name", "flagged"),
+    [
+        ("Mái", False),
+        ("Tầng mái", False),
+        ("Sân thượng", False),
+        ("Terrace", False),
+        ("Roof", False),
+        ("Tầng 2", True),
+        ("Tầng tum", True),
+        ("Trệt", True),
+        ("", True),
+    ],
+)
+def test_roof_or_terrace_level_may_have_no_rooms(floor_name: str, flagged: bool) -> None:
+    """Tầng mái, sân thượng vốn không có phòng; tầng khác thì phải có."""
+    layer = _layer(_walls(((0, 0), (5000, 0)), ((5000, 0), (5000, 4000))))
+    assert [check.code for check in geometry_checks(layer, floor_name=floor_name)] == ["NO_ROOMS"] * flagged
+
+
+def test_only_low_walls_need_no_room() -> None:
+    """Chỉ có lan can, tường rào (≤ 1,8 m) là tầng trống có chủ ý; thêm một tường cao thì vẫn phải có phòng."""
+    walls = _walls(((0, 0), (5000, 0)), ((5000, 0), (5000, 4000)))
+    low = tuple(wall.model_copy(update={"height_mm": 1100}) for wall in walls)
+    assert _codes(_layer(low)) == []
+    assert _codes(_layer((low[0], walls[1]))) == [("NO_ROOMS", True)]

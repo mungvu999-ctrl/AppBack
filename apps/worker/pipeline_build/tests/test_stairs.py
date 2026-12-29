@@ -89,9 +89,9 @@ def test_build_layer_stairs_kept_when_furniture_off() -> None:
 
 def test_stairs_needs_page_and_scale() -> None:
     """Không trang hay tỉ lệ `None` → `()`; có cả hai → một hộp `stair`, `confidence` trong `[0, 1]`."""
-    assert _stairs(None, (), _MM_PER_PX) == ()
-    assert _stairs(_page(), (), None) == ()
-    (stair,) = _stairs(_page(), (), _MM_PER_PX)
+    assert _stairs(None, (), _MM_PER_PX, top_storey=False) == ()
+    assert _stairs(_page(), (), None, top_storey=False) == ()
+    (stair,) = _stairs(_page(), (), _MM_PER_PX, top_storey=False)
     assert stair.label == "stair"
     assert 0.0 <= stair.confidence <= 1.0
 
@@ -120,3 +120,14 @@ def test_room_holding_a_detected_stair_is_a_stairwell(
     shifted = [Point(x=p.x + 2000, y=p.y + 2000) for p in outline]
     (label,) = _stair_labels([shifted], [width * depth / 1e6], [stair], Scaling(_MM_PER_PX, _MM_PER_PX))
     assert (label is not None and label.usage == "stairwell") is named
+
+
+def test_top_storey_stair_covers_the_dashed_rest() -> None:
+    """Tầng trên cùng (NO-1147): hộp thang ôm cả các bậc nét đứt sau nét cắt; tầng dưới dừng ở nét cắt."""
+    page = _page()
+    for k in range(9, 13):
+        for x in range(300, 300 + _TREAD_PX, 14):
+            cv2.line(page.gray, (x, 180 + k * _PITCH_PX), (x + 8, 180 + k * _PITCH_PX), 100, 1)
+    low, top = (_stairs(page, (), _MM_PER_PX, top_storey=top)[0].box.y_max for top in (False, True))
+    assert low == pytest.approx(180 + 8 * _PITCH_PX, abs=3)
+    assert top == pytest.approx(180 + 12 * _PITCH_PX, abs=3)

@@ -73,6 +73,7 @@ RULES: Final[Mapping[str, Rule]] = {
         Rule("M-18", "warning"),
         Rule("M-19", "warning"),
         Rule("M-20", "warning"),
+        Rule("M-21", "warning", 1500),  # mm: mép mái chính cách đỉnh tường gần nhất
         Rule("X-01", "warning", 1500),  # mm: ban công/console nhô ra tới mức này không phải lệch chồng tầng
         Rule("X-02", "warning", 150),  # mm: tường dưới cách đường tâm tường trên không quá mức này là gối đỡ
         Rule("X-03", "warning"),
@@ -235,6 +236,22 @@ def m18_roof_plan(roof_views: Sequence[str], form_source: str | None) -> RuleHit
 def m19_ambiguous(ref: str, text: str | None) -> RuleHit | None:
     """M-19: độ dốc ghi dạng `a:b` nhập nhằng phải được người duyệt chọn cách đọc. `text`: chữ gốc, rỗng = ghi rõ."""
     return None if text is None else _hit("M-19", (ref,), (text,))
+
+
+def m21_roof_sheet(
+    refs: Sequence[str], doubts: Sequence[str], eave_mm: float | None = None, tops_mm: Sequence[int] = ()
+) -> RuleHit | None:
+    """M-21: khối mái đọc trên tờ mái có số tự khớp và được một số khác xác nhận. Vi phạm kèm tên từng điều chưa chắc.
+
+    `level`: cao độ (không đọc được cốt, hay cốt chỉ đọc một lần, không chắc và không có trên mặt đứng, mặt cắt);
+    `pitch`: độ dốc; `shape`: các khối không giải thích được hết mặt mái nhìn thấy; `unread`: tờ mái ghi mái dốc mà
+    không dựng được khối nào từ nó; `eave`: mép mái chính `eave_mm` cách mọi đỉnh tường, sàn tầng trên
+    `tops_mm` quá 1,5 m.
+    """
+    tolerance = RULES["M-21"].tolerance or 0
+    far = eave_mm is not None and min((abs(eave_mm - top) for top in tops_mm), default=0) > tolerance
+    found = (*doubts, *(("eave",) if far else ()))
+    return _hit("M-21", refs, found) if found else None
 
 
 def m14_lower_roof(refs: Sequence[str], reason: str) -> RuleHit:

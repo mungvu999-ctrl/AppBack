@@ -748,3 +748,20 @@ def test_reviewed_storey_is_not_capped_by_a_level_dispute() -> None:
     assert not {"STOREY_CONFLICT", "STOREY_UNSURE", ORDER_TEXT_CONFLICT} & set(pinned.questions)
     assert "LEVEL_MISSING" in pinned.questions
     assert (other.storey_confidence, "STOREY_CONFLICT" in other.questions) == (0.65, True)
+
+
+def test_title_naming_many_storeys_asks_about_the_storey() -> None:
+    """NO-1182: "TẦNG 2-4" chỉ đề xuất tầng 2, nên phải hỏi dù cốt khớp; tên một tầng cạnh nó không bị hỏi."""
+    views = [
+        _view("f0", "MẶT BẰNG TẦNG 1", "±0.000", position=0),
+        _view("f1", "MẶT BẰNG TẦNG 2-4", "+3.600", position=1),
+        _view("f2", "MẶT BẰNG TẦNG 5", "+14.400", position=2),
+    ]
+    got = _by_id(solve_house(views))
+    assert got["f1"].storey_no == 2
+    assert got["f1"].questions[0] == "STOREY_UNSURE"
+    assert unsure(got["f1"].storey_confidence)
+    assert (got["f1"].many_storeys, got["f0"].many_storeys) == (True, False)
+    assert "STOREY_UNSURE" not in got["f0"].questions
+    pinned = solve_house(views, storey_nos={"f1": 2}).floors[1]
+    assert "STOREY_UNSURE" not in pinned.questions

@@ -585,3 +585,16 @@ def test_compose_migrate_imports_library_pack_only_when_mounted() -> None:
     assert pack["read_only"] is True
     assert pack["source"].startswith("${LIBRARY_PACK_HOST_DIR:?")
     assert migrate["depends_on"]["minio-init"]["condition"] == "service_completed_successfully"
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_compose_passes_design_director_vars(env: str) -> None:
+    """`api` và `worker` nhận mọi biến `DESIGN_DIRECTOR_*` của `env.example`, mặc định khớp mặc định trong đó."""
+    example = require_path("deploy/compose/env.example").read_text(encoding="utf-8")
+    declared = dict(line.split("=", 1) for line in example.splitlines() if line.startswith("DESIGN_DIRECTOR_"))
+    assert "DESIGN_DIRECTOR_GEMINI_API_KEY" in declared
+    declared["DESIGN_DIRECTOR_PHOTO_MODEL"] = "gemini-nano-banana-3"  # tệp mẫu chỉ nêu trong chú thích
+    for service in ("api", "worker"):
+        environment = _resolved_services(env)[service]["environment"]
+        passed = {key: value for key, value in environment.items() if key.startswith("DESIGN_DIRECTOR_")}
+        assert passed == {key: f"${{{key}:-{value}}}" for key, value in declared.items()}, f"{env}/{service}"

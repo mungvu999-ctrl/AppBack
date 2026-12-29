@@ -1,4 +1,5 @@
-"""Prompt + JSON schema cho ba lượt Gemini: chọn kiểu, concept (sơn/sàn/mẫu đồ), bổ sung đồ.
+"""Prompt + JSON schema cho bốn lượt Gemini: chọn kiểu, concept (sơn/sàn/mẫu đồ), bổ sung đồ, phối mặt ngoài; và
+prompt tạo ảnh đẹp từ ảnh chụp cảnh 3D.
 
 Gemini chỉ thấy số ô và số đo, không bao giờ thấy id/tên mẫu; không bao giờ ra toạ độ.
 Đổi nội dung prompt/schema → tăng `PROMPT_VERSION` (vào `input_key`, kết quả cũ không dùng lại).
@@ -9,11 +10,12 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from packages.domain.design_director.answer import LOOK_COLOURS, LOOK_FLAGS, LOOK_OPTIONS
 from packages.domain.design_director.materials import DATA_DIR
 from packages.domain.design_director.profiles import Profile
 from packages.domain.design_director.styles import STYLE_IDS, STYLES, anchor_text
 
-PROMPT_VERSION: Final = "aid-01.2"
+PROMPT_VERSION: Final = "aid-01.3"
 MATERIALS_VERSION: Final = hashlib.sha256(
     b"".join((DATA_DIR / name).read_bytes() for name in ("materials.json", "sheets.json"))
 ).hexdigest()[:12]
@@ -154,3 +156,47 @@ def fill_schema(item_types: Sequence[str], room_refs: Sequence[str], edge_refs: 
         "properties": {"additions": {"type": "array", "maxItems": 20, "items": item}},
         "required": ["additions"],
     }
+
+
+def look_prompt(
+    style_id: str, *, known: Mapping[str, Any], house_type: str | None, pitched_roof: bool, has_cover: bool
+) -> str:
+    """Prompt phối màu mặt ngoài; `known` = trường hồ sơ ghi rõ (`answer.look_fields`). Ảnh bìa hồ sơ gửi kèm sau."""
+    return (
+        "Bạn là kiến trúc sư phối màu mặt ngoài cho nhà ở Việt Nam. "
+        + ("Ảnh kèm theo là phối cảnh ở bìa hồ sơ của chính căn nhà này.\n" if has_cover else "\n")
+        + f"Phong cách nội thất đã chọn: {anchor_text(style_id)}\n"
+        + f"Loại nhà: {house_type or 'chưa rõ'}. Mái: {'có mái dốc' if pitched_roof else 'mái bằng'}.\n"
+        + "Hồ sơ đã ghi rõ (BẮT BUỘC giữ nguyên): "
+        + _js(dict(known))
+        + "\n\nHãy chọn phần còn lại cho hợp với phần đã ghi, với phong cách và với nhau; màu ngoài trời thật, không "
+        "chói. Màu viết #rrggbb chữ thường:\n"
+        "- wallColor, wallMaterial: màu và chất tường ngoài. woodColor: màu gỗ ngoài nhà.\n"
+        "- woodSlats: có lam gỗ trang trí; shutters: cửa sổ có cánh chớp; frame: màu khung cửa.\n"
+        "- roofColor: màu mái dốc, chỉ khi nhà có mái dốc.\n"
+        "- baseColor và baseMaterial: chân tầng trệt ốp khác tường; bỏ cả hai nếu không ốp. "
+        "railing: loại lan can; bỏ nếu không chắc."
+    )
+
+
+def look_schema() -> dict[str, Any]:
+    """Schema đáp án phối mặt ngoài, đúng tên trường của `documentLook` (N5) trừ `source`, `style`."""
+    properties: dict[str, Any] = {key: {"type": "string"} for key in LOOK_COLOURS}
+    properties |= {key: {"type": "boolean"} for key in LOOK_FLAGS}
+    properties |= {key: {"type": "string", "enum": list(values)} for key, values in LOOK_OPTIONS.items()}
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": ["wallColor", "woodColor", "woodSlats", "shutters", "frame"],
+    }
+
+
+def photo_prompt(request: str) -> str:
+    """Prompt tạo ảnh đẹp: câu của người dùng, rồi phần dặn cố định đặt **sau** để thắng khi hai bên mâu thuẫn."""
+    return (
+        "Ảnh kèm theo chụp từ mô hình 3D của một ngôi nhà. Hãy biến nó thành ảnh chụp kiến trúc như thật.\n"
+        f"Yêu cầu của người dùng: {request}\n\n"
+        "Luật bắt buộc, thắng mọi yêu cầu ở trên: giữ nguyên góc máy, khung hình và tỉ lệ; giữ nguyên hình khối, vị "
+        "trí và số lượng tường, cửa đi, cửa sổ, cầu thang, mái; không thêm, bớt hay dời chúng. Chỉ làm đẹp vật liệu, "
+        "ánh sáng và đồ trang trí. Không thêm chữ hay hình mờ."
+    )

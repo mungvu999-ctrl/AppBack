@@ -236,21 +236,44 @@ def segment_page(
 
 def _looks_like_plan(walls: Sequence[WallSegment], shape: tuple[int, ...], run_id: str | None) -> bool:
     """Tổng tim tường ≥ `MIN_WALL_LENGTH_RATIO` cạnh dài trang, hoặc ≥ `SUSPECT_WALL_LENGTH_RATIO` cạnh trang và
-    ≥ `DRAWING_WALL_LENGTH_RATIO` cạnh dài hộp bao các tường. Từ chối thì log hai tỉ số (hiệu chỉnh lại ngưỡng)."""
+    ≥ `DRAWING_WALL_LENGTH_RATIO` cạnh dài hộp bao các tường. Tỉ số sau xét cho mọi tường, rồi cho riêng cụm tường dính
+    nhau dài nhất: tờ tum chỉ có bốn bức tường, thêm một ô thước tỉ lệ đọc nhầm là hộp bao phồng gấp đôi (can03).
+    Từ chối thì log hai tỉ số (hiệu chỉnh lại ngưỡng)."""
     total = _total_length(walls)
     page_ratio = total / max(shape[:2])
     if page_ratio >= MIN_WALL_LENGTH_RATIO:
         return True
-    ends = np.asarray([point for seg in walls for point in (seg.start, seg.end)], dtype=np.float64).reshape(-1, 2)
-    extent = float(np.ptp(ends, axis=0).max()) if len(ends) else 0.0
-    drawing_ratio = total / extent if extent > 0 else 0.0
-    if page_ratio >= SUSPECT_WALL_LENGTH_RATIO and drawing_ratio >= DRAWING_WALL_LENGTH_RATIO:
-        return True
+    drawing_ratio = _drawing_ratio(walls)
+    if page_ratio >= SUSPECT_WALL_LENGTH_RATIO:
+        main = _main_group(walls, shape)
+        whole = _total_length(main) >= SUSPECT_WALL_LENGTH_RATIO * max(shape[:2])
+        if max(drawing_ratio, _drawing_ratio(main) if whole else 0.0) >= DRAWING_WALL_LENGTH_RATIO:
+            return True
     _log.info(
         "walls_not_a_floor_plan",
         extra={"run_id": run_id, "page_ratio": round(page_ratio, 3), "drawing_ratio": round(drawing_ratio, 3)},
     )
     return False
+
+
+def _drawing_ratio(walls: Sequence[WallSegment]) -> float:
+    """Tổng tim tường chia cạnh dài hộp bao của chúng; không có tường → 0."""
+    ends = np.asarray([point for seg in walls for point in (seg.start, seg.end)], dtype=np.float64).reshape(-1, 2)
+    extent = float(np.ptp(ends, axis=0).max()) if len(ends) else 0.0
+    return _total_length(walls) / extent if extent > 0 else 0.0
+
+
+def _main_group(walls: Sequence[WallSegment], shape: tuple[int, ...]) -> list[WallSegment]:
+    """Cụm tường dính nhau dài nhất: vẽ mỗi tim dày gấp đôi bề dày tường rồi gom theo vùng liền."""
+    drawn = np.zeros(shape[:2], np.uint8)
+    starts = [(round(seg.start[0]), round(seg.start[1])) for seg in walls]
+    for seg, start in zip(walls, starts, strict=True):
+        cv2.line(drawn, start, (round(seg.end[0]), round(seg.end[1])), 1, max(3, round(2 * seg.thickness_px)))
+    labels = cv2.connectedComponents(drawn)[1]
+    groups: dict[int, list[WallSegment]] = {}
+    for seg, (x, y) in zip(walls, starts, strict=True):
+        groups.setdefault(int(labels[min(y, shape[0] - 1), min(x, shape[1] - 1)]), []).append(seg)
+    return max(groups.values(), key=_total_length, default=[])
 
 
 def _total_length(walls: Sequence[WallSegment]) -> float:

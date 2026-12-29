@@ -7,6 +7,7 @@ người có thể bị xoá) và `last_body_sha256` cho phép nhận ra một l
 `detect_furniture` (QT-FURN-TOGGLE): lượt pipeline có dựng đồ đạc AI không; mặc định bật (NHA-42).
 `separate_units` (UX-R2 K34): các tầng là những căn hộ riêng, không chồng thành một toà nhà.
 `house_type` (K19): loại nhà chọn trước khi tải bản vẽ, khác `building_type` (bộ luật); NULL = chưa chọn.
+`use_document_look` (MAU-01): mặt ngoài cảnh 3D lấy màu đọc từ hồ sơ (`drawing_sets.appearance`); mặc định bật.
 
 CHECK ở đây là tầng phòng thủ cuối; nơi báo lỗi cho người dùng là `apps/api/project_settings` (422).
 """
@@ -40,6 +41,7 @@ class ProjectSettingsRow(Base, TimestampMixin):
     detect_furniture: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     separate_units: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     house_type: Mapped[str | None] = mapped_column(Text, default=None)
+    use_document_look: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     last_writer_id: Mapped[str] = mapped_column(Text)
     last_body_sha256: Mapped[str] = mapped_column(Text)
 

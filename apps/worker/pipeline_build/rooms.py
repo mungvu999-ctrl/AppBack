@@ -36,6 +36,7 @@ from apps.worker.pipeline_build.room_areas import (
     join_unnamed,
     settle_balconies,
     split_on_axes,
+    without_leftovers,
 )
 from packages.core.clock import Clock
 from packages.domain.rules_ai import LOW_CONFIDENCE_CAP
@@ -1783,14 +1784,15 @@ def _fit_printed(
     scaling: Scaling,
     balconies: Sequence[shapely.Polygon],
 ) -> list[tuple[list[Point], float]]:
-    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes`, `join_unnamed` rồi `settle_balconies`; phòng không đổi
-    giữ biên cũ."""
+    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes`, `join_unnamed`, `settle_balconies` rồi
+    `without_leftovers`; phòng không đổi giữ biên cũ."""
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline, _ in kept]
     same = {id(polygon): item for polygon, item in zip(polygons, kept, strict=True)}
     fitted = fit_printed_areas(polygons, walls, marks, page=page, mm_per_px=scaling.build)
     fitted = split_on_axes(fitted, walls, marks, scaling.build)
     fitted = join_unnamed(fitted, walls, marks, page=page, mm_per_px=scaling.build)
     fitted = settle_balconies(fitted, walls, marks, balconies)
+    fitted = without_leftovers(fitted, walls, marks, page=page, mm_per_px=scaling.build)
     return [same.get(id(polygon)) or _with_area(_outline_points(polygon)) for polygon in fitted]
 
 

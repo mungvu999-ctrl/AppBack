@@ -68,3 +68,22 @@ def test_slanted_walls__gap_in_a_slanted_wall_gets_a_wall_across_it(angle: int, 
 def test_slanted_walls__nothing_added(solid: np.ndarray, det: DetectionPx) -> None:
     """Thiếu má, sai cỡ, tường thẳng trục hay vật khác → không thêm tường nào."""
     assert slanted_walls(solid, [det], MM) == []
+
+
+def test_slanted_walls__two_boxes_on_one_gap_get_one_wall() -> None:
+    """Mô hình cho hai hộp trùng nhau trên một khe xiên → một tường (NO-1296)."""
+    box = _box(45, 90)
+    assert len(slanted_walls(_page(45, 90), [box, box.model_copy(update={"confidence": 0.5})], MM)) == 1
+
+
+def test_slanted_walls__square_opening_in_a_thick_straight_wall_adds_nothing() -> None:
+    """Ô 600 x 600 mm giữa hai khối tường thẳng trục (tt098): đường chéo cũng chạm hai khối nhưng không phải tường."""
+    assert slanted_walls(_page(0, 60, thick=60), [_box(0, 60, "window", thick=60)], MM) == []
+
+
+def test_slanted_walls__straight_gap_that_fits_better_beats_a_diagonal() -> None:
+    """Cửa sổ 500 x 600 mm giữa khối tường và vách mỏng thẳng trục (tt098): khe thẳng khớp hộp hơn đường chéo."""
+    solid = np.zeros((SIZE, SIZE), np.bool_)
+    solid[170:231, 100:175] = solid[100:300, 225:239] = True
+    box = BoxPx(x_min=CENTRE - 25, y_min=CENTRE - 30, x_max=CENTRE + 25, y_max=CENTRE + 30)
+    assert slanted_walls(solid, [DetectionPx(label="window", box=box, confidence=0.8)], MM) == []

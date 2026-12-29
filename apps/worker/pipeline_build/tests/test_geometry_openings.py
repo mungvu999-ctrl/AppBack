@@ -20,6 +20,7 @@ from apps.worker.pipeline_build.geometry import (
     Scaling,
     WallSet,
     _bridge_hosts,
+    _filled,
     _gap_door,
     build_walls,
     close_envelope_gaps,
@@ -972,13 +973,13 @@ def test_blank_gap_is_a_passage_not_a_door(fake_clock: FakeClock) -> None:
 def test_build_walls__opening_on_a_solid_wall_is_dropped(
     known: bool, low: int, kept: int, fake_clock: FakeClock
 ) -> None:
-    """Hộp cửa rơi trọn vào tường đặc → bỏ và đếm; trang không tách được mực đậm, hay ô mở chạm khe thật thì giữ."""
+    """Hộp cửa nằm sát ngoài tường đặc → bỏ và đếm; trang không tách được mực đậm, hay ô mở chạm khe thật thì giữ."""
     page = _door_page(90, arc=False)
     page = PageRaster(gray=page.gray, walls=page.walls, solid=page.walls if known else None)
     dropped: Counter[str] = Counter()
     result = build_walls(
         [wall_px(0, 100, 400, 100, thickness_px=10)],
-        [det("door", low, 90, low + 90, 110)],
+        [det("door", low, 102, low + 90, 122)],
         level_id=new_spatial_id("level", fake_clock),
         scaling=Scaling(10.0, 10.0),
         clock=fake_clock,
@@ -987,6 +988,45 @@ def test_build_walls__opening_on_a_solid_wall_is_dropped(
     )
     assert len(result.openings) == kept
     assert dropped["openingUnattached"] == 1 - kept
+
+
+def test_build_walls__window_painted_solid_is_kept(fake_clock: FakeClock) -> None:
+    """Cửa sổ tô đen đặc liền tường, hộp nằm ngay trên mực đậm: ô mở mô hình thấy, không phải hộp lệch (NO-1295)."""
+    solid = np.zeros((300, 400), np.bool_)
+    solid[90:111, :] = True
+    page = PageRaster(gray=np.where(solid, 0, 255).astype(np.uint8), walls=solid, solid=solid)
+    result = build_walls(
+        [wall_px(0, 100, 400, 100, thickness_px=20)],
+        [det("window", 130, 92, 220, 108)],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(10.0, 10.0),
+        clock=fake_clock,
+        dropped=Counter(),
+        page=page,
+    )
+    assert [opening.kind for opening in result.openings] == ["window"]
+
+
+@pytest.mark.parametrize(
+    ("wall", "floor", "rows", "solid"),
+    [
+        pytest.param(20, 25, 20, True, id="cung-mau-tuong"),
+        pytest.param(20, 25, 16, True, id="phu-bon-phan-nam"),
+        pytest.param(20, 80, 20, False, id="san-nhat-hon-tuong"),
+        pytest.param(180, 120, 20, True, id="tuong-nhat-muc-den"),
+        pytest.param(180, 150, 20, False, id="tuong-nhat-san-dam-hon"),
+    ],
+)
+def test_filled__gap_is_wall_only_when_painted_like_one(wall: int, floor: int, rows: int, solid: bool) -> None:
+    """Khe tô như tường là tường đặc; sàn nhạt hơn, hay tường tô nhạt mà sàn đậm hơn (NO-1284) thì vẫn là lối đi."""
+    gray = np.full((200, 400), 255, np.uint8)
+    walls = np.zeros((200, 400), np.bool_)
+    walls[90:110, :100] = walls[90:110, 200:] = True
+    gray[walls] = wall
+    gray[90 : 90 + rows, 100:200] = floor
+    page = PageRaster(gray=gray, walls=walls)
+    ends = (Point(x=1000, y=1000), Point(x=2000, y=1000))
+    assert _filled(ends, 200, page, Scaling(10.0, 10.0)) is solid
 
 
 @pytest.mark.parametrize(("kind", "swing", "leaf"), [("double", "double", (0.0, 1.0)), ("sliding", "sliding", None)])

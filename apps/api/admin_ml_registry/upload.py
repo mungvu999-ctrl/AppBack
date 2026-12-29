@@ -52,6 +52,9 @@ WEIGHTS_PART = "weights"
 METADATA_MAX_BYTES = 16 * 1024
 """`metadata` là bốn khoá ngắn: trần 16 KiB chặn một phần đầu dài vô hạn trước khi nó vào RAM."""
 
+PREAMBLE_MAX_BYTES = 4 * 1024
+"""Quá ngần này mà chưa gặp ranh giới đầu tiên: thân không phải multipart đã khai, thôi đọc (parser bỏ qua chữ ở đó)."""
+
 HEAD_BYTES = 9
 """8 byte độ dài header safetensors cộng dấu mở JSON — đủ nhận cả hai định dạng (M02)."""
 
@@ -130,6 +133,7 @@ class _WeightsStream:
         self._stream = stream
         self._parser = MultipartParser(boundary, callbacks)
         self._index = -1
+        self._received = 0
         self._name = ""
         self._field = bytearray()
         self._value = bytearray()
@@ -184,6 +188,9 @@ class _WeightsStream:
             self._write(self._parser.finalize)
             return False
         self._write(lambda: self._parser.write(chunk))
+        self._received += len(chunk)
+        if self._index < 0 and self._received > PREAMBLE_MAX_BYTES:
+            raise VALIDATION.error(field=METADATA_PART)
         return True
 
     @staticmethod

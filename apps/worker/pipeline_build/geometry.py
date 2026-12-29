@@ -123,6 +123,8 @@ _GLAZING_SOLID: Final = 0.6
 """Quá 60 % dải bề dày là mực liền: khối đặc (tường bộ dò bỏ sót, gạch chéo), không phải nét kính."""
 _WALL_TONE_SLACK: Final = 20
 """Điểm nhạt hơn trung vị của tường quá 20 mức xám thì không cùng màu tô với tường."""
+_WALL_TONE_MAX: Final = 128.0
+"""Tường tô nhạt: chỉ mực đen mới chắc là tường, sàn đậm ngang tường chạy qua lối đi thì không (NO-1284)."""
 _OPENING_NEAR_MM: Final = 450
 """Ô mở cùng loại trên tường song song cách đường khe ≤ ngần này, khoảng chiếu giao khe: hộp đã thành ô mở.
 450: cửa sổ lùi sau bồn cây/đố cột, đoạn khép phòng chạy mặt ngoài cách tim tường 320-410 mm (CUA-01)."""
@@ -1123,12 +1125,16 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
     return replace(cand, swing=swing, leaf=(-uy * leaf.side, ux * leaf.side))
 
 
-def _walled_up(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
+def _walled_up(cand: _Cand, box: BoxPx, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
     """Ô mở rơi trọn vào tường đặc: hộp lệch khỏi khe thật, hay hộp trên đồ đạc cạnh tường, bị gắn sang tường ấy.
 
-    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng.
+    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng. Chính `box` nằm trên mực đậm thì là cửa sổ tô
+    đặc, không phải hộp lệch: giữ (hộp lệch chỉ dính ≤ 13 % mực).
     """
     if page is None or page.solid is None:
+        return False
+    own = page.solid[round(box.y_min) : round(box.y_max) + 1, round(box.x_min) : round(box.x_max) + 1]
+    if own.size and float(own.mean()) >= 0.5:
         return False
     ux, uy = _unit(seg)
     along = cand.offset_mm + np.linspace(0.1, 0.9, 40)[:, None] * cand.width_mm
@@ -1167,7 +1173,7 @@ def _opening_candidates(
         # Tường đầu tiên hộp nằm dọc; không có thì tường gần tâm nhất như trước (OPEN-ATTACH).
         host, wall, span, length = next((place for place in places if _runs_along(rect, place[2], place[3])), places[0])
         cand = _candidate(order, detection, host, segs[wall], span, dropped, length)
-        if cand is not None and host == wall and _walled_up(cand, segs[wall], page, scaling):
+        if cand is not None and host == wall and _walled_up(cand, detection.box, segs[wall], page, scaling):
             dropped["openingUnattached"] += 1
         elif cand is not None:
             # Cung (ô mở đo trên cả cung): chưa đọc nét, giữ chiều mở theo nhãn.
@@ -1517,7 +1523,7 @@ def _filled(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | Non
     """
     if page is None or page.gray.shape != page.walls.shape or not page.walls.any():
         return False
-    tone = min(float(np.median(page.gray[page.walls])) + _WALL_TONE_SLACK, INK_GRAY - 1)
+    tone = min(float(np.median(page.gray[page.walls])) + _WALL_TONE_SLACK, _WALL_TONE_MAX)
     return float(_ink_rows(ends, thickness_mm, page, scaling, tone=tone).mean()) > _GLAZING_SOLID
 
 

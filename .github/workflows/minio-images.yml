@@ -3,7 +3,8 @@ name: MinIO images
 # MinIO đã lưu trữ bản cộng đồng (02/11/2026): `quay.io/minio/mc` không kéo được, `dl.min.io` trả 410.
 # Dựng lại `mc` từ mã nguồn (`deploy/docker/mc.Dockerfile`) và đẩy lên GHCR của repo; server `minio` là
 # bản sao nguyên ảnh quay.io cũ, đẩy tay một lần (không dựng lại được bằng đúng byte cũ).
-# Chạy khi Dockerfile hoặc tệp này đổi, hoặc bấm tay; đẩy lại cùng tag là vô hại.
+# Chạy khi Dockerfile hoặc tệp này đổi, hoặc bấm tay. Nhánh khác chỉ dựng thử: thẻ này dev, CI và prod dùng chung nên
+# chỉ `main` được đẩy, mỗi lúc một lượt.
 on:
   push:
     paths:
@@ -13,6 +14,9 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: minio-images-${{ github.ref }}
 
 jobs:
   mc:
@@ -29,7 +33,9 @@ jobs:
           persist-credentials: false
       - run: docker build -t "$IMAGE" -f deploy/docker/mc.Dockerfile deploy/docker
       - run: docker run --rm "$IMAGE" --version
-      - env:
+      - if: github.ref == 'refs/heads/main'
+        env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GHCR_TOKEN"
-      - run: docker push "$IMAGE"
+      - if: github.ref == 'refs/heads/main'
+        run: docker push "$IMAGE"

@@ -378,6 +378,29 @@ async def test_upload_version_refuses_a_body_that_is_not_multipart(
     assert response.json()["code"] == "VALIDATION"
 
 
+async def test_upload_version_stops_reading_a_body_without_its_boundary(
+    api_client: AsyncClient, fake_principal: Principal
+) -> None:
+    """Vài KiB đầu không có ranh giới đã khai → 422 ngay, không đọc hết thân (NO-1291).
+
+    Catalog: B08M-G-084.
+    """
+    sent = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        """Thân 1 MiB toàn chữ, đếm số khúc máy chủ đã lấy."""
+        nonlocal sent
+        for _ in range(1024):
+            sent += 1
+            yield b"x" * 1024
+
+    response = await api_client.post(VERSIONS_PATH, content=body(), headers=_headers(fake_principal))
+
+    assert response.status_code == 422
+    assert response.json().get("field") == "metadata"
+    assert sent <= 8
+
+
 async def test_upload_version_refuses_a_file_over_the_configured_ceiling(
     api_client: AsyncClient, api_app: FastAPI, fake_principal: Principal, monkeypatch: pytest.MonkeyPatch
 ) -> None:

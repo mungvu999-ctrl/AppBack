@@ -817,6 +817,15 @@ def test_job_changes_git_failure_fails_job(tmp_path: Path) -> None:
 STALE_YML = REPO_ROOT / ".github" / "workflows" / "stale.yml"
 
 
+def test_minio_images_yml_publishes_only_from_main() -> None:
+    """Thẻ `minio-mc` dùng chung cho dev, CI, prod: nhánh khác chỉ dựng thử, và không hai lượt đẩy chồng nhau."""
+    data = _load_yaml(REPO_ROOT / ".github" / "workflows" / "minio-images.yml")
+    publish = [step for step in data["jobs"]["mc"]["steps"] if re.search(r"docker (login|push)", step.get("run", ""))]
+    assert len(publish) == 2
+    assert {step.get("if") for step in publish} == {"github.ref == 'refs/heads/main'"}
+    assert data["concurrency"]["group"]
+
+
 def test_stale_yml_pinned_by_sha_and_minimal_permissions() -> None:
     """`stale.yml` ghim SHA 40 ký tự; mức workflow không cấp quyền, chỉ job `stale` có `pull-requests: write`."""
     doc = _load_yaml(STALE_YML)

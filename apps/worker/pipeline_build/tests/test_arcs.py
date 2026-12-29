@@ -2,13 +2,16 @@
 
 import itertools
 import math
+from collections import Counter
 from datetime import UTC, datetime
 
+import numpy as np
 import pytest
 
 from apps.worker.pipeline_build.arcs import explode_arcs, join_arcs
-from apps.worker.pipeline_build.geometry import WallSet
+from apps.worker.pipeline_build.geometry import Scaling, WallSet, build_walls
 from apps.worker.pipeline_build.ids import new_spatial_id
+from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.tests.helpers import SPATIAL_LEVEL_ID, build_wrapped
 from packages.domain.spatial import Point, Segment, Wall
 from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, WallPx
@@ -129,3 +132,23 @@ def test_build_layer__wide_window_spans_several_chords_of_the_arc() -> None:
     assert opening.width_mm >= 1500
     arc_mm = 4 * math.atan(2 * 600 / 4000) * (4000**2 / 4800 + 300)
     assert abs(opening.offset_mm + opening.width_mm / 2 - arc_mm / 2) <= 30
+
+
+def test_build_walls__opening_on_an_arc_is_not_tested_against_solid_ink() -> None:
+    """Ô mở trên cung đo dọc cả cung chứ không dọc một dây: mực đậm ở chỗ dây kéo thẳng ra không bỏ được nó."""
+    clock = FakeClock(start=_START)
+    solid = np.ones((600, 700), np.bool_)
+    solid[265:336, 440:481] = False
+    page = PageRaster(gray=np.where(solid, 0, 255).astype(np.uint8), walls=solid, solid=solid)
+    chords, arc_of = explode_arcs(_room_with_bay())
+    result = build_walls(
+        chords,
+        [DetectionPx(label="window", box=BoxPx(x_min=445, y_min=270, x_max=475, y_max=330), confidence=0.9)],
+        level_id=SPATIAL_LEVEL_ID,
+        scaling=Scaling(10.0, 10.0),
+        clock=clock,
+        dropped=Counter(),
+        arc_of=arc_of,
+        page=page,
+    )
+    assert [opening.kind for opening in result.openings] == ["window"]

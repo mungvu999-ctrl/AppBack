@@ -1756,3 +1756,29 @@ def test_build_rooms__corridor_closed_at_a_narrow_spot_is_one_room(
     page = PageRaster(gray=np.where(mask, 0, 255).astype(np.uint8), walls=mask)
     texts = (_label("HANH LANG", 200, 100), _label("21,0 m2", 200, 114))
     assert len(_balcony_rooms(fake_clock, page, walls, extra, texts)[0]) == count
+
+
+@pytest.mark.parametrize(("word", "count"), [((), 1), ((_label("HIEN", 675, 200),), 2)], ids=["trong", "co-chu"])
+def test_build_rooms__recess_outside_the_house_is_not_a_room(
+    fake_clock: FakeClock, word: tuple[TextPx, ...], count: int
+) -> None:
+    """Hốc tường 1,5 x 2 m hở ra ngoài, bị khép ngang miệng hốc: chỉ có một phòng (tt085); có chữ bên trong thì giữ."""
+    walls = [
+        *_box_walls(fake_clock, 6000, 4000),
+        _wall(fake_clock, (6000, 1000), (7500, 1000)),
+        _wall(fake_clock, (6000, 3000), (7500, 3000)),
+    ]
+    mask = np.zeros((500, 900), dtype=np.bool_)
+    mask[[100, 300], 600:750] = mask[[0, 400], :601] = mask[:401, [0, 600]] = True
+    page = PageRaster(gray=np.where(mask, 0, 255).astype(np.uint8), walls=mask)
+    rooms = build_rooms(
+        walls,
+        [(Point(x=7500, y=1000), Point(x=7500, y=3000))],
+        (_label("PHONG KHACH", 200, 200), _label("22,0 m2", 200, 214), *word),
+        level_id=LEVEL_ID,
+        scaling=Scaling(10.0, 10.0),
+        clock=fake_clock,
+        dropped=Counter(),
+        page=page,
+    )
+    assert len(rooms) == count

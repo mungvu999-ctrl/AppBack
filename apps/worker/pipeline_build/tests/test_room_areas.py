@@ -5,6 +5,7 @@ Mặt bằng dựng tay, mm; tường dày 200 nên thông thủy một ô khép
 
 from collections.abc import Sequence
 from itertools import pairwise, permutations
+from typing import Any
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ from apps.worker.pipeline_build.room_areas import (
     settle_balconies,
     split_on_axes,
     without_axes,
+    without_leftovers,
 )
 from packages.domain.spatial import Point, Segment, Wall
 from packages.testing.fixtures.clock import FakeClock
@@ -551,3 +553,112 @@ def test_without_a_balcony_floor_the_rooms_stay(fake_clock: FakeClock) -> None:
     marks = PlanMarks((), (), (), ())
     assert settle_balconies([HOUSE], walls, marks, []) == [HOUSE]
     assert settle_balconies([HOUSE], [], marks, [FLOOR]) == [HOUSE]
+
+
+def _left(
+    clock: FakeClock,
+    lines: Sequence[Line],
+    *rooms: shapely.Polygon,
+    drawn: Sequence[Line] = (),
+    doors: Sequence[shapely.Polygon] = (),
+    things: Sequence[tuple[float, float]] = (),
+    stairs: Sequence[Line] = (),
+    words: Sequence[tuple[float, float]] = (),
+    unseen: Sequence[Line] = (),
+) -> list[tuple[int, ...]]:
+    """Hộp bao các phòng sau `without_leftovers`; trang 10 mm/px có tường `lines` và nét mảnh `drawn`, phòng ở
+    (5000, 4000) có tên. `unseen`: tường mô hình có mà mặt nạ thiếu."""
+    mask, pen = np.zeros((1000, 1200), np.bool_), np.zeros((1000, 1200), np.bool_)
+    for target, group, half in ((mask, lines, 10), (pen, drawn, 0)):
+        for (x0, y0), (x1, y1) in group:
+            target[y0 // 10 - half : y1 // 10 + half + 1, x0 // 10 - half : x1 // 10 + half + 1] = True
+    page = PageRaster(gray=np.where(mask | pen, 0, 255).astype(np.uint8), walls=mask)
+    marks = PlanMarks(
+        (),
+        [shapely.LineString(line) for line in stairs],
+        [_seed(5000, 4000, 20.0)],
+        [shapely.Point(p) for p in things],
+        doors=doors,
+        words=[shapely.Point(p) for p in words],
+    )
+    left = without_leftovers(rooms, _walls(clock, [*lines, *unseen]), marks, page=page, mm_per_px=10.0)
+    return sorted(tuple(round(v) for v in room.bounds) for room in left)
+
+
+HALL: list[Line] = [
+    ((2000, 2000), (8000, 2000)),
+    ((8000, 2000), (8000, 6000)),
+    ((2000, 6000), (8000, 6000)),
+    ((2000, 2000), (2000, 6000)),
+]
+
+
+@pytest.mark.parametrize(
+    ("cut", "partition", "joined"),
+    [(2650, False, True), (3000, False, False), (2650, True, False)],
+    ids=["dai-hep", "du-rong", "co-tuong-ngan"],
+)
+def test_slim_strip_goes_back_to_the_room_it_was_cut_from(
+    fake_clock: FakeClock, cut: int, partition: bool, joined: bool
+) -> None:
+    """Dải lòng 550 mm không tường ngăn về phòng bên; đủ rộng để đứng hay có tường (hộp kỹ thuật) thì giữ."""
+    lines = [*HALL, ((cut, 2000), (cut, 6000))] if partition else HALL
+    strip, room = shapely.box(2000, 2000, cut, 6000), shapely.box(cut, 2000, 8000, 6000)
+    whole, apart = [(2000, 2000, 8000, 6000)], [(2000, 2000, cut, 6000), (cut, 2000, 8000, 6000)]
+    assert _left(fake_clock, lines, strip, room) == (whole if joined else apart)
+
+
+def test_slim_closet_behind_a_door_stays(fake_clock: FakeClock) -> None:
+    """Tủ sâu 550 mm có cửa suốt mặt: cửa là vách, không phải lối thông."""
+    strip, room = shapely.box(2000, 2000, 2650, 6000), shapely.box(2650, 2000, 8000, 6000)
+    assert len(_left(fake_clock, HALL, strip, room, doors=[shapely.box(2600, 2100, 2700, 5900)])) == 2
+
+
+def test_slim_shaft_whose_wall_the_mask_misses_stays(fake_clock: FakeClock) -> None:
+    strip, room = shapely.box(2000, 2000, 2650, 6000), shapely.box(2650, 2000, 8000, 6000)
+    assert len(_left(fake_clock, HALL, strip, room, unseen=[((2650, 2000), (2650, 6000))])) == 2
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_two_slim_strips_side_by_side_end_in_one_room(fake_clock: FakeClock, order: tuple[int, ...]) -> None:
+    """Dải nhập vào dải: hợp phải được xét tiếp thay cho dải cũ, không thì hai phòng chồng nhau."""
+    pieces = [
+        shapely.box(2000, 2000, 2350, 6000),
+        shapely.box(2350, 2000, 2700, 6000),
+        shapely.box(2700, 2000, 8000, 6000),
+    ]
+    assert _left(fake_clock, HALL, *(pieces[i] for i in order)) == [(2000, 2000, 8000, 6000)]
+
+
+NICHE: list[Line] = [*HALL, ((8000, 3000), (9500, 3000)), ((8000, 5000), (9500, 5000))]
+
+
+def _niche(clock: FakeClock, lines: Sequence[Line] = NICHE, right: int = 9500, **marks: Any) -> int:
+    """Số phòng còn lại của nhà và hốc 1,5 x 2 m bên phải nó, hở mặt x = `right`."""
+    return len(_left(clock, lines, shapely.box(2000, 2000, 8000, 6000), shapely.box(8000, 3000, right, 5000), **marks))
+
+
+def test_recess_open_to_the_outside_is_not_a_room(fake_clock: FakeClock) -> None:
+    assert _niche(fake_clock) == 1
+
+
+def test_recess_that_may_be_a_room_is_kept(fake_clock: FakeClock) -> None:
+    """Có lan can (kể cả lệch 250 mm), chữ, đồ, thang, tường, phòng khác ở phía hở, hay từ 5 m² trở lên: giữ."""
+    front = ((9500, 3000), (9500, 5000))
+    assert _niche(fake_clock, drawn=[front]) == 2
+    assert _niche(fake_clock, drawn=[((9750, 3000), (9750, 5000))]) == 2
+    assert _niche(fake_clock, words=[(8800, 4000)]) == 2
+    assert _niche(fake_clock, things=[(8800, 4000)]) == 2
+    assert _niche(fake_clock, stairs=[((8500, 3300), (8500, 4700))]) == 2
+    assert _niche(fake_clock, [*NICHE, front]) == 2
+    assert _niche(fake_clock, [*HALL, ((8000, 3000), (10600, 3000)), ((8000, 5000), (10600, 5000))], 10600) == 2
+    beyond = shapely.box(9500, 3000, 11000, 5000)
+    rooms = shapely.box(2000, 2000, 8000, 6000), shapely.box(8000, 3000, 9500, 5000), beyond
+    walls = [*HALL, ((8000, 3000), (11000, 3000)), ((8000, 5000), (11000, 5000)), ((11000, 3000), (11000, 5000))]
+    assert len(_left(fake_clock, walls, *rooms)) == 3
+
+
+def test_leftovers_need_a_page_and_walls(fake_clock: FakeClock) -> None:
+    rooms = [shapely.box(0, 0, 500, 4000), shapely.box(500, 0, 6000, 4000)]
+    marks = PlanMarks((), (), (), ())
+    assert without_leftovers(rooms, _walls(fake_clock, _frame(6000, 4000)), marks, page=None, mm_per_px=10.0) == rooms

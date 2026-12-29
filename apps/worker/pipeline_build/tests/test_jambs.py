@@ -937,30 +937,22 @@ def test_settle__glass_panes_beside_a_door_stay_one_window(vertical: bool) -> No
 
 
 @pytest.mark.parametrize("vertical", [False, True])
-def test_settle__two_single_doors_without_a_post_are_split(vertical: bool) -> None:
-    """Hai cửa một cánh cùng chiều sát nhau, không đố, một hộp → hai cửa."""
-    plan = _plan()
-    _sides(plan, 200, 380)
-    _leaf(plan, 200, 1, 90)
-    _leaf(plan, 290, 1, 90)
-    plan.box("door", 200, 380, 0.7)
-    ((first, low, middle), (second, after, high)) = _row(plan.settle(vertical=vertical)[1])
-    assert (first, second) == ("door", "door")
-    assert abs(low - 200) <= 5
-    assert abs(high - 380) <= 5
-    assert middle < after
-    assert abs((middle + after) / 2 - 290) <= 8
-
-
-def test_settle__two_sliding_doors_without_a_post_are_split() -> None:
-    """Hai bộ cửa lùa hai cánh liền nhau trong một khe → hai cửa."""
+@pytest.mark.parametrize("mirrored", [False, True], ids=["so-le-deu", "ngoai-trong-trong-ngoai"])
+@pytest.mark.parametrize(("post", "doors"), [(False, 1), (True, 2)], ids=["bon-canh", "hai-bo-co-do"])
+def test_settle__four_sliding_leaves_are_one_door_unless_a_post_parts_them(
+    post: bool, doors: int, mirrored: bool, vertical: bool
+) -> None:
+    """Bốn cánh lùa trong một khe là một cửa (NO-1292); có đố nhô ra khỏi hai ray ở giữa mới là hai cửa."""
     plan = _plan()
     _sides(plan, 200, 520)
-    for low in (200, 360):
-        plan.line(low, low + 84, -6, 0)
-        plan.line(low + 76, low + 160, 0, 6)
-    plan.box("door", 200, 520, 0.7)
-    assert _kinds(plan.settle()[1]) == ["door", "door"]
+    for low, flip in ((200, 1), (360, -1 if mirrored else 1)):
+        plan.line(low, low + 84, -4 * flip, 0)
+        plan.line(low + 76, low + 160, 0, 4 * flip)
+    plan.gray[ROW - 4 : ROW + 5, 360] = 0  # mép hai cánh giáp nhau
+    if post:
+        plan.gray[ROW - 7 : ROW + 8, 359:362] = 0
+    plan.box("door", 200, 520, 0.95)
+    assert _kinds(plan.settle(vertical=vertical)[1]) == ["door"] * doors
 
 
 def test_settle__gap_with_an_unreadable_part_keeps_the_model_box() -> None:

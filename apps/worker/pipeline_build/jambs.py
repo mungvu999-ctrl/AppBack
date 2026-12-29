@@ -88,6 +88,10 @@ _JAMB_FILL_MIN: Final = 0.6
 """Vệt đậm ngắn hơn 200 mm mà không lấp ≥ 60 % bề dày tường là chỗ hai cánh lùa gối nhau, không phải má tường."""
 _POST_MIN: Final = 0.7
 """Đố hay nét bịt đầu ô kính cắt ngang ≥ 70 % bề dày tường; đầu tấm lùa chỉ cắt bề dày của chính tấm (nửa khung)."""
+_CUT_STEP_MM: Final = 5.0
+"""Bước dò điểm giữa hai cặp cánh lùa: khe 1 m chỉ chịu lệch 12 mm (tt073); tính theo mm để trang mịn không chậm."""
+_POST_OVER_TRACKS: Final = 1.5
+"""Đố giữa hai bộ cửa lùa dài ≥ 1,5 lần quãng hai ray (tt073: 2,0); mép hai cánh giáp nhau ≤ 1,1 lần (tt016, tt046)."""
 _PART_MIN_MM: Final = 250.0
 """Ô hẹp nhất giữa hai đố (ô kính cố định cạnh cửa ban công); hẹp hơn là mép khung."""
 _LEAF_MIN_MM: Final = 500.0
@@ -212,6 +216,15 @@ def _strip(mask: Mask, band: _Band, low: float, high: float, share: float = 0.8)
     # Dải ngoài trang ra đầu mút âm: kẹp về `top`/`left` để cắt rỗng, không quét ngược từ cuối mảng.
     bottom, right = max(top, round(band.across + reach) + 1), max(left, round(high) + 1)
     return view[top:bottom, left:right]
+
+
+def _tallest(columns: Mask) -> NDArray[np.int64]:
+    """Nét liền dài nhất cắt ngang tường ở từng cột của dải cắt (px)."""
+    run = tallest = np.zeros(columns.shape[1], dtype=np.int64)
+    for row in columns:
+        run = (run + 1) * row
+        tallest = np.maximum(tallest, run)
+    return tallest
 
 
 def _solid_share(solid: Mask, band: _Band, share: float = 0.8) -> float:
@@ -396,11 +409,7 @@ class _Reader:
         Ô kính kề nhau chung một cửa sổ (đố chia ô kính không tách cửa sổ thành hai).
         """
         columns = _strip(self.dark, gap, gap.low, gap.high, 1.0)
-        run = tallest = np.zeros(columns.shape[1], dtype=np.int64)
-        for row in columns:
-            run = (run + 1) * row
-            tallest = np.maximum(tallest, run)
-        post = np.concatenate(([True], tallest >= _POST_MIN * len(columns), [True]))
+        post = np.concatenate(([True], _tallest(columns) >= _POST_MIN * len(columns), [True]))
         edges, origin = np.flatnonzero(post[1:] != post[:-1]), max(0, round(gap.low))
         found: list[tuple[_Band, str]] = []
         for low, high in zip(edges[::2].tolist(), edges[1::2].tolist(), strict=True):
@@ -430,23 +439,23 @@ class _Reader:
         return "door" if self.lapped(part) or self.hinged(part) else None
 
     def _pair(self, gap: _Band) -> list[tuple[_Band, str]]:
-        """Hai cửa đi sát nhau không đố: có điểm chia mà mỗi bên đọc được trọn một cửa (một cánh, hay hai tấm lùa gối
-        nhau). Cả khe đọc được là một cửa (cửa hai cánh) → rỗng."""
-        least = _LEAF_MIN_MM / self.mm_per_px
-        if gap.length < 2 * least or self.glazed(gap) or self.lapped(gap):
-            return []
-        swings = gap.length * self.mm_per_px <= _HINGED_MAX_MM and not self.rails(gap)
-        if swings and self.leaf(gap) == "double":
+        """Khe có hai cặp cánh lùa: đố giữa nhô ra khỏi cả hai ray → hai cửa (tt073), không thì một cửa bốn cánh."""
+        least, step = _LEAF_MIN_MM / self.mm_per_px, max(1.0, _CUT_STEP_MM / self.mm_per_px)
+        if self.glazed(gap) or self.lapped(gap):
             return []
         cuts = []
-        for cut in np.arange(gap.low + least, gap.high - least + 1, 2.0).tolist():
-            halves = (replace(gap, high=cut), replace(gap, low=cut))
-            if all(map(self.lapped, halves)) or (swings and all(self.leaf(half) == "single" for half in halves)):
+        for cut in np.arange(gap.low + least, gap.high - least + 1, step).tolist():
+            if self.lapped(replace(gap, high=cut)) and self.lapped(replace(gap, low=cut)):
                 cuts.append(cut)
         if not cuts:
             return []
         cut = cuts[len(cuts) // 2]
-        return [(replace(gap, high=cut), "door"), (replace(gap, low=cut), "door")]
+        halves = replace(gap, high=cut), replace(gap, low=cut)
+        tracks = np.flatnonzero(np.any([rows for half in halves for rows in self._panels(half)], axis=0))
+        reach = _JAMB_MIN_MM / self.mm_per_px
+        post = _tallest(_strip(self.dark, gap, cut - reach, cut + reach, 1.0)).max()
+        parted = post >= _POST_OVER_TRACKS * (tracks[-1] - tracks[0] + 1)
+        return [(half, "door") for half in halves] if parted else [(gap, "door")]
 
     def hinged(self, band: _Band) -> bool:
         """Cửa có cánh mở: đọc được cung và cánh, lòng khe không có nét kính chạy suốt."""

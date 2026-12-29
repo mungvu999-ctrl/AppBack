@@ -250,7 +250,8 @@ def _iou(box: NDArray[np.float64], others: NDArray[np.float64]) -> NDArray[np.fl
     area = float(np.prod(np.clip(box[2:] - box[:2], 0.0, None)))
     areas = np.prod(np.clip(others[:, 2:] - others[:, :2], 0.0, None), axis=1)
     union = area + areas - inter
-    return np.divide(inter, union, out=np.zeros_like(union), where=union > 0)
+    iou: NDArray[np.float64] = np.divide(inter, union, out=np.zeros_like(union), where=union > 0)
+    return iou
 
 
 def _merge(quads: list[NDArray[np.float32]], scores: list[float]) -> list[NDArray[np.float32]]:

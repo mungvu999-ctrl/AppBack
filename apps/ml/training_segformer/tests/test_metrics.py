@@ -41,7 +41,7 @@ def test_evaluate_iou_oracle_run_tile_is_one(tmp_path: Path) -> None:
         padded = np.zeros((TILE_PX, TILE_PX), dtype=np.float32)
         padded[:height, :width] = truth.astype(np.float32)
         small = cv2.resize(padded, (logits_px, logits_px), interpolation=cv2.INTER_NEAREST)
-        queue.append((small * 2.0 - 1.0) * 10.0)
+        queue.append(np.asarray((small * 2.0 - 1.0) * 10.0, dtype=np.float32))
 
     def _oracle_tile(_tile: NDArray[np.float32]) -> NDArray[np.float32]:
         """Logit dựng từ mặt nạ thật đã nén (thứ tự gọi theo thứ tự mẫu của `sample_dirs`)."""

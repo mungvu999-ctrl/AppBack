@@ -54,7 +54,8 @@ def _run(
 
 def _box(asm: dict[str, Any], suffix: str) -> dict[str, Any]:
     """Hộp có tên kết thúc bằng `suffix`."""
-    return next(b for b in asm["boxes"] if b["name"].endswith(suffix))
+    found: dict[str, Any] = next(b for b in asm["boxes"] if b["name"].endswith(suffix))
+    return found
 
 
 def test_openings_plan__door_left_cutter_exact_and_hinge_pivot() -> None:

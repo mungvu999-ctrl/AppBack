@@ -433,7 +433,8 @@ def test_close_envelope_gaps__blank_way_onto_a_porch_stays_open(
     wall_set = build_walls(_box_with_top_gap(2000, 3600), [], dropped=Counter(), **shared)
     rooms = build_rooms(wall_set.walls, wall_set.bridges, (), dropped=Counter(), **shared)
     rooms = tuple(room.model_copy(update={"usage": "loggia"}) for room in rooms)
-    result = close_envelope_gaps(wall_set, rooms, page=page, **shared | {"scaling": Scaling(10.0, 10.0)})
+    shared["scaling"] = Scaling(10.0, 10.0)
+    result = close_envelope_gaps(wall_set, rooms, page=page, **shared)
     assert len(result.walls) - len(wall_set.walls) == int(closed)
 
 

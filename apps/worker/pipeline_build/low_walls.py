@@ -425,7 +425,8 @@ class _Site:
         """Điểm dò nằm giữa phòng trong nhà và ngoài trời (chỗ trống bị tường vây là phòng chưa khép, không tính)."""
         shut = (self.probe.enclosed & (self.probe.sides < 0)).any(axis=1)
         outer = [len(pair) == 2 and "indoor" in pair and not pair & {"vague", "unnamed"} for pair in self.pairs(zones)]
-        return np.array(outer, dtype=np.bool_) & ~shut
+        found: np.ndarray = np.array(outer, dtype=np.bool_) & ~shut
+        return found
 
 
 def _house_style(

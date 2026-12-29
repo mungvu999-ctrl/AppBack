@@ -278,8 +278,7 @@ class _Reader:
             if len(joined) >= 2 and not thick:
                 whole = replace(band, low=joined[-2][0], high=high)
                 lap = joined[-1][1] - joined[-1][0]
-                fits = lap <= _LAP_MAX * whole.length and whole.length * self.mm_per_px <= _GAP_MAX_MM
-                if fits and self.lapped(whole):
+                if lap <= _LAP_MAX * whole.length and self.lapped(whole) and not self.glazed(whole):
                     joined[-2:] = [(joined[-2][0], high, False)]
                     continue
             joined.append((low, high, thick))
@@ -306,6 +305,12 @@ class _Reader:
     def glazed(self, band: _Band) -> bool:
         """Khe đủ nét kính của cửa sổ, kể cả nét ngoài cùng chạy ngay mép hộp."""
         return self.rails(replace(band, half=band.half + _EDGE_PX)) >= _GLASS_RAILS
+
+    def pane(self, band: _Band) -> bool:
+        """Khe chỉ có nét kính: đủ nét (`glazed`) mà không đọc ra cánh mở (cửa có ngưỡng) hay hai tấm lùa."""
+        if not self.glazed(band) or self.sliding(band):
+            return False
+        return band.length * self.mm_per_px > _HINGED_MAX_MM or self.leaf(band) not in ("single", "double")
 
     def hatched(self, band: _Band) -> bool:
         """Lòng dải tô gạch chéo (lan can xây, bồn cây, mảng tường): hàng giữa cắt đều nhiều nét."""
@@ -336,11 +341,8 @@ class _Reader:
         return front, (behind >= _DRAWN_MIN) & (ahead <= _PANEL_CLEAR_MAX)
 
     def sliding(self, band: _Band) -> bool:
-        """Hai tấm lùa so le: một hàng nét phủ nửa khe đầu mà trống nửa cuối, và một hàng ngược lại.
-
-        Khe đủ nét kính (`_GLASS_RAILS`) là cửa sổ: nét kính hơi nghiêng nhảy hàng giữa khe cũng ra hai "tấm".
-        """
-        return not self.glazed(band) and all(rows.any() for rows in self._panels(band))
+        """Hai tấm lùa so le: một hàng nét phủ nửa khe đầu mà trống nửa cuối, và một hàng ngược lại."""
+        return all(rows.any() for rows in self._panels(band))
 
     def lapped(self, band: _Band) -> bool:
         """Hai tấm lùa so le mà nét của cả hai cùng qua tim khe; mép vế thang hết trước lan can giếng thì không."""
@@ -391,13 +393,18 @@ def _overlap(a: _Band, b: _Band) -> float:
 
 @dataclass(frozen=True, slots=True)
 class _Hole:
-    """Một ô mở đang xét: dải, nhãn, độ tin, đã biết hai má tường hay chưa, hộp mô hình có vừa khít hai má không."""
+    """Một ô mở đang xét: dải, nhãn, độ tin, đã biết hai má tường hay chưa, hộp mô hình có vừa khít hai má không.
+
+    `adrift`: hộp kém tin ở đầu tường hở, hay trên cung và cánh của cửa bên cạnh (không nét nào chạy dọc hộp); chỉ giữ
+    khi có nhãn cửa cạnh nó.
+    """
 
     band: _Band
     label: str
     confidence: float
     jambs: bool
     snug: bool = False
+    adrift: bool = False
 
     def detection(self) -> DetectionPx:
         """Hộp đưa vào bước dựng."""
@@ -472,7 +479,8 @@ def _tagged_label(hole: _Hole, kind: str | None, tagged: bool, reader: _Reader) 
         return None
     if tagged and kind == ("window" if glazed else "door"):
         return hole.label if kind == _kind(hole.label) else kind
-    if glazed and not sliding and kind != "door":
+    # Nét kính hơi nghiêng nhảy hàng giữa khe cũng ra hai "tấm": nét nói cả hai đằng thì giữ loại của mô hình.
+    if glazed and kind != "door" and not (sliding and _kind(hole.label) == "door"):
         return "window"
     return "door" if sliding and hole.label == "window" else hole.label
 
@@ -480,18 +488,22 @@ def _tagged_label(hole: _Hole, kind: str | None, tagged: bool, reader: _Reader) 
 def _follow_tags(holes: Sequence[_Hole], notes: Sequence[_Note], tagged: bool, reader: _Reader) -> list[_Hole]:
     """Sửa loại và bỏ ô theo chữ in cạnh ô (`_tagged_label`); cửa có cánh mở và hộp từ `_SURE` trở lên giữ nguyên.
 
-    Trừ khi nét vẽ nói rõ hơn mô hình: hộp cửa đi mà khe đủ nét kính (`glazed`), hay hộp cửa sổ không nhãn cửa sổ mà
-    khe chỉ có hai cánh lùa gối nhau.
+    Trừ khi nét vẽ nói rõ hơn mô hình: hộp cửa đi mà khe đủ nét kính (`glazed`), không đọc ra cánh mở hay cánh lùa nào
+    (cửa có ngưỡng cũng ba nét); hay hộp cửa sổ không nhãn cửa sổ mà khe chỉ có hai cánh lùa gối nhau. Khi ấy chỉ sửa
+    loại: chữ "lam", "lan can" bên cạnh không bỏ được hộp đủ tin.
     """
     claims = _claims(holes, notes, reader.mm_per_px)
     settled = []
     for index, hole in enumerate(holes):
-        door = _kind(hole.label) == "door"
-        slid = not door and claims.get(index) != "window" and reader.lapped(hole.band) and reader.rails(hole.band) < 2
-        denied = slid or (door and reader.glazed(hole.band))
-        sure = hole.confidence >= _SURE and not denied
-        sure = sure or (door and reader.hinged(hole.band))
-        label = hole.label if sure else _tagged_label(hole, claims.get(index), tagged, reader)
+        door, kind = _kind(hole.label) == "door", claims.get(index)
+        if hole.adrift and kind not in ("door", "window"):
+            continue
+        sure = hole.confidence >= _SURE
+        if sure and kind == "none":
+            kind = None
+        slid = not door and kind != "window" and reader.lapped(hole.band) and reader.rails(hole.band) < 2
+        keep = (sure and not slid and not (door and reader.pane(hole.band))) or (door and reader.hinged(hole.band))
+        label = hole.label if keep else _tagged_label(hole, kind, tagged, reader)
         if label is not None:
             settled.append(replace(hole, label=label))
     return settled
@@ -546,7 +558,7 @@ def _settle_boxes(
         loose = (near == 0 and not framed) or (near == 1 and gap is band and reader.drawn(band) < _DRAWN_MIN)
         if not hinged and (loose or reader.hatched(band)):
             continue
-        adrift = near <= 1 and det.confidence < _SURE and not (hinged or framed or reader.lined(band))
+        adrift = near <= 1 and det.confidence < _SURE and not (hinged or reader.lined(band))
         # Khe có hộp khác đứng cạnh (cửa giữa hai ô kính) thì không nới trùm lên nó.
         if any(
             other != band and _overlap(other, gap) > 0.5 and _adjoins(other, band, reader.mm_per_px) for other in sure
@@ -555,13 +567,11 @@ def _settle_boxes(
         grown = gap.length > band.length * _LOOSE
         fits = 0.5 * band.length <= gap.length <= _GAP_MAX_MM / reader.mm_per_px
         jambs = gap is not band and fits and not (grown and (hinged or not _framed_gap(gap, walls, reader)))
-        if adrift and not jambs:  # đầu tường hở, hay cung và cánh của cửa bên cạnh: không nét nào chạy suốt hộp
-            continue
         # Khít sẵn thì giữ mép của mô hình: nét má tường dày vài px làm khe đo hụt mỗi bên 20-40 mm.
         settled = gap if jambs and grown else band
         if any(other.jambs and _overlap(other.band, settled) > 0.5 for other in holes.values()):
             continue
-        holes[order] = _Hole(settled, det.label, det.confidence, jambs, jambs and near == 2)
+        holes[order] = _Hole(settled, det.label, det.confidence, jambs, jambs and near == 2, adrift)
     return [part for order in sorted(holes) for part in _split_pair(holes[order], reader)]
 
 

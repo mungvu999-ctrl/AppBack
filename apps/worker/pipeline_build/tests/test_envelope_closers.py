@@ -437,9 +437,24 @@ def test_close_envelope_gaps__blank_way_onto_a_porch_stays_open(
     assert len(result.walls) - len(wall_set.walls) == int(closed)
 
 
-@pytest.mark.parametrize(("ink", "doors"), [(0, 0), (255, 1)], ids=["to-dac", "de-trang"])
-def test_close_envelope_gaps__no_guessed_door_through_solid_wall(ink: int, doors: int, fake_clock: FakeClock) -> None:
-    """Mô hình tường hụt một khúc mà bản vẽ tô đặc: khép thành tường liền, không đoán cửa đi; để trắng mới là lối."""
+@pytest.mark.parametrize(
+    ("ink", "rows", "wall", "doors"),
+    [
+        (60, 20, 60, 0),
+        (75, 20, 60, 0),
+        (140, 20, 60, 1),
+        (200, 20, 60, 1),
+        (255, 20, 60, 1),
+        (60, 8, 60, 1),
+        (255, 20, 250, 1),
+    ],
+    ids=["tuong", "hoi-nhat", "xam", "san", "trang", "dai-mong", "tuong-trang"],
+)
+def test_close_envelope_gaps__no_guessed_door_through_solid_wall(
+    ink: int, rows: int, wall: int, doors: int, fake_clock: FakeClock
+) -> None:
+    """Mô hình tường hụt một khúc mà bản vẽ tô đặc: khép thành tường liền, không đoán cửa đi; để trắng
+    hay chỉ tô màu sàn nhạt hơn tường thì vẫn là lối."""
     shared: dict[str, Any] = {"level_id": LEVEL_ID, "clock": fake_clock}
     lines = [
         wall.model_copy(
@@ -455,9 +470,11 @@ def test_close_envelope_gaps__no_guessed_door_through_solid_wall(ink: int, doors
     rooms = tuple(room.model_copy(update={"usage": "bedroom"}) for room in rooms)
     assert wall_set.bridges
     gray = np.full((520, 720), 255, np.uint8)
-    gray[40:60, 195:366] = ink
+    gray[40 : 40 + rows, 195:366] = ink
     mask = np.zeros_like(gray, dtype=bool)
-    mask[40:45, 195:366] = True  # mặt nạ tường phủ một phần cũng không che mất mực
+    mask[40:55, 195:366] = True  # mặt nạ phủ phần lớn khe cũng không che mất mực
+    gray[350:460, 5:15], mask[350:460, 5:15] = wall, True  # tường trái của trang
+    mask[100:500, 595:605], gray[100:500, 595:605] = True, wall
     page = PageRaster(gray=gray, walls=mask)
     result = close_envelope_gaps(wall_set, rooms, page=page, scaling=Scaling(10.0, 10.0), **shared)
     assert len(result.walls) - len(wall_set.walls) == 1

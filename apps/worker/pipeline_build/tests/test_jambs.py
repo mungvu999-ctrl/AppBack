@@ -307,22 +307,100 @@ def test_settle__glass_beats_even_a_sure_door(tight: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("tag", "frame", "expected"),
-    [("", False, "door"), ("S1", False, "window"), ("", True, "window")],
-    ids=["khong-nhan", "nhan-cua-so", "co-khung"],
+    ("tag", "frame", "tip", "expected"),
+    [("", False, 310, "door"), ("S1", False, 310, "window"), ("", True, 310, "window"), ("", False, 293, "window")],
+    ids=["khong-nhan", "nhan-cua-so", "co-khung", "khong-goi-nhau"],
 )
-def test_settle__lapped_leaves_beat_a_sure_window(tag: str, frame: bool, expected: str) -> None:
-    """Hộp cửa sổ tin 0,9 mà khe chỉ có hai cánh lùa gối nhau → cửa đi; có nhãn S1 hay nét khung thì là cửa sổ lùa."""
+def test_settle__lapped_leaves_beat_a_sure_window(tag: str, frame: bool, tip: int, expected: str) -> None:
+    """Hộp cửa sổ tin 0,9 mà khe chỉ có hai cánh lùa gối nhau → cửa đi; có nhãn S1, có nét khung hay hai nét không
+    chạm tim khe thì giữ cửa sổ."""
     plan = _plan(tagged=True)
     _sides(plan, 200, 400)
-    plan.line(200, 310, -6, 0)
-    plan.line(290, 400, 0, 6)
+    plan.line(200, tip, -6)
+    plan.line(600 - tip, 400, 6)
     if frame:
         plan.line(200, 400, -HALF, HALF)
     if tag:
         plan.tag(tag, 300, ROW + 40)
     plan.box("window", 200, 400, 0.9)
     assert [label for label, _, _ in _row(plan.settle()[1])] == [expected]
+
+
+@pytest.mark.parametrize("tight", [0, 2])
+@pytest.mark.parametrize(("tag", "confidence"), [("D1", 0.7), ("", 0.5)], ids=["nhan-cua-di", "khong-nhan"])
+def test_settle__glass_keeps_an_unsure_window(tight: int, tag: str, confidence: float) -> None:
+    """Đủ nét kính thì nhãn D1 của cửa bên cạnh, hay thiếu nhãn, không đổi, không bỏ cửa sổ; hộp ôm hụt mép cũng vậy."""
+    plan = _plan(tagged=True)
+    _sides(plan, 200, 360)
+    plan.line(200, 360, -HALF, -3, 3, HALF)
+    box = _box(200, ROW - HALF + tight, 360, ROW + HALF - tight)
+    plan.boxes.append(DetectionPx(label="window", box=box, confidence=confidence))
+    if tag:
+        plan.tag(tag, 280, ROW + 40)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["window"]
+
+
+def _swing(plan: Plan, low: int, high: int) -> None:
+    """Cánh mở vuông góc ở má `low` và cung tới má `high`, phía dưới tường."""
+    radius, foot = high - low, ROW + HALF
+    plan.gray[foot : foot + radius, low : low + 2] = 0
+    page = np.ascontiguousarray(plan.gray)
+    cv2.ellipse(page, (low, foot), (radius, radius), 0, 0, 90, 0, 1)
+    plan.gray = page
+
+
+@pytest.mark.parametrize(("confidence", "tag"), [(0.9, ""), (0.65, ""), (0.9, "S1")])
+@pytest.mark.parametrize("vertical", [False, True])
+def test_settle__sliding_door_in_a_frame_stays_a_door(confidence: float, tag: str, vertical: bool) -> None:
+    """Hai cánh lùa giữa hai ray và nét giữa chạy suốt: đủ ba nét như cửa sổ nhưng đọc được cánh thì vẫn là cửa đi,
+    kể cả khi hộp đủ tin đứng cạnh nhãn S1 của ô kề."""
+    plan = _plan(tagged=bool(tag))
+    if tag:
+        plan.tag(tag, 300, ROW + 40)
+    _sides(plan, 200, 400)
+    plan.line(200, 400, -HALF, 0, HALF)
+    plan.line(200, 305, -6)
+    plan.line(295, 400, 6)
+    plan.box("door", 200, 400, confidence)
+    assert [label for label, _, _ in _row(plan.settle(vertical=vertical)[1])] == ["door"]
+
+
+def test_settle__swing_door_with_a_three_line_sill_stays_a_door() -> None:
+    """Ngưỡng cửa vẽ ba nét suốt khe, cung và cánh rõ: hộp cửa đi tin 0,9 không thành cửa sổ."""
+    plan = _plan()
+    _sides(plan, 200, 290)
+    plan.line(200, 290, -HALF, 0, HALF)
+    _swing(plan, 200, 290)
+    plan.box("door", 200, 290, 0.9)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["door"]
+
+
+@pytest.mark.parametrize(("label", "strokes"), [("door", (-HALF, -3, 3, HALF)), ("window", ())], ids=["kinh", "lua"])
+def test_settle__louvre_note_never_drops_a_sure_box(label: Label, strokes: tuple[int, ...]) -> None:
+    """Chữ "LAM GỖ" cạnh ô: hộp tin 0,9 được sửa loại theo nét chứ không bị bỏ."""
+    plan = _plan()
+    _sides(plan, 200, 400)
+    plan.line(200, 400, *strokes)
+    if not strokes:
+        plan.line(200, 310, -6, 0)
+        plan.line(290, 400, 0, 6)
+    plan.box(label, 200, 400, 0.9)
+    plan.tag("LAM GỖ", 300, ROW + 40)
+    assert [name for name, _, _ in _row(plan.settle()[1])] == ["window" if label == "door" else "door"]
+
+
+@pytest.mark.parametrize("confidence", [0.9, 0.55])
+def test_settle__two_windows_beside_a_thin_mullion_stay_two(confidence: float) -> None:
+    """Đố mảnh giữa hai cửa sổ bốn nét, nét kính hai bên lệch nhau: không phải chỗ hai cánh lùa gối nhau."""
+    plan = _plan()
+    _sides(plan, 150, 550)
+    plan.solid(345, 355)
+    plan.line(150, 550, -HALF, 0, HALF)
+    plan.line(150, 350, -5)
+    plan.line(350, 550, 5)
+    plan.box("window", 150, 345, confidence)
+    plan.box("window", 355, 550, confidence)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["window", "window"]
 
 
 def test_settle__slanted_glass_is_not_a_sliding_door() -> None:
@@ -338,7 +416,9 @@ def test_settle__slanted_glass_is_not_a_sliding_door() -> None:
 
 @pytest.mark.parametrize("vertical", [False, True])
 @pytest.mark.parametrize(
-    ("lap", "expected"), [(8, ["door"]), (90, ["window", "window"])], ids=["goi-nhau", "tru-tuong"]
+    ("lap", "expected"),
+    [(8, ["door"]), (40, ["door"]), (90, ["window", "window"])],
+    ids=["goi-nhau", "goi-dai", "tru-tuong"],
 )
 def test_settle__thick_lap_does_not_cut_a_sliding_door(vertical: bool, lap: int, expected: list[str]) -> None:
     """Chỗ hai cánh lùa gối nhau ra vệt đậm giữa khe 4 m: vẫn một cửa đi; mảng đậm rộng thì là trụ giữa hai ô kính."""
@@ -352,18 +432,37 @@ def test_settle__thick_lap_does_not_cut_a_sliding_door(vertical: bool, lap: int,
 
 
 @pytest.mark.parametrize(
-    ("confidence", "drawn", "kept"),
-    [(0.7, False, 0), (0.85, False, 1), (0.7, True, 1)],
-    ids=["dau-tuong-ho", "du-tin", "co-net-doc-khe"],
+    ("confidence", "stroke", "kept"),
+    [(0.7, 0, 0), (0.7, 20, 0), (0.85, 0, 1), (0.7, 40, 1)],
+    ids=["dau-tuong-ho", "net-cut", "du-tin", "co-net-doc-khe"],
 )
-def test_settle__box_off_a_wall_end_needs_a_stroke_along_it(confidence: float, drawn: bool, kept: int) -> None:
+def test_settle__box_off_a_wall_end_needs_a_stroke_along_it(confidence: float, stroke: int, kept: int) -> None:
     """Hộp cửa nối từ đầu tường ra khoảng trống, tường kia cách 4 m: không nét nào chạy dọc hộp thì không phải cửa."""
     plan = _plan()
     _sides(plan, 150, 550)
-    if drawn:
-        plan.line(150, 190, 3)
+    if stroke:
+        plan.line(150, 150 + stroke, 3)
     plan.box("door", 150, 240, confidence)
     assert len(_row(plan.settle()[1])) == kept
+
+
+@pytest.mark.parametrize(("tag", "kept"), [("D2", 1), ("LAN CAN", 0)])
+def test_settle__door_tag_keeps_a_box_off_a_wall_end(tag: str, kept: int) -> None:
+    """Hộp ở đầu tường không nét nào chạy dọc, nhưng có nhãn cửa ngay cạnh thì giữ."""
+    plan = _plan()
+    _sides(plan, 150, 550)
+    plan.box("door", 150, 240, 0.7)
+    plan.tag(tag, 195, ROW + 40)
+    assert len(_row(plan.settle()[1])) == kept
+
+
+def test_settle__swing_read_at_an_open_wall_end_is_kept() -> None:
+    """Hộp ở đầu tường hở mà đọc được cung và cánh: cửa thật, giữ dù tin 0,7."""
+    plan = _plan()
+    _sides(plan, 150, 550)
+    _swing(plan, 150, 240)
+    plan.box("door", 150, 240, 0.7)
+    assert [label for label, _, _ in _row(plan.settle()[1])] == ["door"]
 
 
 def test_settle__box_an_eighth_short_grows() -> None:

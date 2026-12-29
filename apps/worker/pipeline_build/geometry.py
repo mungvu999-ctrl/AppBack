@@ -118,6 +118,8 @@ _GLAZING_HIT: Final = 0.8
 """Một nét kính: ≥ 80 % điểm mẫu dọc khe (giữa 70 % khe) rơi vào mực ngoài mặt nạ tường."""
 _GLAZING_SOLID: Final = 0.6
 """Quá 60 % dải bề dày là mực liền: khối đặc (tường bộ dò bỏ sót, gạch chéo), không phải nét kính."""
+_WALL_TONE_SLACK: Final = 20
+"""Điểm nhạt hơn trung vị của tường quá 20 mức xám thì không cùng màu tô với tường."""
 _OPENING_NEAR_MM: Final = 450
 """Ô mở cùng loại trên tường song song cách đường khe ≤ ngần này, khoảng chiếu giao khe: hộp đã thành ô mở.
 450: cửa sổ lùi sau bồn cây/đố cột, đoạn khép phòng chạy mặt ngoài cách tim tường 320-410 mm (CUA-01)."""
@@ -1421,9 +1423,17 @@ def _inner_room(wall: Wall, rooms: Sequence[Room]) -> Room | None:
     return found[0] if wall_side_by(wall, contains) == "exterior" else None
 
 
-def _ink_rows(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling) -> np.ndarray:
+def _ink_rows(
+    ends: tuple[Point, Point],
+    thickness_mm: int,
+    page: PageRaster | None,
+    scaling: Scaling,
+    *,
+    tone: float | None = None,
+) -> np.ndarray:
     """Cờ từng hàng px song song khe trong dải bề dày: hàng là nét liền (`_GLAZING_HIT`, mẫu giữa 70 % khe, bỏ đầu
-    tường, trên mực ngoài mặt nạ tường). Không có trang khớp mặt nạ → mảng rỗng."""
+    tường, trên mực ngoài mặt nạ tường; có `tone` thì là mọi điểm từ mức xám đó trở xuống). Không có trang khớp mặt
+    nạ → mảng rỗng."""
     if page is None or page.gray.shape != page.walls.shape:
         return np.zeros(0, dtype=np.bool_)
     a = np.array((ends[0].x, ends[0].y), dtype=float) / scaling.build
@@ -1440,7 +1450,8 @@ def _ink_rows(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | N
         cols, rows = np.rint(along + normal * offset).astype(int).T
         if cols.min() < 0 or rows.min() < 0 or cols.max() >= width or rows.max() >= height:
             continue
-        ink = (lines[rows, cols] < INK_GRAY) & ~page.walls[rows, cols]
+        grays = lines[rows, cols]
+        ink = grays <= tone if tone is not None else (grays < INK_GRAY) & ~page.walls[rows, cols]
         lined[row] = ink.mean() >= _GLAZING_HIT
     return lined
 
@@ -1476,6 +1487,17 @@ def _drawn(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None
     return not lined.size or bool(lined.any())
 
 
+def _filled(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling) -> bool:
+    """Cả khe tô đặc như thân tường (quá `_GLAZING_SOLID` bề dày): bản vẽ không chừa lối nào ở đó.
+
+    Độ đậm so với chính tường của trang: sàn gỗ, gạch tô màu nhạt hơn tường chạy qua lối đi không phải tường.
+    """
+    if page is None or page.gray.shape != page.walls.shape or not page.walls.any():
+        return False
+    tone = min(float(np.median(page.gray[page.walls])) + _WALL_TONE_SLACK, INK_GRAY - 1)
+    return float(_ink_rows(ends, thickness_mm, page, scaling, tone=tone).mean()) > _GLAZING_SOLID
+
+
 def _gap_target(
     label: str | None,
     room: Room,
@@ -1486,7 +1508,8 @@ def _gap_target(
 ) -> tuple[LabelTarget | None, float]:
     """Ô mở cho tường qua khe ≥ `_ENVELOPE_DOOR_MIN_MM` (xem `close_envelope_gaps`) + tin cậy; `None` = tường đặc."""
     if label == _BRIDGE:
-        return (None if room.usage in _NO_GUESSED_DOOR else LABEL_TARGETS["door"]), _INFERRED_DOOR_CONFIDENCE
+        solid = room.usage in _NO_GUESSED_DOOR or _filled(ends, thickness_mm, page, scaling)
+        return (None if solid else LABEL_TARGETS["door"]), _INFERRED_DOOR_CONFIDENCE
     if label is not None and label in _BOX_TARGETS:
         return _BOX_TARGETS[label], _INFERRED_DOOR_CONFIDENCE
     if _glazed(ends, thickness_mm, page, scaling):

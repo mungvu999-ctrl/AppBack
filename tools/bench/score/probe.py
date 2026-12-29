@@ -50,7 +50,7 @@ def probe_mark(case: Case, c: dict[str, str], probe: Json | None, facts: Opening
 
 def _xz_mm(it: Json) -> Arr:
     """Vị trí món đồ trên mặt sàn (x, z) theo mm AI (cảnh tính bằng m)."""
-    return np.array([it["position"][0], it["position"][2]]) * 1000
+    return np.array([it["position"][0] * 1000, it["position"][2] * 1000])
 
 
 def _is_light_or_rug(it: Json) -> bool:

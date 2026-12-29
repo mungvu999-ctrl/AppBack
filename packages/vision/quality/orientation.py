@@ -116,7 +116,7 @@ def _glyphs(gray: NDArray[np.uint8]) -> _Glyphs | None:
         centers=np.asarray(np.round(centroids[chars]), dtype=np.int64),
         marks=np.asarray(np.round(centroids[is_mark]), dtype=np.int64),
         size=size,
-        mask=np.asarray(lut[labels], dtype=np.uint8),
+        mask=np.asarray(lut[np.asarray(labels, dtype=np.int32)], dtype=np.uint8),
     )
 
 

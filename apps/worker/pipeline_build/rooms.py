@@ -29,7 +29,14 @@ from apps.worker.pipeline_build.constants import (
 from apps.worker.pipeline_build.geometry import Geoms, RoomCloser, Scaling, ink_rail
 from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import INK_GRAY, PageRaster
-from apps.worker.pipeline_build.room_areas import PlanMarks, RoomSeed, fit_printed_areas, join_unnamed, split_on_axes
+from apps.worker.pipeline_build.room_areas import (
+    PlanMarks,
+    RoomSeed,
+    fit_printed_areas,
+    join_unnamed,
+    settle_balconies,
+    split_on_axes,
+)
 from packages.core.clock import Clock
 from packages.domain.rules_ai import LOW_CONFIDENCE_CAP
 from packages.domain.spatial import BoundingBox, Furniture, Point, Room, Wall, js_round, polygon_area_m2
@@ -1774,13 +1781,16 @@ def _fit_printed(
     marks: PlanMarks,
     page: PageRaster | None,
     scaling: Scaling,
+    balconies: Sequence[shapely.Polygon],
 ) -> list[tuple[list[Point], float]]:
-    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes` rồi `join_unnamed`; phòng không đổi giữ biên cũ."""
+    """Phòng (biên, m²) sau `fit_printed_areas`, `split_on_axes`, `join_unnamed` rồi `settle_balconies`; phòng không đổi
+    giữ biên cũ."""
     polygons = [shapely.Polygon([(p.x, p.y) for p in outline]) for outline, _ in kept]
     same = {id(polygon): item for polygon, item in zip(polygons, kept, strict=True)}
     fitted = fit_printed_areas(polygons, walls, marks, page=page, mm_per_px=scaling.build)
     fitted = split_on_axes(fitted, walls, marks, scaling.build)
     fitted = join_unnamed(fitted, walls, marks, page=page, mm_per_px=scaling.build)
+    fitted = settle_balconies(fitted, walls, marks, balconies)
     return [same.get(id(polygon)) or _with_area(_outline_points(polygon)) for polygon in fitted]
 
 
@@ -1798,6 +1808,7 @@ def build_rooms(
     closers_out: list[RoomCloser] | None = None,
     page: PageRaster | None = None,
     axes: Sequence[shapely.LineString] = (),
+    balconies: Sequence[shapely.Polygon] = (),
 ) -> tuple[Room, ...]:
     """Phòng từ khép kín của tường + `bridges` + đoạn nối khe `_gap_closers` (B5-05 [6] bước 5, lệch BUG-IT-008).
 
@@ -1820,6 +1831,7 @@ def build_rooms(
     `page` (nếu có) cho `_rail_closers` tách ban công khỏi phòng dọc ray cửa lùa và `_void_closers`
     tách ô thông tầng dọc nét lan can; các đoạn này không vào `closers_out`.
     `axes`: đường trục (px, `grid_axes`), ranh giới có thể của không gian mở trên tờ ghi diện tích từng phòng.
+    `balconies`: nền ban công (mm, `balcony_regions`), mỗi nền là một phòng.
     """
     parsed = _whole_labels(texts, [match_room_label(text.text) for text in texts])
     centres = _text_centres(texts, scaling)
@@ -1883,7 +1895,7 @@ def build_rooms(
     if trusted:  # tỉ lệ đoán thì diện tích ghi không so được với mm
         joints = [*(shapely.LineString([_xy(a), _xy(b)]) for a, b in bridges), *doors, *closers]
         marks = _plan_marks(joints, seeds, detections, axes, scaling)
-        kept = _fit_printed(kept, walls, marks, page, scaling)
+        kept = _fit_printed(kept, walls, marks, page, scaling, balconies)
     kept.sort(key=lambda item: (min(p.y for p in item[0]), min(p.x for p in item[0])))
     outlines = [outline for outline, _ in kept]
     wall_ids = _wall_id_lists(walls, outlines)

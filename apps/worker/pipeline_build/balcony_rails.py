@@ -17,15 +17,18 @@ import shapely
 from numpy.typing import NDArray
 from shapely.geometry.base import BaseGeometry
 
+from apps.worker.pipeline_build.residual import PageRaster
 from packages.ml_contracts.artifacts import BoxPx, DetectionPx, PointPx, TextPx, WallPx
 from packages.vision.dimensions.areas import printed_areas
-from packages.vision.dimensions.rooms import match_room_label
+from packages.vision.dimensions.rooms import RoomLabel, match_room_label
 
-__all__ = ["balcony_rails"]
+__all__ = ["PEN_GRAY", "balcony_rails", "balcony_regions"]
 
 Mask = NDArray[np.bool_]
 type _XY = tuple[float, ...]
 
+PEN_GRAY: Final = 160
+"""Nét bút mảnh 1 px của lan can (`edge_rails`): bị khử răng cưa nên nhạt hơn mực đậm, vẫn đậm hơn gạch lát."""
 _AREA_SLACK: Final = 0.12
 """Lệch cho phép giữa vùng đổ màu và số m² in (100 căn thực tế: 100/102 ban công lệch dưới mức này)."""
 _THICK_MM: Final = 100.0
@@ -81,6 +84,55 @@ def _filled(ink: Mask, start: _XY, end: _XY, reach: float) -> bool:
     return False
 
 
+def _cells(ink: Mask, boxes: Sequence[BoxPx], texts: Sequence[TextPx]) -> NDArray[np.int32]:
+    """Số vùng của từng điểm trang khi nét bút và hộp ô mở ngăn màu; 0 = trên nét."""
+    barrier = ink.astype(np.uint8)
+    for box in boxes:
+        barrier[_span(box, 0)] = 1
+    barrier = np.asarray(cv2.dilate(barrier, np.ones((3, 3), np.uint8)), dtype=np.uint8)
+    for text in texts:  # chữ in đè lên nền không ngăn màu
+        barrier[_span(text.box, _TEXT_PAD_PX)] = 0
+    return np.asarray(cv2.connectedComponents(1 - barrier, connectivity=4)[1], dtype=np.int32)
+
+
+def _named(texts: Sequence[TextPx]) -> list[tuple[BoxPx, RoomLabel, float | None]]:
+    """Tên phòng trên trang: hộp chữ, nhãn, số m² in kèm."""
+    pairs = zip(texts, printed_areas(texts), strict=True)
+    found = [(text.box, match_room_label(text.text), note and note[0]) for text, note in pairs]
+    return [(box, label, m2) for box, label, m2 in found if label is not None]
+
+
+def _region(cells: NDArray[np.int32], box: BoxPx, m2: float, mm_per_px: float) -> shapely.Polygon | None:
+    """Nền ban công quanh chữ tên ở `box` (px); `None` khi diện tích lệch số in `m2`."""
+    index = _at(cells, *_centre(box))
+    cell = _outline(cells == index) if index else None
+    if cell is None or abs(cell.area * (mm_per_px / 1000) ** 2 - m2) > _AREA_SLACK * m2:
+        return None
+    return cell
+
+
+def balcony_regions(
+    page: PageRaster | None, detections: Sequence[DetectionPx], texts: Sequence[TextPx], mm_per_px: float
+) -> list[shapely.Polygon]:
+    """Nền (mm, trong lòng nét viền) của mỗi ban công có tên mà diện tích khớp số m² in; `page`: trang gốc.
+
+    Màu lan qua khe cửa sang phòng có tên khác (buồng thang ở mép sân thượng) thì nền ấy không phải của riêng ban công.
+    """
+    if page is None or page.gray.shape != page.walls.shape:
+        return []
+    names = _named(texts)
+    notes = [(box, m2) for box, label, m2 in names if m2 and label.usage == "loggia"]
+    if not notes:
+        return []
+    openings = [det.box for det in detections if det.label in ("door", "double_door", "window")]
+    # Hộp gần vuông ôm cả cung cánh mở, không phải vật chắn.
+    flat = [box for box in openings if max(_sides(box)) >= 2 * min(_sides(box))]
+    cells = _cells((page.gray < PEN_GRAY) | page.walls, flat, texts)
+    rooms = {_at(cells, *_centre(box)) for box, label, _ in names if label.usage != "loggia"}
+    found = (_region(cells, box, m2, mm_per_px) for box, m2 in notes if _at(cells, *_centre(box)) not in rooms)
+    return [shapely.transform(region, lambda px: px * mm_per_px) for region in found if region is not None]
+
+
 def balcony_rails(
     ink: Mask,
     walls: Sequence[WallPx],
@@ -95,24 +147,16 @@ def balcony_rails(
     tường hay cửa nào là cửa lùa mô hình không thấy: thêm tường cho nó gắn vào kèm hộp cửa. `swings`: hộp gần vuông của
     cửa mở quay; cạnh bị hộp ấy phủ quá nửa chỉ thêm tường, vì cửa đã có.
     """
-    names = [
-        (text.box, match_room_label(text.text), note) for text, note in zip(texts, printed_areas(texts), strict=True)
-    ]
-    notes = [(box, note[0]) for box, label, note in names if note and label is not None and label.usage == "loggia"]
+    names = _named(texts)
+    notes = [(box, m2) for box, label, m2 in names if m2 and label.usage == "loggia"]
     if not notes:
         return [], []
-    barrier = ink.astype(np.uint8)
-    for box in boxes:
-        barrier[_span(box, 0)] = 1
-    barrier = np.asarray(cv2.dilate(barrier, np.ones((3, 3), np.uint8)), dtype=np.uint8)
-    for text in texts:  # chữ in đè lên nền không ngăn màu
-        barrier[_span(text.box, _TEXT_PAD_PX)] = 0
-    cells = np.asarray(cv2.connectedComponents(1 - barrier, connectivity=4)[1], dtype=np.int32)
+    cells = _cells(ink, boxes, texts)
     # Phòng hở khe làm màu tràn ra tới mép trang thì vùng ấy là ngoài trời, không phải phòng (tt098).
     outdoors = {0, *np.unique(np.concatenate([cells[0], cells[-1], cells[:, 0], cells[:, -1]])).tolist()}
-    rooms = frozenset(
-        _at(cells, *_centre(box)) for box, label, _ in names if label is not None and label.usage != "loggia"
-    ).difference(outdoors)
+    rooms = frozenset(_at(cells, *_centre(box)) for box, label, _ in names if label.usage != "loggia").difference(
+        outdoors
+    )
     reach = _REACH_MM / mm_per_px
     # Mẩu mỏng hơn mọi tường, lan can là nét kính cửa lùa mô hình đọc nhầm, bước sau bỏ đi: không tính là đã có (tt061).
     house = shapely.union_all(
@@ -129,9 +173,8 @@ def balcony_rails(
     rails: list[WallPx] = []
     doors: list[DetectionPx] = []
     for box, m2 in notes:
-        index = _at(cells, *_centre(box))
-        cell = _outline(cells == index) if index else None
-        if cell is None or abs(cell.area * (mm_per_px / 1000) ** 2 - m2) > _AREA_SLACK * m2:
+        cell = _region(cells, box, m2, mm_per_px)
+        if cell is None:
             continue
         half = _THICK_MM / 2 / mm_per_px
         ring = cell.simplify(_BEND_MM / mm_per_px).buffer(half, join_style="mitre").intersection(sheet)
@@ -165,6 +208,11 @@ def _runs(sides: Sequence[shapely.LineString], house: BaseGeometry, shortest: fl
     """Các đoạn liền của `sides` ngoài `house`, dài từ `shortest`."""
     free = shapely.line_merge(shapely.union_all(sides).difference(house))
     return [run for run in shapely.get_parts(free) if run.length >= shortest]
+
+
+def _sides(box: BoxPx) -> _XY:
+    """Rộng, cao của hộp."""
+    return box.x_max - box.x_min, box.y_max - box.y_min
 
 
 def _centre(box: BoxPx) -> _XY:

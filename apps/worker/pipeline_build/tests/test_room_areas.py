@@ -18,6 +18,7 @@ from apps.worker.pipeline_build.room_areas import (
     fit_printed_areas,
     grid_axes,
     join_unnamed,
+    settle_balconies,
     split_on_axes,
     without_axes,
 )
@@ -483,3 +484,70 @@ def test_labels_without_an_area_do_not_use_up_the_cap(fake_clock: FakeClock) -> 
     """Trần nhãn chỉ đếm nhãn có số ghi."""
     blank = [_seed(-5000, 850, None)] * 200
     assert _join(_walls(fake_clock, _frame(9000, 1700)), [*blank, _seed(1500, 850, 13.2)]) == [(0, 9000)]
+
+
+HOUSE = shapely.box(0, 0, 6000, 4000)
+FLOOR = shapely.box(100, 4100, 5900, 5450)
+"""Nền ban công 6 x 1,5 m dưới nhà; tường quanh nó dày 200, lan can tim y = 5500 dày 100."""
+
+
+def _balcony(
+    clock: FakeClock, *pieces: shapely.Polygon, rail: Line = ((0, 5500), (6000, 5500))
+) -> tuple[list[shapely.Polygon], list[shapely.Polygon]]:
+    """Phòng trước và sau `settle_balconies` khi nhà `HOUSE` kèm `pieces` nằm trên ban công."""
+    walls = _walls(clock, [*_frame(6000, 4000), ((0, 4000), (0, 5500)), ((6000, 4000), (6000, 5500)), rail])
+    rooms = [HOUSE, *pieces]
+    return rooms, settle_balconies(rooms, walls, PlanMarks((), (), (), ()), [FLOOR])
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        (),
+        (shapely.box(0, 4000, 4000, 5500),),
+        (shapely.box(0, 4000, 5300, 5500), shapely.box(5300, 4000, 6000, 5500)),
+    ],
+    ids=["chua-co", "thieu-mot-phan", "bi-cat-doi"],
+)
+def test_balcony_floor_becomes_one_room_up_to_the_wall_centrelines(
+    fake_clock: FakeClock, pieces: tuple[shapely.Polygon, ...]
+) -> None:
+    _, (house, balcony) = _balcony(fake_clock, *pieces)
+    assert house.equals(HOUSE)
+    assert balcony.symmetric_difference(shapely.box(0, 4000, 6000, 5500)).area < 1000
+
+
+def test_balcony_with_a_gap_in_the_rail_does_not_spill_outside(fake_clock: FakeClock) -> None:
+    """Lan can hở 2 m: chỗ hở dừng cách nền 50 mm, không lấy dải ngoài trời."""
+    _, (_, balcony) = _balcony(fake_clock, rail=((0, 5500), (4000, 5500)))
+    assert balcony.symmetric_difference(shapely.box(0, 4000, 6000, 5500)).area < 0.02 * balcony.area
+
+
+def test_balcony_that_already_is_one_room_is_left_alone(fake_clock: FakeClock) -> None:
+    """Phủ thiếu dưới 12 % nền, hay phòng bên lấn dưới 5 %: giữ nguyên đối tượng."""
+    before, after = _balcony(fake_clock, shapely.box(0, 4000, 5500, 5500))
+    assert [id(room) for room in after] == [id(room) for room in before]
+
+
+def test_jagged_pixel_outline_becomes_straight(fake_clock: FakeClock) -> None:
+    """Mép nền gợn bậc 20 mm theo điểm ảnh, chỗ không có tường: viền phòng vẫn thẳng."""
+    steps = [(x, 5450 - 20 * (k % 2)) for k in range(29) for x in (5900 - 200 * k, 5700 - 200 * k)]
+    floor = shapely.Polygon([(100, 4100), (5900, 4100), *steps])
+    walls = _walls(fake_clock, _frame(6000, 4000))
+    (_, balcony) = settle_balconies([HOUSE], walls, PlanMarks((), (), (), ()), [floor])
+    assert len(balcony.exterior.coords) < 12
+
+
+def test_room_standing_inside_a_terrace_is_kept(fake_clock: FakeClock) -> None:
+    """Nền sân thượng lấp cả lỗ là buồng thang đứng riêng: buồng thang là phòng, không phải mảnh của sân."""
+    stairwell = shapely.box(2000, 4300, 4000, 5200)
+    around = shapely.Polygon(shapely.box(0, 4000, 6000, 5500).exterior, [stairwell.exterior])
+    before, after = _balcony(fake_clock, around, stairwell)
+    assert [id(room) for room in after] == [id(room) for room in before]
+
+
+def test_without_a_balcony_floor_the_rooms_stay(fake_clock: FakeClock) -> None:
+    walls = _walls(fake_clock, _frame(6000, 4000))
+    marks = PlanMarks((), (), (), ())
+    assert settle_balconies([HOUSE], walls, marks, []) == [HOUSE]
+    assert settle_balconies([HOUSE], [], marks, [FLOOR]) == [HOUSE]

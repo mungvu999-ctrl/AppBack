@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from apps.worker.pipeline_build.balcony_rails import balcony_rails
+from apps.worker.pipeline_build.balcony_rails import PEN_GRAY, balcony_rails
 from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
 from apps.worker.pipeline_build.edge_rails import REAL_WALL_MM, edge_rails
 from apps.worker.pipeline_build.lost_walls import lost_walls, without_filled
@@ -39,8 +39,6 @@ _DARK_GRAY: Final = 128
 """Điểm xám < 128 là mực đen; gạch lát, đường trục vẽ nhạt hơn."""
 _FAINT_GRAY: Final = 200
 """Nét gạch chéo mảnh bị khử răng cưa còn xám 130-200."""
-_PEN_GRAY: Final = 160
-"""Nét bút mảnh 1 px của lan can (`edge_rails`): bị khử răng cưa nên nhạt hơn mực đậm, vẫn đậm hơn gạch lát."""
 _STROKES_PX: Final = (3, 4, 5)
 """Cỡ nét đậm thử lần lượt: nét mảnh hơn bị phép mở xoá. Lấy cỡ đầu tiên tách được tường với ô mở."""
 _FINE_PX: Final = 2
@@ -729,7 +727,7 @@ def _missed_walls(
     walls = (*without_filled(walls, found, mm_per_px), *found)
     dark = page.gray < _DARK_GRAY
     kept, corners = round_corners(dark, walls, mm_per_px)
-    pen = page.gray < _PEN_GRAY
+    pen = page.gray < PEN_GRAY
     named, doors = balcony_rails(pen | page.walls, (*kept, *corners), boxes, texts, mm_per_px, swings)
     rails = [] if ground else edge_rails(pen, (*kept, *corners, *named), mm_per_px, boxes)
     real = [wall for wall in kept if wall.thickness_px * mm_per_px >= REAL_WALL_MM]

@@ -25,7 +25,7 @@ from apps.worker.pipeline_build.rooms import build_rooms
 from apps.worker.pipeline_build.tests.test_geometry_openings import _box_with_top_gap, det
 from apps.worker.pipeline_build.tests.test_rooms import LEVEL_ID, _wall
 from packages.domain.spatial import Opening, Point, Room, Wall
-from packages.ml_contracts.artifacts import DetectionPx
+from packages.ml_contracts.artifacts import DetectionPx, PointPx
 from packages.testing.fixtures.clock import FakeClock
 
 _MM = Scaling(1.0, 1.0)
@@ -435,6 +435,33 @@ def test_close_envelope_gaps__blank_way_onto_a_porch_stays_open(
     rooms = tuple(room.model_copy(update={"usage": "loggia"}) for room in rooms)
     result = close_envelope_gaps(wall_set, rooms, page=page, **shared | {"scaling": Scaling(10.0, 10.0)})
     assert len(result.walls) - len(wall_set.walls) == int(closed)
+
+
+@pytest.mark.parametrize(("ink", "doors"), [(0, 0), (255, 1)], ids=["to-dac", "de-trang"])
+def test_close_envelope_gaps__no_guessed_door_through_solid_wall(ink: int, doors: int, fake_clock: FakeClock) -> None:
+    """Mô hình tường hụt một khúc mà bản vẽ tô đặc: khép thành tường liền, không đoán cửa đi; để trắng mới là lối."""
+    shared: dict[str, Any] = {"level_id": LEVEL_ID, "clock": fake_clock}
+    lines = [
+        wall.model_copy(
+            update={
+                "start": PointPx(x=wall.start.x, y=wall.start.y + 500),
+                "end": PointPx(x=wall.end.x, y=wall.end.y + 500),
+            }
+        )
+        for wall in _box_with_top_gap(2000, 3600)
+    ]
+    wall_set = build_walls(lines, [], dropped=Counter(), scaling=_MM, **shared)
+    rooms = build_rooms(wall_set.walls, wall_set.bridges, (), dropped=Counter(), scaling=_MM, **shared)
+    rooms = tuple(room.model_copy(update={"usage": "bedroom"}) for room in rooms)
+    assert wall_set.bridges
+    gray = np.full((520, 720), 255, np.uint8)
+    gray[40:60, 195:366] = ink
+    mask = np.zeros_like(gray, dtype=bool)
+    mask[40:45, 195:366] = True  # mặt nạ tường phủ một phần cũng không che mất mực
+    page = PageRaster(gray=gray, walls=mask)
+    result = close_envelope_gaps(wall_set, rooms, page=page, scaling=Scaling(10.0, 10.0), **shared)
+    assert len(result.walls) - len(wall_set.walls) == 1
+    assert len(result.openings) - len(wall_set.openings) == doors
 
 
 def test_close_envelope_gaps__grid_axis_is_not_a_drawn_wall(fake_clock: FakeClock) -> None:

@@ -1421,9 +1421,11 @@ def _inner_room(wall: Wall, rooms: Sequence[Room]) -> Room | None:
     return found[0] if wall_side_by(wall, contains) == "exterior" else None
 
 
-def _ink_rows(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling) -> np.ndarray:
+def _ink_rows(
+    ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling, *, bare: bool = True
+) -> np.ndarray:
     """Cờ từng hàng px song song khe trong dải bề dày: hàng là nét liền (`_GLAZING_HIT`, mẫu giữa 70 % khe, bỏ đầu
-    tường, trên mực ngoài mặt nạ tường). Không có trang khớp mặt nạ → mảng rỗng."""
+    tường, trên mực ngoài mặt nạ tường; `bare=False` thì kể cả trong mặt nạ). Không có trang khớp mặt nạ → mảng rỗng."""
     if page is None or page.gray.shape != page.walls.shape:
         return np.zeros(0, dtype=np.bool_)
     a = np.array((ends[0].x, ends[0].y), dtype=float) / scaling.build
@@ -1440,7 +1442,7 @@ def _ink_rows(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | N
         cols, rows = np.rint(along + normal * offset).astype(int).T
         if cols.min() < 0 or rows.min() < 0 or cols.max() >= width or rows.max() >= height:
             continue
-        ink = (lines[rows, cols] < INK_GRAY) & ~page.walls[rows, cols]
+        ink = (lines[rows, cols] < INK_GRAY) & ~(bare & page.walls[rows, cols])
         lined[row] = ink.mean() >= _GLAZING_HIT
     return lined
 
@@ -1476,6 +1478,12 @@ def _drawn(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None
     return not lined.size or bool(lined.any())
 
 
+def _filled(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling) -> bool:
+    """Cả khe tô đặc như thân tường (quá `_GLAZING_SOLID` bề dày): bản vẽ không chừa lối nào ở đó."""
+    lined = _ink_rows(ends, thickness_mm, page, scaling, bare=False)
+    return bool(lined.size) and float(lined.mean()) > _GLAZING_SOLID
+
+
 def _gap_target(
     label: str | None,
     room: Room,
@@ -1485,6 +1493,8 @@ def _gap_target(
     scaling: Scaling,
 ) -> tuple[LabelTarget | None, float]:
     """Ô mở cho tường qua khe ≥ `_ENVELOPE_DOOR_MIN_MM` (xem `close_envelope_gaps`) + tin cậy; `None` = tường đặc."""
+    if _filled(ends, thickness_mm, page, scaling):
+        return None, 0.0
     if label == _BRIDGE:
         return (None if room.usage in _NO_GUESSED_DOOR else LABEL_TARGETS["door"]), _INFERRED_DOOR_CONFIDENCE
     if label is not None and label in _BOX_TARGETS:

@@ -62,6 +62,8 @@ class PageRaster:
     walls: NDArray[np.bool_]
     raw: NDArray[np.uint8] | None = None
     """Trang gốc còn nét xám, đã xoá đường trục (`without_axes`), khi `gray` chỉ giữ mực đen; `None`: chỉ có `gray`."""
+    solid: NDArray[np.bool_] | None = None
+    """Mực đậm của thân tường (`jambs.settle_openings`); `None`: trang không tách được tường với ô mở bằng nét đậm."""
 
 
 def decode_page_raster(page_png: bytes, walls_png: bytes, *, width_px: int, height_px: int) -> PageRaster:

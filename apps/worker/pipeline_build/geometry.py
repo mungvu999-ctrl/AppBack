@@ -74,6 +74,9 @@ _MAX_SINGLE_LEAF_MM: Final = 1200
 """Cửa một cánh rộng hơn ngần này không có thật: đọc được cung mở mà rộng hơn → hai cánh (C3)."""
 _SLIDING_MIN_MM: Final = 1500
 """Cửa đi không đọc được cung mở mà rộng ≥ ngần này là cửa lùa (C3)."""
+_WALLED_INK: Final = 0.6
+_WALLED_SHARE: Final = 0.9
+"""Tường đặc suốt ô mở: ≥ 90 % bề rộng ô có mực đậm phủ ≥ 60 % bề dày tường (`_walled_up`)."""
 DOOR_KIND_UNREAD: Final = "doorKindUnread"
 """Khoá đếm trong `dropped` (K-13a, cho kiểm `DOOR_KIND_UNREAD` của K-11): cửa rộng hơn `_MAX_SINGLE_LEAF_MM` mà
 `read_leaf` không đọc được kiểu. Không thuộc `DROPPED_KEYS` nên không vào `layer.json`/dây; `build_layer` ghi log."""
@@ -1120,6 +1123,23 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
     return replace(cand, swing=swing, leaf=(-uy * leaf.side, ux * leaf.side))
 
 
+def _walled_up(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
+    """Ô mở rơi trọn vào tường đặc: hộp lệch khỏi khe thật, hay hộp trên đồ đạc cạnh tường, bị gắn sang tường ấy.
+
+    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng.
+    """
+    if page is None or page.solid is None:
+        return False
+    ux, uy = _unit(seg)
+    along = cand.offset_mm + np.linspace(0.1, 0.9, 40)[:, None] * cand.width_mm
+    across = np.linspace(-0.35, 0.35, 7) * seg.measured_mm
+    cols = np.rint((seg.start.x + ux * along - uy * across) / scaling.build).astype(int)
+    rows = np.rint((seg.start.y + uy * along + ux * across) / scaling.build).astype(int)
+    height, width = page.solid.shape
+    ink = page.solid[rows.clip(0, height - 1), cols.clip(0, width - 1)]
+    return bool((ink.mean(axis=1) >= _WALLED_INK).mean() >= _WALLED_SHARE)
+
+
 def _opening_candidates(
     segs: Sequence[_Seg],
     geoms: Geoms,
@@ -1130,7 +1150,8 @@ def _opening_candidates(
     page: PageRaster | None = None,
 ) -> list[_Cand]:
     """Bước 4: mỗi hộp ô mở → tường đầu tiên trong ứng viên của `_attach_walls` mà hộp nằm dọc (`_runs_along`),
-    không có thì tường gần tâm nhất; không tường nào với tới → `openingUnattached`.
+    không có thì tường gần tâm nhất; không tường nào với tới, hay rơi vào tường đặc (`_walled_up`) →
+    `openingUnattached`.
 
     Cung: xem `_placement` — cửa ban công cong rộng hơn một dây 10° không bị kẹp về dây hay rơi `openingTooWide`.
     `page` (trang + mặt nạ tường) cho cửa một cánh đọc bản lề/phía cánh từ nét vẽ (`_read_swing`).
@@ -1146,7 +1167,9 @@ def _opening_candidates(
         # Tường đầu tiên hộp nằm dọc; không có thì tường gần tâm nhất như trước (OPEN-ATTACH).
         host, wall, span, length = next((place for place in places if _runs_along(rect, place[2], place[3])), places[0])
         cand = _candidate(order, detection, host, segs[wall], span, dropped, length)
-        if cand is not None:
+        if cand is not None and host == wall and _walled_up(cand, segs[wall], page, scaling):
+            dropped["openingUnattached"] += 1
+        elif cand is not None:
             # Cung (ô mở đo trên cả cung): chưa đọc nét, giữ chiều mở theo nhãn.
             cands.append(
                 cand if host != wall or wall in chains else _read_swing(cand, segs[wall], page, scaling, dropped)

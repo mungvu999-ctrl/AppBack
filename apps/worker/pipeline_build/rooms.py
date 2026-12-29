@@ -1752,6 +1752,7 @@ def _plan_marks(
     seeds: Sequence[RoomSeed],
     detections: Sequence[DetectionPx],
     axes: Sequence[shapely.LineString],
+    words: Sequence[Point],
     scaling: Scaling,
 ) -> PlanMarks:
     """`PlanMarks` của tầng: đoạn nối `lines` ngắn cỡ khe cửa hay chạm hộp cửa là cửa thật (đoạn dài khác là vách ảo của
@@ -1768,7 +1769,9 @@ def _plan_marks(
     things = [box.centroid for label, box in boxes if label in _FURNITURE_LABELS]
     doors = [_mm_box(d.box, scaling) for d in detections if d.label in _OPENING_LABELS and d.confidence >= _SURE_DOOR]
     wet = [box.centroid for label, box in boxes if label in _SANITARY_LABELS]
-    return PlanMarks(closers, borders, seeds, things, _axes_mm(axes, scaling), doors, wet)
+    return PlanMarks(
+        closers, borders, seeds, things, _axes_mm(axes, scaling), doors, wet, [shapely.Point(_xy(c)) for c in words]
+    )
 
 
 def _axes_mm(axes: Sequence[shapely.LineString], scaling: Scaling) -> list[shapely.LineString]:
@@ -1896,7 +1899,7 @@ def build_rooms(
     trusted = scaling.build == scaling.final if scale_trusted is None else scale_trusted
     if trusted:  # tỉ lệ đoán thì diện tích ghi không so được với mm
         joints = [*(shapely.LineString([_xy(a), _xy(b)]) for a, b in bridges), *doors, *closers]
-        marks = _plan_marks(joints, seeds, detections, axes, scaling)
+        marks = _plan_marks(joints, seeds, detections, axes, centres, scaling)
         kept = _fit_printed(kept, walls, marks, page, scaling, balconies)
     kept.sort(key=lambda item: (min(p.y for p in item[0]), min(p.x for p in item[0])))
     outlines = [outline for outline, _ in kept]

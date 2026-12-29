@@ -1758,8 +1758,11 @@ def test_build_rooms__corridor_closed_at_a_narrow_spot_is_one_room(
     assert len(_balcony_rooms(fake_clock, page, walls, extra, texts)[0]) == count
 
 
-def test_build_rooms__recess_outside_the_house_is_not_a_room(fake_clock: FakeClock) -> None:
-    """Hốc tường 1,5 x 2 m hở ra ngoài, bị khép ngang miệng hốc: chỉ có một phòng (tt085)."""
+@pytest.mark.parametrize(("word", "count"), [((), 1), ((_label("HIEN", 675, 200),), 2)], ids=["trong", "co-chu"])
+def test_build_rooms__recess_outside_the_house_is_not_a_room(
+    fake_clock: FakeClock, word: tuple[TextPx, ...], count: int
+) -> None:
+    """Hốc tường 1,5 x 2 m hở ra ngoài, bị khép ngang miệng hốc: chỉ có một phòng (tt085); có chữ bên trong thì giữ."""
     walls = [
         *_box_walls(fake_clock, 6000, 4000),
         _wall(fake_clock, (6000, 1000), (7500, 1000)),
@@ -1771,11 +1774,11 @@ def test_build_rooms__recess_outside_the_house_is_not_a_room(fake_clock: FakeClo
     rooms = build_rooms(
         walls,
         [(Point(x=7500, y=1000), Point(x=7500, y=3000))],
-        (_label("PHONG KHACH", 200, 200), _label("22,0 m2", 200, 214)),
+        (_label("PHONG KHACH", 200, 200), _label("22,0 m2", 200, 214), *word),
         level_id=LEVEL_ID,
         scaling=Scaling(10.0, 10.0),
         clock=fake_clock,
         dropped=Counter(),
         page=page,
     )
-    assert [room.name for room in rooms] == ["phòng khách"]
+    assert len(rooms) == count

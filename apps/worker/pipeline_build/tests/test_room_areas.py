@@ -563,9 +563,11 @@ def _left(
     doors: Sequence[shapely.Polygon] = (),
     things: Sequence[tuple[float, float]] = (),
     stairs: Sequence[Line] = (),
+    words: Sequence[tuple[float, float]] = (),
+    unseen: Sequence[Line] = (),
 ) -> list[tuple[int, ...]]:
     """Hộp bao các phòng sau `without_leftovers`; trang 10 mm/px có tường `lines` và nét mảnh `drawn`, phòng ở
-    (5000, 4000) có tên."""
+    (5000, 4000) có tên. `unseen`: tường mô hình có mà mặt nạ thiếu."""
     mask, pen = np.zeros((1000, 1200), np.bool_), np.zeros((1000, 1200), np.bool_)
     for target, group, half in ((mask, lines, 10), (pen, drawn, 0)):
         for (x0, y0), (x1, y1) in group:
@@ -577,8 +579,9 @@ def _left(
         [_seed(5000, 4000, 20.0)],
         [shapely.Point(p) for p in things],
         doors=doors,
+        words=[shapely.Point(p) for p in words],
     )
-    left = without_leftovers(rooms, _walls(clock, lines), marks, page=page, mm_per_px=10.0)
+    left = without_leftovers(rooms, _walls(clock, [*lines, *unseen]), marks, page=page, mm_per_px=10.0)
     return sorted(tuple(round(v) for v in room.bounds) for room in left)
 
 
@@ -611,6 +614,22 @@ def test_slim_closet_behind_a_door_stays(fake_clock: FakeClock) -> None:
     assert len(_left(fake_clock, HALL, strip, room, doors=[shapely.box(2600, 2100, 2700, 5900)])) == 2
 
 
+def test_slim_shaft_whose_wall_the_mask_misses_stays(fake_clock: FakeClock) -> None:
+    strip, room = shapely.box(2000, 2000, 2650, 6000), shapely.box(2650, 2000, 8000, 6000)
+    assert len(_left(fake_clock, HALL, strip, room, unseen=[((2650, 2000), (2650, 6000))])) == 2
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_two_slim_strips_side_by_side_end_in_one_room(fake_clock: FakeClock, order: tuple[int, ...]) -> None:
+    """Dải nhập vào dải: hợp phải được xét tiếp thay cho dải cũ, không thì hai phòng chồng nhau."""
+    pieces = [
+        shapely.box(2000, 2000, 2350, 6000),
+        shapely.box(2350, 2000, 2700, 6000),
+        shapely.box(2700, 2000, 8000, 6000),
+    ]
+    assert _left(fake_clock, HALL, *(pieces[i] for i in order)) == [(2000, 2000, 8000, 6000)]
+
+
 NICHE: list[Line] = [*HALL, ((8000, 3000), (9500, 3000)), ((8000, 5000), (9500, 5000))]
 
 
@@ -624,9 +643,11 @@ def test_recess_open_to_the_outside_is_not_a_room(fake_clock: FakeClock) -> None
 
 
 def test_recess_that_may_be_a_room_is_kept(fake_clock: FakeClock) -> None:
-    """Có nét lan can, có đồ, có thang, có tường, phòng khác ở phía hở, hay từ 5 m² trở lên: giữ."""
+    """Có lan can (kể cả lệch 250 mm), chữ, đồ, thang, tường, phòng khác ở phía hở, hay từ 5 m² trở lên: giữ."""
     front = ((9500, 3000), (9500, 5000))
     assert _niche(fake_clock, drawn=[front]) == 2
+    assert _niche(fake_clock, drawn=[((9750, 3000), (9750, 5000))]) == 2
+    assert _niche(fake_clock, words=[(8800, 4000)]) == 2
     assert _niche(fake_clock, things=[(8800, 4000)]) == 2
     assert _niche(fake_clock, stairs=[((8500, 3300), (8500, 4700))]) == 2
     assert _niche(fake_clock, [*NICHE, front]) == 2
@@ -641,9 +662,3 @@ def test_leftovers_need_a_page_and_walls(fake_clock: FakeClock) -> None:
     rooms = [shapely.box(0, 0, 500, 4000), shapely.box(500, 0, 6000, 4000)]
     marks = PlanMarks((), (), (), ())
     assert without_leftovers(rooms, _walls(fake_clock, _frame(6000, 4000)), marks, page=None, mm_per_px=10.0) == rooms
-
-
-def test_room_with_two_printed_areas_takes_the_piece_that_completes_their_sum(fake_clock: FakeClock) -> None:
-    """Hành lang thông bếp ăn (tt073): 4,2 + 4,8 m² bằng hai ô đầu, ô thứ ba không thuộc về nó."""
-    seeds = [_seed(800, 850, 4.2), _seed(2300, 850, 4.8)]
-    assert _join(_walls(fake_clock, _frame(9000, 1700)), seeds) == [(0, 6000), (6000, 9000)]

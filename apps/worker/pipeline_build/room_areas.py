@@ -86,8 +86,8 @@ _GAPS: Final = 0.06
 _BACKED: Final = 0.6
 """Phần thừa không tên được giữ khi ≥ 60 % chu vi nằm trên tường/cửa hay phòng khác, không thì là khoảng ngoài nhà."""
 
-_SHORT: Final = 0.05
-"""Phòng hụt số ghi quá 5 % mới tìm mảnh ghép thêm: thông thủy đo từ tim tường thường hụt vài phần trăm."""
+_SHORT: Final = 0.1
+"""Phòng hụt số ghi quá 10 % mới tìm mảnh ghép thêm: thông thủy đo từ tim tường thường hụt vài phần trăm."""
 _EDGE_BAND_MM: Final = 75.0
 """Mặt nạ tường trong ±75 mm quanh cạnh chung là có tường ở đó."""
 _PASSAGE: Final = 0.4
@@ -137,7 +137,8 @@ class RoomSeed:
 class PlanMarks:
     """Thứ ngoài tường mà bản vẽ cho biết (mm): `closers` khe cửa đã khép (đo thông thủy như tường), `borders` đường
     ranh khác (mép thang), `seeds` nhãn, `things` tâm bàn, ghế, giường, tủ áo, `axes` đường trục (`grid_axes`),
-    `doors` hộp ô mở mô hình thấy rõ, `wet` tâm thiết bị vệ sinh."""
+    `doors` hộp ô mở mô hình thấy rõ, `wet` tâm thiết bị vệ sinh, `words` tâm mọi chữ,
+    kể cả tên không nhận ra."""
 
     closers: Sequence[shapely.LineString]
     borders: Sequence[shapely.LineString]
@@ -146,6 +147,7 @@ class PlanMarks:
     axes: Sequence[shapely.LineString] = ()
     doors: Sequence[shapely.Polygon] = ()
     wet: Sequence[shapely.Point] = ()
+    words: Sequence[shapely.Point] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -621,7 +623,6 @@ def join_unnamed(
     (tt066, tt046). Đo 100 căn thực tế: 13 mảnh hợp vào không quá số ghi đều thuộc phòng ấy; mảnh của phòng khác đều
     làm quá gần 10 % trở lên. Ranh có cửa thật (`marks.doors`) hay chỉ hở một phần nhỏ (`_PASSAGE`) là vách phòng khác;
     mảnh có thiết bị vệ sinh chỉ về phòng cũng có (WC mất nhãn không thành một góc hành lang).
-    Phòng mang nhiều tên (hành lang thông bếp ăn, tt073) thì tính theo tổng số ghi, mọi tên đều phải có số.
     Mỗi lượt ghép mảnh có cạnh hở dài nhất, tới khi đủ số ghi. Phòng không đổi giữ nguyên đối tượng cũ.
     """
     joined = list(rooms)
@@ -632,13 +633,9 @@ def join_unnamed(
     wet = shapely.MultiPoint(list(marks.wet))
     for seed in [seed for seed in marks.seeds if seed.m2 is not None][:_MAX_LABELS]:
         room = next((room for room in joined if room.contains(seed.centre)), None)
-        if room is None:
+        if seed.m2 is None or room is None or len(shapely.get_parts(room.intersection(named))) > 1:
             continue
-        areas = [other.m2 for other in marks.seeds if room.contains(other.centre)]
-        printed = sum(m2 for m2 in areas if m2 is not None)
-        if None in areas:
-            continue
-        while _clear_m2(room, plan.solid(room)) < (1 - _SHORT) * printed:
+        while _clear_m2(room, plan.solid(room)) < (1 - _SHORT) * seed.m2:
             found: list[tuple[float, shapely.Polygon, shapely.Polygon]] = []
             for other in joined:
                 if other is room or other.intersects(named):
@@ -647,7 +644,7 @@ def join_unnamed(
                     continue
                 gap = _way_through_mm(room, other, page, marks, mm_per_px)
                 union = _closed_union(room, other) if gap else None
-                if union is not None and _clear_m2(union, plan.solid(union)) <= printed + _tolerance(printed):
+                if union is not None and _clear_m2(union, plan.solid(union)) <= seed.m2 + _tolerance(seed.m2):
                     found.append((gap, other, union))
             if not found:
                 break
@@ -668,40 +665,54 @@ def without_leftovers(
     """Bỏ vùng không tên không thể là phòng: dải hẹp cắt ra từ phòng bên (`_SLIM_MM`) thì trả lại phòng có lối thông
     dài nhất, hốc tường ngoài nhà (`_OUTDOOR_MM`) thì bỏ hẳn. Hộp kỹ thuật có tường quanh nên giữ nguyên.
 
-    Vùng có đồ đạc, thiết bị vệ sinh hay cầu thang không bao giờ là hốc tường. Phòng không đổi giữ nguyên đối tượng cũ.
+    Vùng có chữ, đồ đạc, thiết bị vệ sinh hay cầu thang không bao giờ là hốc tường. Phòng không đổi giữ
+    nguyên đối tượng cũ.
     """
     kept = list(rooms)
     if page is None or not walls:
         return kept
     plan = _plan(walls, marks, None, mm_per_px)
     named = shapely.MultiPoint([seed.centre for seed in marks.seeds])
-    used = shapely.union_all([*marks.things, *marks.wet, *marks.borders])
+    used = shapely.union_all([*marks.things, *marks.wet, *marks.words, *marks.borders])
     drawn = page.walls | ((page.gray if page.raw is None else page.raw) < PEN_GRAY)
-    for piece in [room for room in rooms if not room.intersects(named)]:
+    waiting = [room for room in rooms if not room.intersects(named)]
+    while waiting:
+        piece = waiting.pop(0)
         others = [room for room in kept if room is not piece]
         if piece.difference(plan.solid(piece)).buffer(-_SLIM_MM / 2).is_empty:
-            ways = [(_way_through_mm(room, piece, page, marks, mm_per_px), room) for room in others]
+            solid = plan.solid(piece)
+            ways = [(_way_through_mm(room, piece, page, marks, mm_per_px, solid), room) for room in others]
             gap, owner = max(ways, key=lambda way: way[0], default=(0.0, piece))
             union = _closed_union(owner, piece) if gap else None
             if union is not None:
-                kept = [union if room is owner else room for room in others]
+                kept, waiting = ([union if room is owner else room for room in group] for group in (others, waiting))
                 continue
         if piece.area / 1e6 >= _NICHE_M2 or piece.intersects(used):
             continue
-        shut = shapely.union_all([part.buffer(_EDGE_BAND_MM) for part in (*others, plan.solid(piece))])
-        if _unwalled_mm(piece.exterior.difference(shut), drawn, mm_per_px) >= _OUTDOOR_MM:
+        near = [room for room in others if room.distance(piece) <= _EDGE_BAND_MM]
+        shut = shapely.union_all([part.buffer(_EDGE_BAND_MM) for part in (*near, plan.solid(piece))])
+        # Mép vùng có thể lệch nét tường hay lan can cả nửa bề dày tường, nên tìm nét trong ±`_RIM_MM`.
+        if _unwalled_mm(piece.exterior.difference(shut), drawn, mm_per_px, _RIM_MM) >= _OUTDOOR_MM:
             kept = others
     return kept
 
 
 def _way_through_mm(
-    room: shapely.Polygon, other: shapely.Polygon, page: PageRaster, marks: PlanMarks, mm_per_px: float
+    room: shapely.Polygon,
+    other: shapely.Polygon,
+    page: PageRaster,
+    marks: PlanMarks,
+    mm_per_px: float,
+    solid: BaseGeometry | None = None,
 ) -> float:
-    """Phần cạnh chung (mm) không có tường trên trang; 0 khi hở quá ít hay có cửa thật: đó là vách phòng khác."""
+    """Phần cạnh chung (mm) không có tường trên trang và ngoài thân tường `solid` của mô hình.
+
+    0 khi hở quá ít hay có cửa thật: đó là vách phòng khác.
+    """
     if other.distance(room) > _SAME_LINE_MM:
         return 0.0
     edge = room.exterior.intersection(other.exterior.buffer(_SAME_LINE_MM))
-    gap = _unwalled_mm(edge, page.walls, mm_per_px)
+    gap = _unwalled_mm(edge if solid is None else edge.difference(solid), page.walls, mm_per_px)
     return 0.0 if gap < max(_OPEN_EDGE_MM, _PASSAGE * edge.length) or _has_door(edge, marks.doors) else gap
 
 
@@ -719,10 +730,12 @@ def _closed_union(a: shapely.Polygon, b: shapely.Polygon) -> shapely.Polygon | N
     return union if isinstance(union, shapely.Polygon) and not union.interiors else None
 
 
-def _unwalled_mm(edge: BaseGeometry, walls: NDArray[np.bool_], mm_per_px: float) -> float:
-    """Chiều dài (mm) phần `edge` không có `walls` trong ±`_EDGE_BAND_MM`."""
+def _unwalled_mm(
+    edge: BaseGeometry, walls: NDArray[np.bool_], mm_per_px: float, band_mm: float = _EDGE_BAND_MM
+) -> float:
+    """Chiều dài (mm) phần `edge` không có `walls` trong ±`band_mm`."""
     total = 0.0
-    offsets = np.arange(-_EDGE_BAND_MM, _EDGE_BAND_MM + 1, mm_per_px)
+    offsets = np.arange(-band_mm, band_mm + 1, mm_per_px)
     for part in shapely.get_parts(edge):
         for start, end in itertools.pairwise(shapely.get_coordinates(part)):
             length = float(np.hypot(*(end - start)))

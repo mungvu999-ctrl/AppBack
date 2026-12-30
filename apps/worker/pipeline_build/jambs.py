@@ -801,8 +801,10 @@ def _jamb_tip(band: _Band, others: Sequence[_Band], reader: _Reader, *, low: boo
     edge = runs[at][0 if low else 1]
     short = tip - edge if low else edge - tip
     wide = (runs[gap][1] - runs[gap][0]) * reader.mm_per_px >= _GAP_MIN_MM
+    if not wide or not OPENING_WALL_REACH_MM / reader.mm_per_px < short <= 2 * band.half:
+        return tip
     touched = any(_away(other, *band.at(spot)) <= 1 for other in others for spot in (tip, edge))
-    return edge if wide and OPENING_WALL_REACH_MM / reader.mm_per_px < short <= 2 * band.half and not touched else tip
+    return tip if touched else edge
 
 
 def _backed(gap: _Band, tip: float, walls: Sequence[_Band], reader: _Reader) -> bool:

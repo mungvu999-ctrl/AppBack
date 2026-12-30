@@ -1317,13 +1317,21 @@ def test_settle__wall_short_of_its_ink_still_frames_the_gap(vertical: bool) -> N
 
 
 def test_settle__wall_end_on_another_wall_is_not_pulled() -> None:
-    """Đầu tường đã chạm tường ngang ở góc giữ nguyên tim góc; mực đi quá một bề dày cũng không phải đầu tường."""
+    """Trước một khe cửa thật: đầu tường đã chạm tường ngang ở góc giữ nguyên tim góc, dù mực còn đi tiếp."""
     plan = _plan()
-    plan.solid(40, 300)
+    _sides(plan, 300 + HALF, 440)
     plan.gray[ROW - 100 : ROW + 100, 300 - HALF : 300 + HALF + 1] = 0
     corner = [_wall(40, ROW, 290, ROW), _wall(300, ROW - 100, 300, ROW + 100)]
-    long = _wall(40, 500, 200, 500)
-    plan.solid(40, 400, 500)
-    plan.walls += [*corner, long]
+    plan.walls[-2:-1] = corner
     walls, _ = plan.settle()
-    assert [w for w in walls if w.start.y >= ROW - 100] == [*corner, long]
+    assert [wall for wall in corner if wall not in walls] == []
+
+
+def test_settle__wall_end_far_from_the_jamb_is_not_pulled() -> None:
+    """Mực đi quá đầu tường hơn một bề dày: không phải đầu tường bị xương ăn mòn."""
+    plan = _plan()
+    _sides(plan, 200, 330)
+    short = _wall(40, ROW, 200 - 2 * HALF - 8, ROW)
+    plan.walls[-2] = short
+    walls, _ = plan.settle()
+    assert short in walls

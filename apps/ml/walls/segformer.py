@@ -84,10 +84,10 @@ def _trained_scale(session: ort.InferenceSession) -> float | None:
     Metadata là dữ liệu của model **không tin**: không phải số hay ngoài `_SCALE_RANGE` (kể cả NaN) →
     `MODEL_FORMAT_UNSUPPORTED`.
     """
-    raw = session.get_modelmeta().custom_metadata_map.get(SCALE_KEY)
-    if raw is None:
-        return None
-    try:
+    try:  # đọc metadata không phải UTF-8 cũng là `ValueError` (`UnicodeDecodeError`)
+        raw = session.get_modelmeta().custom_metadata_map.get(SCALE_KEY)
+        if raw is None:
+            return None
         scale = float(raw)
     except ValueError as exc:
         raise _unsupported() from exc

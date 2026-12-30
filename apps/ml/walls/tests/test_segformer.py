@@ -122,7 +122,9 @@ def seen_sizes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
 
 
 # Tường 44 px / 0,22 m = 200 px/m: cỡ học 100 → thu 0,5; 145 → chưa quá 1,5 lần; 400 → không phóng; 20 → chặn ở 0,25.
-@pytest.mark.parametrize(("scale", "factor"), [(None, None), ("100", 0.5), ("145", None), ("400", None), ("20", 0.25)])
+@pytest.mark.parametrize(
+    ("scale", "factor"), [(None, None), ("100", 0.5), ("145", None), ("400", None), ("20", 0.25), ("125", 0.625)]
+)
 def test_segment__page_resized_to_trained_scale(
     seen_sizes: list[tuple[int, int]], scale: str | None, factor: float | None
 ) -> None:
@@ -167,6 +169,22 @@ def test_init__rejects_bad_scale_metadata(scale: str) -> None:
     with pytest.raises(PermanentError) as excinfo:
         SegformerOnnxSegmenter(_session(make_threshold_segformer(scale=scale)))
     assert excinfo.value.code == "MODEL_FORMAT_UNSUPPORTED"
+
+
+def test_init__rejects_metadata_that_is_not_utf8() -> None:
+    data = make_threshold_segformer(scale="123456")
+    assert data.count(b"123456") == 1
+    with pytest.raises(PermanentError) as excinfo:
+        SegformerOnnxSegmenter(_session(data.replace(b"123456", b"\xff\xfe\xff\xfe\xff\xfe")))
+    assert excinfo.value.code == "MODEL_FORMAT_UNSUPPORTED"
+
+
+def test_page_factor__closed_walls_count_both_faces() -> None:
+    """Tường khép kín quanh nhà: chu vi gồm cả mặt trong, không thì bề dày đọc ra gấp đôi."""
+    ring = np.zeros((1200, 1200), dtype=np.bool_)
+    ring[100:1100, 100:1100] = True
+    ring[144:1056, 144:1056] = False
+    assert segformer._page_factor(ring, 100) == pytest.approx(0.5, rel=0.05)
 
 
 @pytest.mark.perf

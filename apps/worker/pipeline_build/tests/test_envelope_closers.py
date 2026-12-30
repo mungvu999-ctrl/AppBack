@@ -494,10 +494,13 @@ def test_close_envelope_gaps__grid_axis_is_not_a_drawn_wall(fake_clock: FakeCloc
     assert len(result.walls) == 4
 
 
-def _recess(depth: int, *, back: bool = True) -> list[PointPair]:
-    """Tường trên (y = 0) hở 2000-3600; sau khe là hốc sâu `depth`, `back=False` thì hốc không có đáy."""
+def _recess(depth: int, *, back: bool = True, leak: int = 0) -> list[PointPair]:
+    """Tường trên (y = 0) hở 2000-3600; sau khe là hốc sâu `depth` (âm: lõm vào nhà), đáy hở `leak` mm ở một góc.
+
+    `back=False` thì hốc không có đáy.
+    """
     sides = [((2000, 0), (2000, -depth)), ((3600, -depth), (3600, 0))]
-    return [*sides, ((2000, -depth), (3600, -depth))] if back else sides
+    return [*sides, ((2000, -depth), (3600 - leak, -depth))] if back else sides
 
 
 @pytest.mark.parametrize(
@@ -507,6 +510,11 @@ def _recess(depth: int, *, back: bool = True) -> list[PointPair]:
         pytest.param(_recess(500), False, id="cua-so-loi"),
         pytest.param(_recess(500, back=False), True, id="hoc-khong-day"),
         pytest.param(_recess(1500), True, id="sau-nhu-ban-cong"),
+        pytest.param(_recess(700), False, id="sau-vua-nguong"),
+        pytest.param(_recess(900), True, id="sau-qua-nguong"),
+        pytest.param(_recess(500, leak=100), False, id="day-ho-khe-nho"),
+        pytest.param(_recess(500, leak=250), True, id="day-ho-khe-to"),
+        pytest.param(_recess(-500), False, id="lom-vao-nha"),
         pytest.param([((2000, 0), (2800, -900)), ((2800, -900), (3600, 0))], False, id="cua-so-goc-nhon"),
     ],
 )

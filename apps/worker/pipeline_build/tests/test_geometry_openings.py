@@ -1212,13 +1212,21 @@ def test_close_envelope_gaps__extended_host_not_reread_from_input(fake_clock: Fa
 
 
 @pytest.mark.parametrize(
-    ("width", "blank", "expected"), [(100, True, True), (130, False, True), (130, True, False), (160, False, False)]
+    ("width", "arc", "blank", "expected"),
+    [
+        (100, 0.9, True, True),
+        (100, 0.45, False, True),
+        (100, 0.45, True, False),
+        (130, 0.9, False, True),
+        (130, 0.9, True, False),
+        (160, 0.9, False, False),
+    ],
 )
-def test_single_leaf_on_a_wide_gap_needs_a_real_leaf(
-    width: int, blank: bool, expected: bool, monkeypatch: pytest.MonkeyPatch
+def test_single_leaf_on_a_wide_gap_or_with_a_faint_arc_needs_a_real_leaf(
+    width: int, arc: float, blank: bool, expected: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Một cánh trên khe 1,3 m chỉ tin khi khe không phải lối thông; từ 1,5 m thì không bao giờ (CUA-01)."""
-    leaf = Leaf(hinge_at_b=False, side=1)
+    """Một cánh trên khe 1,3 m, hay có cung mờ, chỉ tin khi khe không phải lối thông; từ 1,5 m thì không bao giờ."""
+    leaf = Leaf(hinge_at_b=False, side=1, arc=arc)
     monkeypatch.setattr(geometry, "read_leaf", lambda *_: leaf)
     monkeypatch.setattr(geometry, "is_passage", lambda *_: blank)
     found = geometry._door_leaf(_door_page(width, arc=False), (100, 100), (100 + width, 100), 50, 10.0)

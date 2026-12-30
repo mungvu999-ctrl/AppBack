@@ -70,6 +70,9 @@ _DIAGONAL_PERPENDICULAR_COS: Final = math.cos(math.radians(90.0 - DIAGONAL_ALIGN
 _DIAGONAL_MIN_SIN2: Final = math.sin(math.radians(2 * DIAGONAL_ALIGN_DEG))
 """Tường lệch trục gần nhất > `DIAGONAL_ALIGN_DEG` khi `|sin 2θ| = |2·ux·uy|` vượt số này."""
 _MIN_DOUBLE_DOOR_MM: Final = 600
+_FAINT_ARC: Final = 0.7
+"""Cung mở phủ mực dưới mức này là mờ. Đo 100 căn, khe trống mà vẫn "đọc ra" một cánh: cánh giả 0,38-0,47, cửa thật
+0,91-1,0."""
 _MAX_SINGLE_LEAF_MM: Final = 1200
 """Cửa một cánh rộng hơn ngần này không có thật: đọc được cung mở mà rộng hơn → hai cánh (C3)."""
 _SLIDING_MIN_MM: Final = 1500
@@ -1080,13 +1083,14 @@ def _door_leaf(
     page: PageRaster, a: tuple[float, float], b: tuple[float, float], half_mm: float, scale: float
 ) -> Leaf | None:
     """`read_leaf` cho khe `a → b` (px); khe ≥ `_SLIDING_MIN_MM` mà chỉ thấy một cánh → `None`, khe rộng hơn
-    `_MAX_SINGLE_LEAF_MM` mà soi kỹ là lối thông (`is_passage`) cũng vậy: nét của cửa bên cạnh lọt vào mẫu.
+    `_MAX_SINGLE_LEAF_MM` hay cung mở mờ (`_FAINT_ARC`) mà soi kỹ là lối thông (`is_passage`) cũng vậy: nét của cửa
+    bên cạnh, mép tường vuông góc, chữ tên phòng lọt vào mẫu.
 
     Cánh đơn 1,5 m không có thật: bán kính quét rộng nên cạnh sofa, bàn ăn trong phòng đủ mực làm "cánh" (CUA-01).
     """
     leaf = read_leaf(page, a, b, half_mm / scale)
     width = math.dist(a, b) * scale
-    if leaf is None or leaf.kind != "single" or width <= _MAX_SINGLE_LEAF_MM:
+    if leaf is None or leaf.kind != "single" or (width <= _MAX_SINGLE_LEAF_MM and leaf.arc >= _FAINT_ARC):
         return leaf
     return None if width >= _SLIDING_MIN_MM or is_passage(page, a, b, half_mm / scale) else leaf
 

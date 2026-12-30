@@ -22,7 +22,7 @@ trên, và ray cửa lùa (hai tấm song song tường so le trong bề dày t�
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal
 
 import cv2
@@ -90,12 +90,13 @@ class Leaf:
     """Cánh đọc được: `hinge_at_b` = bản lề ở đầu `b` của khe; `side` = +1 cánh về phía `n`, -1 phía `-n`.
 
     `kind`: `"single"` một cánh; `"double"` hai cánh (bản lề hai đầu, `hinge_at_b` vô nghĩa); `"sliding"` hai tấm lùa
-    so le trong khe (`side` = 0, không có hướng cánh).
+    so le trong khe (`side` = 0, không có hướng cánh). `arc`: phần cung mở của cửa một cánh có mực dưới; thấp là đọc mờ.
     """
 
     hinge_at_b: bool
     side: int
     kind: LeafKind = "single"
+    arc: float = field(default=1.0, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +159,8 @@ def _single_scores(ink: NDArray[np.bool_], gap: _Gap) -> list[_Score]:
     for hinge_at_b in (False, True):
         for side in (1, -1):
             leaf_hit, arc_hit = _swing_hits(ink, gap, gap.width if hinge_at_b else 0.0, side, gap.width)
-            scores.append(((leaf_hit + arc_hit) / 2, leaf_hit, arc_hit, Leaf(hinge_at_b=hinge_at_b, side=side)))
+            leaf = Leaf(hinge_at_b=hinge_at_b, side=side, arc=arc_hit)
+            scores.append(((leaf_hit + arc_hit) / 2, leaf_hit, arc_hit, leaf))
     return scores
 
 

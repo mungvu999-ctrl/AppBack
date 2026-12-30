@@ -1061,6 +1061,22 @@ def test_settle__window_beside_a_four_leaf_door_keeps_both() -> None:
     assert _kinds(plan.settle()[1]) == ["window", "door"]
 
 
+@pytest.mark.parametrize("vertical", [False, True])
+def test_settle__door_between_two_panes_in_a_frame_thinner_than_the_wall(vertical: bool) -> None:
+    """Khung cửa chỉ dày một phần ba tường, nằm sát một mép (tt058): vẫn ra cửa sổ, cửa lùa, cửa sổ."""
+    plan = _plan()
+    _sides(plan, 200, 480)
+    for low, high in ((200, 260), (420, 480)):
+        plan.line(low, high, -HALF, -8, -5)
+        plan.gray[ROW - HALF : ROW - 4, [low, high]] = 0
+    plan.line(260, 344, -10, -8)
+    plan.line(336, 420, -8, -6)
+    plan.box("window", 200, 265, 0.65)
+    walls, found = plan.settle(vertical=vertical)
+    assert _kinds(found) == ["window", "door", "window"]
+    assert any(abs(w.start.y - ROW) <= 1 and w.start.x <= 201 and w.end.x >= 479 for w in walls)
+
+
 def test_settle__post_off_centre_still_parts_two_sliding_doors() -> None:
     """Hai cửa lùa rộng khác nhau, đố lệch tim khe → vẫn hai cửa."""
     plan = _plan()

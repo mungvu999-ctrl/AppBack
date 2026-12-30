@@ -92,6 +92,8 @@ _JAMB_FILL_MIN: Final = 0.6
 """Vệt đậm ngắn hơn 200 mm mà không lấp ≥ 60 % bề dày tường là chỗ hai cánh lùa gối nhau, không phải má tường."""
 _POST_MIN: Final = 0.7
 """Đố hay nét bịt đầu ô kính cắt ngang ≥ 70 % bề dày tường; đầu tấm lùa chỉ cắt bề dày của chính tấm (nửa khung)."""
+_FRAME_ROW_MIN: Final = 0.1
+"""Hàng có nét ở ≥ 10 % khe là nét của khung cửa; nét gạch lát cắt ngang chỉ vài phần trăm."""
 _CUT_STEP_MM: Final = 5.0
 """Bước dò điểm giữa hai cặp cánh lùa: khe 1 m chỉ chịu lệch 12 mm (tt073); tính theo mm để trang mịn không chậm."""
 _POST_OVER_TRACKS: Final = 1.5
@@ -460,6 +462,17 @@ class _Reader:
             found += read
         return found if len(found) > 1 and self.leaf(gap) != "double" else []
 
+    def shared(self, gap: _Band) -> list[tuple[_Band, str]]:
+        """`parts` của khe; không chia được thì đọc lại trong đúng bề dày khung cửa: khung mỏng hơn tường (tt058)."""
+        strip = _strip(self.dark, gap, gap.low, gap.high, 1.0)
+        rows = np.flatnonzero(strip.mean(axis=1) >= _FRAME_ROW_MIN) if strip.size else np.zeros(0, np.int64)
+        if (found := self.parts(gap)) or not rows.size:
+            return found
+        top = max(0, round(gap.across - gap.half))
+        low, high = top + int(rows[0]), top + int(rows[-1]) + 1
+        frame = replace(gap, across=(low + high) / 2, half=(high - low) / 2)
+        return [(replace(part, across=gap.across, half=gap.half), label) for part, label in self.parts(frame)]
+
     def capped(self, band: _Band) -> bool:
         """Hai đầu dải đều có nét cắt ngang (má, đố, nét bịt đầu): dải là trọn một ô, không phải mảnh của dãy kính."""
         reach = _JAMB_MIN_MM / self.mm_per_px
@@ -749,7 +762,7 @@ def _share_gaps(holes: Sequence[_Hole], reader: _Reader) -> tuple[list[_Hole], l
         gap = _gap_of(reader, hole.band)[0]
         if gap is hole.band or not reader.fits(gap):
             continue
-        if any(_overlap(gap, whole.band) > 0.5 for whole in wholes) or not (parts := reader.parts(gap)):
+        if any(_overlap(gap, whole.band) > 0.5 for whole in wholes) or not (parts := reader.shared(gap)):
             continue
         inside = [other for other in kept if _overlap(other.band, gap) > 0.5]
         kept = [other for other in kept if other not in inside]

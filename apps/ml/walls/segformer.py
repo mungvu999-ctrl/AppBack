@@ -14,7 +14,16 @@ import onnxruntime as ort  # type: ignore[import-untyped]  # onnxruntime 1.30 kh
 from numpy.typing import NDArray
 
 from apps.ml.runtime.errors import MODEL_FORMAT_UNSUPPORTED, ORT_ERRORS
-from apps.ml.walls.spec import LOGITS_STRIDE, PAD_VALUE, TILE_PX, WALL_CLASS, tile_origins, to_model_input
+from apps.ml.walls.spec import (
+    LOGITS_STRIDE,
+    PAD_VALUE,
+    SCALE_KEY,
+    TILE_PX,
+    WALL_CLASS,
+    WALL_THICKNESS_M,
+    tile_origins,
+    to_model_input,
+)
 from packages.messaging.run_cancel import checkpoint
 from packages.messaging.tasks import PermanentError
 from packages.ml_contracts.ports import RgbImage
@@ -24,6 +33,16 @@ __all__ = ["SegformerOnnxSegmenter", "stitch_mask"]
 _INPUT_SHAPE: Final = [1, 3, TILE_PX, TILE_PX]
 # Bước 4 (SegFormer gốc) hoặc 2 (decoder có nhánh chi tiết, docs/seg-kien-truc gói A); ghép lát phóng về TILE_PX
 _OUTPUT_SHAPES: Final = tuple([1, 2, TILE_PX // stride, TILE_PX // stride] for stride in (LOGITS_STRIDE, 2))
+
+_SCALE_RANGE: Final = (20.0, 500.0)
+"""Cỡ học (px/m) mà model được phép khai; ngoài khoảng này là metadata hỏng."""
+_FACTOR_MIN: Final = 0.25
+"""Thu trang nhỏ nhất. Không phóng to: đo CubiCasa, FloorPlanCAD lúc lợi lúc hại mà tốn thêm lát."""
+_OVERSIZE_MIN: Final = 1.5
+"""Trang to hơn cỡ học quá ngần này mới thu và chạy lại: IoU gần như phẳng trong 80-130 px/m, bề dày ước lệch 17 %."""
+_KEPT_MIN: Final = 0.9
+"""Lượt thu nhỏ phải giữ ≥ 90 % tường lượt đầu; mất nhiều hơn là trang vốn tường dày (cột, vách bê tông), không phải
+trang to. Đo 500 trang FloorPlanCAD: các trang rớt dưới ngưỡng đều xấu đi, có trang mất sạch tường."""
 
 type RunTile = Callable[[NDArray[np.float32]], NDArray[np.float32]]
 
@@ -59,6 +78,39 @@ def stitch_mask(pixels: RgbImage, run_tile: RunTile) -> NDArray[np.bool_]:
     return (accum / counts) > 0.0
 
 
+def _trained_scale(session: ort.InferenceSession) -> float | None:
+    """Cỡ học `SCALE_KEY` (px/m) trong metadata, `None` khi model không khai.
+
+    Metadata là dữ liệu của model **không tin**: không phải số hay ngoài `_SCALE_RANGE` (kể cả NaN) →
+    `MODEL_FORMAT_UNSUPPORTED`.
+    """
+    raw = session.get_modelmeta().custom_metadata_map.get(SCALE_KEY)
+    if raw is None:
+        return None
+    try:
+        scale = float(raw)
+    except ValueError as exc:
+        raise _unsupported() from exc
+    if not _SCALE_RANGE[0] <= scale <= _SCALE_RANGE[1]:
+        raise _unsupported()
+    return scale
+
+
+def _page_factor(mask: NDArray[np.bool_], trained_px_per_m: float) -> float:
+    """Hệ số thu trang về cỡ học, đọc từ bề dày tường của mặt nạ lượt đầu; 1 = giữ nguyên.
+
+    Bước tường chạy trước bước tỉ lệ nên chưa biết px/m: lấy bề dày tường (`2 x diện tích / chu vi`) chia
+    `WALL_THICKNESS_M`. Trang không to quá `_OVERSIZE_MIN` hay không có tường → 1.
+    """
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    perimeter = sum(cv2.arcLength(contour, True) for contour in contours)
+    if perimeter == 0:
+        return 1.0
+    page_px_per_m = 2 * np.count_nonzero(mask) / perimeter / WALL_THICKNESS_M
+    factor = max(_FACTOR_MIN, trained_px_per_m / page_px_per_m)
+    return factor if factor * _OVERSIZE_MIN < 1 else 1.0
+
+
 class SegformerOnnxSegmenter:
     """`WallSegmenter` (`packages.ml_contracts.ports`) chạy trên phiên ONNX SegFormer.
 
@@ -85,9 +137,14 @@ class SegformerOnnxSegmenter:
         self._session = session
         self._input = inputs[0].name
         self._output = outputs[0].name
+        self._trained_px_per_m = _trained_scale(session)
 
     def segment(self, image: RgbImage) -> NDArray[np.bool_]:
-        """Ảnh trang → mặt nạ tường cùng khổ, qua `stitch_mask` quanh `session.run`."""
+        """Ảnh trang → mặt nạ tường cùng khổ, qua `stitch_mask` quanh `session.run`.
+
+        Model khai cỡ học (`SCALE_KEY`) mà trang to hơn hẳn: chạy lại trên trang đã thu rồi đưa mặt nạ về khổ gốc;
+        lượt ấy mất tường (`_KEPT_MIN`) thì giữ lượt đầu.
+        """
 
         def run_tile(x: NDArray[np.float32]) -> NDArray[np.float32]:
             try:
@@ -95,4 +152,14 @@ class SegformerOnnxSegmenter:
             except ORT_ERRORS as exc:
                 raise _unsupported() from exc
 
-        return stitch_mask(image, run_tile)
+        mask = stitch_mask(image, run_tile)
+        factor = 1.0 if self._trained_px_per_m is None else _page_factor(mask, self._trained_px_per_m)
+        if factor == 1.0:
+            return mask
+        height, width = mask.shape
+        size = (max(1, round(width * factor)), max(1, round(height * factor)))
+        shrunk = np.asarray(cv2.resize(image, size, interpolation=cv2.INTER_AREA), np.uint8)
+        walls = stitch_mask(shrunk, run_tile).astype(np.float32)
+        resized = cv2.resize(walls, (width, height), interpolation=cv2.INTER_LINEAR) > 0.5
+        kept = np.count_nonzero(mask & resized) >= _KEPT_MIN * np.count_nonzero(mask)
+        return resized if kept else mask

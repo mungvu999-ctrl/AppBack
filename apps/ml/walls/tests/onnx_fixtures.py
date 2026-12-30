@@ -9,9 +9,9 @@ from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
-from onnx import NodeProto, TensorProto, helper, numpy_helper
+from onnx import ModelProto, NodeProto, TensorProto, helper, numpy_helper
 
-from apps.ml.walls.spec import LOGITS_STRIDE, TILE_PX
+from apps.ml.walls.spec import LOGITS_STRIDE, SCALE_KEY, TILE_PX
 
 __all__ = [
     "make_runtime_broken_segformer",
@@ -57,12 +57,20 @@ def _model(
     return bytes(model.SerializeToString())
 
 
-def make_threshold_segformer(stride: int = LOGITS_STRIDE) -> bytes:
-    """Đúng hợp đồng: vào `[1,3,1024,1024]`, ra `[1,2,256,256]` (bước 4) hay `[1,2,512,512]` (bước 2)."""
+def make_threshold_segformer(stride: int = LOGITS_STRIDE, *, scale: str | None = None) -> bytes:
+    """Đúng hợp đồng: vào `[1,3,1024,1024]`, ra `[1,2,256,256]` (bước 4) hay `[1,2,512,512]` (bước 2).
+
+    `scale` ghi thẳng vào metadata `SCALE_KEY` (cỡ học px/m), kể cả giá trị hỏng.
+    """
     side = TILE_PX // stride
-    return _model(
+    data = _model(
         _threshold_nodes(stride=stride), input_shape=[1, 3, TILE_PX, TILE_PX], output_shape=[1, 2, side, side]
     )
+    if scale is None:
+        return data
+    model = ModelProto.FromString(data)
+    helper.set_model_props(model, {SCALE_KEY: scale})
+    return bytes(model.SerializeToString())
 
 
 def make_wrong_output_segformer() -> bytes:

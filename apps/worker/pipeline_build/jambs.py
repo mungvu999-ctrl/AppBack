@@ -22,7 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from apps.worker.pipeline_build.balcony_rails import PEN_GRAY, balcony_rails
-from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM
+from apps.worker.pipeline_build.constants import OPENING_GAP_MAX_MM, OPENING_WALL_REACH_MM
 from apps.worker.pipeline_build.edge_rails import REAL_WALL_MM, edge_rails
 from apps.worker.pipeline_build.lost_walls import lost_walls, without_filled
 from apps.worker.pipeline_build.low_walls import is_ground
@@ -762,6 +762,49 @@ def _share_gaps(holes: Sequence[_Hole], reader: _Reader) -> tuple[list[_Hole], l
     return wholes, kept
 
 
+def _to_jambs(walls: Sequence[WallPx], reader: _Reader) -> tuple[WallPx, ...]:
+    """Đầu tường tự do nhìn ra một khe cửa kéo tới má khe, xa nhất một bề dày.
+
+    Vector hoá bằng xương để đầu tường hụt chừng nửa bề dày; tường dày 400 mm thì khe trông rộng thêm 400 mm và má
+    không còn "có tường". Đầu đã chạm tường khác (góc nhà, chữ T) giữ nguyên.
+    """
+    bands = [_wall_band(wall) for wall in walls]
+    pulled: list[WallPx] = []
+    for wall, band in zip(walls, bands, strict=True):
+        if band is not None:
+            others = [other for other in bands if other is not None and other is not band]
+            low, high = (_jamb_tip(band, others, reader, low=low) for low in (True, False))
+            if (low, high) != (band.low, band.high):
+                wall = _stretched(wall, band, low, high)
+        pulled.append(wall)
+    return tuple(pulled)
+
+
+def _stretched(wall: WallPx, band: _Band, low: float, high: float) -> WallPx:
+    """`wall` chạy từ `low` tới `high` trên tim của `band`, giữ chiều vẽ."""
+    tips = [PointPx(x=x, y=y) for x, y in (band.at(low), band.at(high))]
+    if (wall.start.x, wall.start.y) > (wall.end.x, wall.end.y):
+        tips.reverse()
+    return wall.model_copy(update={"start": tips[0], "end": tips[1]})
+
+
+def _jamb_tip(band: _Band, others: Sequence[_Band], reader: _Reader, *, low: bool) -> float:
+    """Má khe liền với đầu `low` (hay đầu kia) của tường: hết mực đậm trong một bề dày, sau đó là khe cỡ ô mở rồi lại
+    mực đậm. Hụt trong tầm gắn ô mở (`OPENING_WALL_REACH_MM`), hay đầu đã chạm tường khác → đầu cũ."""
+    tip = band.low if low else band.high
+    reach = _GAP_MAX_MM / reader.mm_per_px
+    runs = reader.runs(band, band.low - reach, band.high + reach)
+    at = next((k for k, (start, end, thick) in enumerate(runs) if thick and start - 1 <= tip <= end + 1), None)
+    gap = None if at is None else at - 1 if low else at + 1
+    if at is None or gap is None or not 0 < gap < len(runs) - 1:
+        return tip
+    edge = runs[at][0 if low else 1]
+    short = tip - edge if low else edge - tip
+    wide = (runs[gap][1] - runs[gap][0]) * reader.mm_per_px >= _GAP_MIN_MM
+    touched = any(_away(other, *band.at(spot)) <= 1 for other in others for spot in (tip, edge))
+    return edge if wide and OPENING_WALL_REACH_MM / reader.mm_per_px < short <= 2 * band.half and not touched else tip
+
+
 def _backed(gap: _Band, tip: float, walls: Sequence[_Band], reader: _Reader) -> bool:
     """Má khe ở `tip` là tường mô hình đã thấy: ngay sau má là thân tường; đầu tường mô hình hay hụt so với nét bao."""
     step = _JAMB_MIN_MM / reader.mm_per_px
@@ -1136,9 +1179,10 @@ def settle_openings(
             walls, detections = (*walls, *rails), (*detections, *doors)
         return walls, detections, page
     walls, rails, doors = _missed_walls(walls, solid, page, detections, texts, mm_per_px, ground=ground)
+    reader = _reader_of(page, solid, [band for band, _ in boxes], mm_per_px)
+    walls = _to_jambs(walls, reader)
     bands = [_wall_band(wall) for wall in walls]
     straight = [band for band in bands if band is not None]
-    reader = _reader_of(page, solid, [band for band, _ in boxes], mm_per_px)
     squares = [(band, det) for det in detections if (band := _square_band(det, reader))]
     sure = _sure_bands(detections)
     holes, whole = _settle_squares(boxes, squares, sure, straight, reader)

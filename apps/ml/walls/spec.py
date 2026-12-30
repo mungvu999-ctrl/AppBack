@@ -15,9 +15,11 @@ __all__ = [
     "IMAGE_STD",
     "LOGITS_STRIDE",
     "PAD_VALUE",
+    "SCALE_KEY",
     "TILE_OVERLAP_PX",
     "TILE_PX",
     "WALL_CLASS",
+    "WALL_THICKNESS_M",
     "tile_origins",
     "to_model_input",
 ]
@@ -29,6 +31,12 @@ WALL_CLASS: Final = 1
 PAD_VALUE: Final = 255
 IMAGE_MEAN: Final = (0.485, 0.456, 0.406)
 IMAGE_STD: Final = (0.229, 0.224, 0.225)
+SCALE_KEY: Final = "px_per_metre"
+"""Khoá metadata ONNX: cỡ bản vẽ (điểm ảnh mỗi mét) mà model đã học; model học ảnh đủ cỡ thì không khai."""
+WALL_THICKNESS_M: Final = 0.22
+"""Bề dày tường trung vị của trang (`2 x diện tích / chu vi` mặt nạ), để ước cỡ trang chưa biết tỉ lệ.
+
+Đo 2026-12-30 trên 100 căn: 0,22 m, độ lệch chuẩn 17 %."""
 
 _STEP_PX: Final = TILE_PX - TILE_OVERLAP_PX
 

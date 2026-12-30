@@ -5,6 +5,7 @@ Tường dựng tay ở mm (không qua `build_walls` nên bước 3b không tự
 
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import cv2
@@ -29,6 +30,8 @@ from packages.ml_contracts.artifacts import DetectionPx, PointPx
 from packages.testing.fixtures.clock import FakeClock
 
 _MM = Scaling(1.0, 1.0)
+
+type PointPair = tuple[tuple[int, int], tuple[int, int]]
 
 
 def _room_box(clock: FakeClock, top_end: int) -> list[Wall]:
@@ -489,3 +492,40 @@ def test_close_envelope_gaps__grid_axis_is_not_a_drawn_wall(fake_clock: FakeCloc
     page = PageRaster(gray=gray, walls=np.zeros_like(gray, dtype=bool), raw=np.full_like(gray, 255))
     result, _, _ = _envelope(_room_box(fake_clock, 5800), fake_clock, page=page, scaling=Scaling(10.0, 10.0))
     assert len(result.walls) == 4
+
+
+def _recess(depth: int, *, back: bool = True, leak: int = 0) -> list[PointPair]:
+    """Tường trên (y = 0) hở 2000-3600; sau khe là hốc sâu `depth` (âm: lõm vào nhà), đáy hở `leak` mm ở một góc.
+
+    `back=False` thì hốc không có đáy.
+    """
+    sides = [((2000, 0), (2000, -depth)), ((3600, -depth), (3600, 0))]
+    return [*sides, ((2000, -depth), (3600 - leak, -depth))] if back else sides
+
+
+@pytest.mark.parametrize(
+    ("recess", "guessed"),
+    [
+        pytest.param([], True, id="khe-ra-ngoai-troi"),
+        pytest.param(_recess(500), False, id="cua-so-loi"),
+        pytest.param(_recess(500, back=False), True, id="hoc-khong-day"),
+        pytest.param(_recess(1500), True, id="sau-nhu-ban-cong"),
+        pytest.param(_recess(700), False, id="sau-vua-nguong"),
+        pytest.param(_recess(900), True, id="sau-qua-nguong"),
+        pytest.param(_recess(500, leak=100), False, id="day-ho-khe-nho"),
+        pytest.param(_recess(500, leak=250), True, id="day-ho-khe-to"),
+        pytest.param(_recess(-500), False, id="lom-vao-nha"),
+        pytest.param([((2000, 0), (2800, -900)), ((2800, -900), (3600, 0))], False, id="cua-so-goc-nhon"),
+    ],
+)
+def test_close_envelope_gaps__no_guessed_door_across_a_shallow_niche(
+    recess: list[PointPair], guessed: bool, fake_clock: FakeClock
+) -> None:
+    """Miệng ô cửa sổ lồi, tủ âm đã có tường kín phía sau: không đoán thêm cửa ngang miệng; hốc hở hay sâu thì vẫn."""
+    shared: dict[str, Any] = {"level_id": LEVEL_ID, "scaling": Scaling(1.0, 1.0), "clock": fake_clock}
+    wall_set = build_walls(_box_with_top_gap(2000, 3600), [], dropped=Counter(), **shared)
+    rooms = build_rooms(wall_set.walls, wall_set.bridges, (), dropped=Counter(), **shared)
+    rooms = tuple(room.model_copy(update={"usage": "bedroom"}) for room in rooms)
+    behind = tuple(_wall(fake_clock, start, end) for start, end in recess)
+    result = close_envelope_gaps(replace(wall_set, walls=(*wall_set.walls, *behind)), rooms, **shared)
+    assert len(result.openings) == int(guessed)

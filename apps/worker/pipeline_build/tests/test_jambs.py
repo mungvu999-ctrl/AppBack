@@ -1301,3 +1301,37 @@ def test_settle__hairline_along_a_shared_gap_is_not_its_wall() -> None:
     plan.box("window", 200, 420, 0.7)
     walls, _ = plan.settle()
     assert any(w.thickness_px >= HALF and w.start.x <= 201 and w.end.x >= 419 for w in walls if w.start.y == ROW)
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_settle__wall_short_of_its_ink_still_frames_the_gap(vertical: bool) -> None:
+    """Vector hoá để hai đầu tường hụt một nửa bề dày trước cửa lùa không hộp → kéo tới má, cửa vẫn đọc ra."""
+    plan = _plan()
+    _sides(plan, 200, 330)
+    _panels(plan, 200, 330)
+    plan.walls[-2:] = [_wall(40, ROW, 200 - 19, ROW), _wall(330 + 19, ROW, 660, ROW)]
+    walls, found = plan.settle(vertical=vertical)
+    assert _row(found) == [("door", 201, 330)]
+    ends = sorted((w.start.x, w.end.x) for w in walls if w.start.y == ROW)
+    assert ends == [(40, 201), (330, 660)]
+
+
+def test_settle__wall_end_on_another_wall_is_not_pulled() -> None:
+    """Trước một khe cửa thật: đầu tường đã chạm tường ngang ở góc giữ nguyên tim góc, dù mực còn đi tiếp."""
+    plan = _plan()
+    _sides(plan, 300 + HALF, 440)
+    plan.gray[ROW - 100 : ROW + 100, 300 - HALF : 300 + HALF + 1] = 0
+    corner = [_wall(40, ROW, 290, ROW), _wall(300, ROW - 100, 300, ROW + 100)]
+    plan.walls[-2:-1] = corner
+    walls, _ = plan.settle()
+    assert [wall for wall in corner if wall not in walls] == []
+
+
+def test_settle__wall_end_far_from_the_jamb_is_not_pulled() -> None:
+    """Mực đi quá đầu tường hơn một bề dày: không phải đầu tường bị xương ăn mòn."""
+    plan = _plan()
+    _sides(plan, 200, 330)
+    short = _wall(40, ROW, 200 - 2 * HALF - 8, ROW)
+    plan.walls[-2] = short
+    walls, _ = plan.settle()
+    assert short in walls

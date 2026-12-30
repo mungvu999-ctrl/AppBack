@@ -128,6 +128,11 @@ _WALL_TONE_MAX: Final = 128.0
 _OPENING_NEAR_MM: Final = 450
 """Ô mở cùng loại trên tường song song cách đường khe ≤ ngần này, khoảng chiếu giao khe: hộp đã thành ô mở.
 450: cửa sổ lùi sau bồn cây/đố cột, đoạn khép phòng chạy mặt ngoài cách tim tường 320-410 mm (CUA-01)."""
+_NICHE_DEPTH_MM: Final = 700
+"""Hốc sâu trung bình ≤ ngần này sau khe: ô cửa sổ lồi, tủ âm, hộp kỹ thuật; ban công, phòng thật sâu hơn."""
+_NICHE_SEAL_MM: Final = 60
+"""Hai đầu tường hở ≤ 120 mm vẫn tính là kín khi tìm hốc."""
+_NICHE_PROBE_MM: Final = 100
 _SURE_DOOR: Final = 0.8
 _SURE_DOOR_REACH_MM: Final = 250
 """Hộp cửa đi tin ≥ 0,8 (`_has_sure_door`), nới 250 mm để chạm đầu tường hai bên: mặt nạ tường hay dừng trước má."""
@@ -1615,6 +1620,26 @@ def _opening_near(walls: Sequence[Wall], openings: Sequence[Opening], gap: tuple
     return False
 
 
+def _niche_mouth(lines: Sequence[LineString], gap: tuple[Point, Point]) -> bool:
+    """Khe chỉ mở vào một hốc nông (`_NICHE_DEPTH_MM`) đã có tường kín quanh: miệng ô cửa sổ lồi, tủ âm.
+
+    Vỏ nhà đã khép ở đáy hốc nên miệng để hở, không dựng tường hay đoán cửa ngang qua phòng.
+    """
+    mouth = LineString([(point.x, point.y) for point in gap])
+    (x0, y0), (x1, y1) = mouth.coords
+    around = mouth.buffer(mouth.length + _NICHE_DEPTH_MM)
+    barrier = shapely.union_all([line.buffer(_NICHE_SEAL_MM) for line in lines if line.intersects(around)])
+    free = around.difference(barrier).difference(mouth.buffer(1))
+    middle = mouth.centroid
+    for side in (_NICHE_PROBE_MM / mouth.length, -_NICHE_PROBE_MM / mouth.length):
+        spot = shapely.Point(middle.x - (y1 - y0) * side, middle.y + (x1 - x0) * side)
+        for part in shapely.get_parts(free):
+            closed = part.contains(spot) and not part.intersects(around.exterior)
+            if closed and part.area <= _NICHE_DEPTH_MM * mouth.length:
+                return True
+    return False
+
+
 _PIECE_MIN_MM: Final = 100
 """Phần hở tối thiểu của đoạn khép sau khi trừ tường song song đã phủ (`_uncovered`); ngắn hơn là mẩu vụn."""
 
@@ -1739,7 +1764,7 @@ def close_envelope_gaps(
         if label == _BRIDGE:
             ux, uy = (end.x - start.x) / span, (end.y - start.y) / span
             inner = LineString(((start.x + ux, start.y + uy), (end.x - ux, end.y - uy)))
-            if not hosts or any(inner.intersects(line) for line in lines):
+            if not hosts or any(inner.intersects(line) for line in lines) or _niche_mouth(lines, (start, end)):
                 continue
         owners = hosts or [wall for wall in walls if start in (wall.centreline.start, wall.centreline.end)] or near
         if not owners or span == 0:

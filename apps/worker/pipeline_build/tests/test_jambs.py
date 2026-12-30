@@ -1084,6 +1084,45 @@ def test_settle__grey_furniture_strokes_are_not_a_missed_window(pen: int, expect
     assert _kinds(plan.settle()[1]) == expected
 
 
+@pytest.mark.parametrize(("glass", "expected"), [(0, []), (100, ["window"])], ids=["kinh-den", "kinh-xam"])
+def test_settle__grey_strokes_are_judged_by_the_glass_of_the_page(glass: int, expected: list[str]) -> None:
+    """Hai nét xám 110 suốt khe: kính đen thì là đồ đạc, nửa số ô kính vẽ xám thì là cửa sổ (NO-1300)."""
+    plan = _plan()
+    for low, high in WINDOWS[2:]:
+        view = plan.gray[TOP - HALF : TOP + HALF + 1, low + 1 : high]
+        view[view == 0] = glass
+    _sides(plan, 200, 380)
+    for offset in (-4, 4):
+        plan.gray[ROW + offset, 200:381] = 110
+    assert _kinds(plan.settle()[1]) == expected
+
+
+@pytest.mark.parametrize(("width", "boxed", "whole"), [(600, False, True), (800, False, False), (800, True, True)])
+def test_settle__glass_wider_than_any_door_needs_a_box(width: int, boxed: bool, whole: bool) -> None:
+    """Ba nét suốt khe 8 m mà mô hình không thấy gì là bậc thềm, lan can; có hộp cửa sổ trong khe thì là dãy kính."""
+    plan = Plan(np.full((SIZE, 1200), 255, np.uint8), np.zeros((SIZE, 1200), np.bool_))
+    _window_wall(plan, TOP)
+    for x0, x1 in ((40, 200), (200 + width, 1160)):
+        plan.solid(x0, x1)
+        plan.walls.append(_wall(x0, ROW, x1, ROW))
+    plan.line(200, 200 + width, -HALF, 0, HALF)
+    if boxed:
+        plan.box("window", 300, 340, 0.7)
+    assert any(high - low >= width - 4 for _, low, high in _row(plan.settle()[1])) is whole
+
+
+@pytest.mark.parametrize(("label", "confidence", "kept"), [("window", 0.7, 1), ("window", 0.5, 0), ("door", 0.9, 0)])
+def test_settle__window_painted_solid_is_kept(label: Label, confidence: float, kept: int) -> None:
+    """Cửa sổ tô đen đặc như tường (NO-1302): hộp cửa sổ đủ tin thì giữ; hộp cửa đi trên tường đặc vẫn bỏ."""
+    plan = _plan()
+    _window_wall(plan, 180)
+    _window_wall(plan, 620)
+    plan.solid(40, 660)
+    plan.walls.append(_wall(40, ROW, 660, ROW))
+    plan.box(label, 300, 420, confidence)
+    assert _row(plan.settle()[1]) == [("window", 300, 420)] * kept
+
+
 def test_settle__strokes_right_beside_a_window_are_not_a_second_one() -> None:
     """Sofa kê sát cửa sổ, tường mô hình thừa chạy dọc nó (tt045): vẫn một cửa sổ."""
     plan = _plan()
@@ -1098,16 +1137,21 @@ def test_settle__strokes_right_beside_a_window_are_not_a_second_one() -> None:
     assert [label for label, _, _ in _row(plan.settle()[1], ROW + HALF)] == ["window"]
 
 
+def _framed_slide(plan: Plan) -> None:
+    """Cửa lùa 2 m giữa hai thanh khung mảnh, không chạm tường nào; mỗi cánh ba nét như một cửa sổ."""
+    plan.line(200, 305, -9, -6, -3)
+    plan.line(295, 400, 3, 6, 9)
+    for x in (200, 400):
+        plan.gray[ROW - HALF : ROW + HALF + 1, x] = 0
+
+
 @pytest.mark.parametrize("vertical", [False, True])
 @pytest.mark.parametrize("label", ["door", "window"])
 def test_settle__unsure_box_on_two_lapped_leaves_is_a_door(label: Label, vertical: bool) -> None:
-    """Cửa lùa vẽ bằng hai thanh đen đặc, hộp kém tin (tt037 cửa đi, tt042 cửa sổ): vẫn giữ, là cửa đi."""
+    """Cửa lùa hai đầu chỉ có khung mảnh, hộp kém tin (tt037 cửa đi, tt042 cửa sổ): vẫn giữ, là cửa đi."""
     plan = _plan()
-    _sides(plan, 200, 350)
-    plan.line(200, 283, -5, -4, -3, -2)
-    plan.line(267, 350, 0, 1, 2, 3)
-    del plan.walls[1:]  # không tường nào để bước đọc bù thấy khe
-    plan.box(label, 200, 350, 0.45)
+    _framed_slide(plan)
+    plan.box(label, 200, 400, 0.45)
     assert _kinds(plan.settle(vertical=vertical)[1]) == ["door"]
 
 
@@ -1124,7 +1168,7 @@ def test_settle__square_window_follows_its_jambs_not_its_strokes(vertical: bool)
     plan.boxes.append(DetectionPx(label="window", box=_box(301, ROW - 30, 359, ROW + 30), confidence=0.85))
     walls, found = plan.settle(vertical=vertical)
     assert _kinds(found) == ["window"]
-    assert any(abs(w.start.y - w.end.y) <= 1 and w.start.x <= 303 and w.end.x >= 357 for w in walls)
+    assert any(w.start.y == w.end.y == ROW and w.start.x <= 303 and w.end.x >= 357 for w in walls)
 
 
 @pytest.mark.parametrize("square", [False, True], ids=["hop-det", "hop-vuong"])
@@ -1136,6 +1180,15 @@ def test_settle__window_box_on_one_leaf_of_a_sliding_door_is_dropped(square: boo
     plan.line(290, 400, 2, 6)
     plan.box("door", 200, 400, 0.66)
     plan.box("window", 201, 231 if square else 280, 0.82)
+    assert _kinds(plan.settle()[1]) == ["door"]
+
+
+def test_settle__sure_window_box_on_one_framed_leaf_is_dropped() -> None:
+    """Hộp cửa sổ 0,9 ôm đúng một cánh ba nét của cửa lùa không chạm tường: nét giống cửa sổ, vẫn chỉ là cánh."""
+    plan = _plan()
+    _framed_slide(plan)
+    plan.box("door", 200, 400, 0.7)
+    plan.boxes.append(DetectionPx(label="window", box=_box(205, ROW - 12, 300, ROW), confidence=0.9))
     assert _kinds(plan.settle()[1]) == ["door"]
 
 

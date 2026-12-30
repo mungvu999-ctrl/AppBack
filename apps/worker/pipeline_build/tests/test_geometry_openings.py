@@ -969,9 +969,10 @@ def test_blank_gap_is_a_passage_not_a_door(fake_clock: FakeClock) -> None:
     assert guessed == ("fixed", 0.5, None)
 
 
+@pytest.mark.parametrize("label", ["door", "window"])
 @pytest.mark.parametrize(("known", "low", "kept"), [(True, 240, 0), (False, 240, 1), (True, 130, 1), (True, 80, 1)])
 def test_build_walls__opening_on_a_solid_wall_is_dropped(
-    known: bool, low: int, kept: int, fake_clock: FakeClock
+    label: DetectionLabel, known: bool, low: int, kept: int, fake_clock: FakeClock
 ) -> None:
     """Hộp cửa nằm sát ngoài tường đặc → bỏ và đếm; trang không tách được mực đậm, hay ô mở chạm khe thật thì giữ."""
     page = _door_page(90, arc=False)
@@ -979,7 +980,7 @@ def test_build_walls__opening_on_a_solid_wall_is_dropped(
     dropped: Counter[str] = Counter()
     result = build_walls(
         [wall_px(0, 100, 400, 100, thickness_px=10)],
-        [det("door", low, 102, low + 90, 122)],
+        [det(label, low, 102, low + 90, 122)],
         level_id=new_spatial_id("level", fake_clock),
         scaling=Scaling(10.0, 10.0),
         clock=fake_clock,
@@ -990,21 +991,24 @@ def test_build_walls__opening_on_a_solid_wall_is_dropped(
     assert dropped["openingUnattached"] == 1 - kept
 
 
-def test_build_walls__window_painted_solid_is_kept(fake_clock: FakeClock) -> None:
-    """Cửa sổ tô đen đặc liền tường, hộp nằm ngay trên mực đậm: ô mở mô hình thấy, không phải hộp lệch (NO-1295)."""
+@pytest.mark.parametrize(("label", "kinds"), [("window", ["window"]), ("door", [])])
+def test_build_walls__only_a_window_may_be_painted_solid(
+    label: DetectionLabel, kinds: list[str], fake_clock: FakeClock
+) -> None:
+    """Hộp nằm ngay trên mực đậm: cửa sổ tô đặc liền tường thì giữ (NO-1295), cửa đi giữa tường dày thì bỏ (NO-1303)."""
     solid = np.zeros((300, 400), np.bool_)
     solid[90:111, :] = True
     page = PageRaster(gray=np.where(solid, 0, 255).astype(np.uint8), walls=solid, solid=solid)
     result = build_walls(
         [wall_px(0, 100, 400, 100, thickness_px=20)],
-        [det("window", 130, 92, 220, 108)],
+        [det(label, 130, 92, 220, 108)],
         level_id=new_spatial_id("level", fake_clock),
         scaling=Scaling(10.0, 10.0),
         clock=fake_clock,
         dropped=Counter(),
         page=page,
     )
-    assert [opening.kind for opening in result.openings] == ["window"]
+    assert [opening.kind for opening in result.openings] == kinds
 
 
 @pytest.mark.parametrize(

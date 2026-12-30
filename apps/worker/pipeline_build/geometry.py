@@ -1128,13 +1128,13 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
 def _walled_up(cand: _Cand, box: BoxPx, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
     """Ô mở rơi trọn vào tường đặc: hộp lệch khỏi khe thật, hay hộp trên đồ đạc cạnh tường, bị gắn sang tường ấy.
 
-    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng. Chính `box` nằm trên mực đậm thì là cửa sổ tô
-    đặc, không phải hộp lệch: giữ (hộp lệch chỉ dính ≤ 13 % mực).
+    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng. Hộp cửa sổ mà chính nó nằm trên mực đậm là
+    cửa sổ tô đặc, không phải hộp lệch: giữ (hộp lệch chỉ dính ≤ 13 % mực). Cửa đi không ai tô đặc.
     """
     if page is None or page.solid is None:
         return False
     own = page.solid[round(box.y_min) : round(box.y_max) + 1, round(box.x_min) : round(box.x_max) + 1]
-    if own.size and float(own.mean()) >= 0.5:
+    if cand.kind == "window" and own.size and float(own.mean()) >= 0.5:
         return False
     ux, uy = _unit(seg)
     along = cand.offset_mm + np.linspace(0.1, 0.9, 40)[:, None] * cand.width_mm

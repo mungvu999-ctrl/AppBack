@@ -36,6 +36,7 @@ from packages.ml_contracts.ports import RgbImage
 from packages.vision.preprocess.types import RgbImage as CheckedRgbImage
 from packages.vision.walls.classic import classic_wall_mask, default_min_thickness_px
 from packages.vision.walls.pdf_walls import PageVectors, vector_walls
+from packages.vision.walls.solid_ink import with_solid_ink
 from packages.vision.walls.types import WallSegment
 from packages.vision.walls.vectorize import keep_longest, vectorize_with_stats
 
@@ -82,7 +83,7 @@ type Used = Literal["onnx", "classic", "fake"]
 type WallsFrom = Literal["vector", "mask"]
 
 INK_REFINE_BRANCHES: Final[frozenset[str]] = frozenset({"onnx"})
-"""Nhánh được đọc lại tim/bề dày tường từ nét mực trang (UX41-B2, `packages.vision.walls.ink_refine`).
+"""Nhánh được lấp thân tường tô đặc (`solid_ink`) và đọc lại tim/bề dày tường từ nét mực trang (UX41-B2, `ink_refine`).
 
 Chỉ `onnx`: mặt nạ SegFormer đo tường hai nét từ mép ngoài tới mép ngoài (dư một bề rộng nét, U19). Mặt
 nạ cổ điển dựng từ chính mực, nhánh giả vẽ trang tổng hợp: không có gì để sửa mà đổi bytes J06. Rỗng = tắt.
@@ -177,7 +178,8 @@ def segment_page(
     """Tách tường một trang đã nắn; cùng ảnh + cùng nhánh + cùng `vectors` → cùng bytes artifact (J06, M01).
 
     Mặt nạ khác khổ ảnh là model sai hợp đồng, không phải trang xấu →
-    `MODEL_FORMAT_UNSUPPORTED`. Có `vectors` (PDF vector) và trọng tài mặt nạ nhận đủ tường →
+    `MODEL_FORMAT_UNSUPPORTED`. Nhánh `onnx` lấp thân tường tô đặc mô hình bỏ sót.
+    Có `vectors` (PDF vector) và trọng tài mặt nạ nhận đủ tường →
     tường từ nét PDF (`walls_from="vector"`), không thì vector hoá mặt nạ. Model đã huấn luyện thấy
     tổng tường ngắn hơn `MIN_WALL_LENGTH_RATIO` lần cạnh dài trang mà không gom thành bản vẽ gọn (`_looks_like_plan`)
     → `NOT_A_FLOOR_PLAN`. Quá
@@ -190,10 +192,12 @@ def segment_page(
     if mask.shape != image.shape[:2]:
         raise PermanentError(MODEL_FORMAT_UNSUPPORTED)
     vectorized = time.monotonic()
+    gray = np.asarray(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), np.uint8) if used in INK_REFINE_BRANCHES else None
+    if gray is not None:
+        mask = with_solid_ink(mask, gray)
     from_pdf = None if vectors is None else vector_walls(vectors, evidence=mask)
     walls_from: WallsFrom = "mask" if from_pdf is None else "vector"
     if from_pdf is None:
-        gray = np.asarray(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), np.uint8) if used in INK_REFINE_BRANCHES else None
         result = vectorize_with_stats(mask, gray)
         walls, dropped_by = result.walls, result.dropped
     else:

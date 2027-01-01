@@ -1155,27 +1155,6 @@ def _walled_up(cand: _Cand, box: BoxPx, seg: _Seg, page: PageRaster | None, scal
     return bool((ink.mean(axis=1) >= _WALLED_INK).mean() >= _WALLED_SHARE)
 
 
-_PAPER_GRAY: Final = 230
-"""Điểm sáng từ mức này là giấy trắng. Trang chụp ngả xám không có điểm nào như vậy nên giữ mọi cửa sổ."""
-
-
-def _blank_window(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
-    """Khe của ô mở trắng trơn: không nét kính hay nét nào khác. Không có trang → `False`."""
-    if page is None:
-        return False
-    ux, uy = _unit(seg)
-    along = cand.offset_mm + np.linspace(0.1, 0.9, max(40, round(cand.width_mm / scaling.build)))[:, None] * (
-        cand.width_mm
-    )
-    half = seg.measured_mm / 2 + scaling.build
-    across = np.linspace(-half, half, math.ceil(2 * half / scaling.build) + 1)
-    cols = np.rint((seg.start.x + ux * along - uy * across) / scaling.build).astype(int)
-    rows = np.rint((seg.start.y + uy * along + ux * across) / scaling.build).astype(int)
-    strokes = page.gray if page.raw is None else np.minimum(page.gray, page.raw)  # nét kính xám chỉ còn ở `raw`
-    height, width = strokes.shape
-    return bool((strokes[rows.clip(0, height - 1), cols.clip(0, width - 1)] >= _PAPER_GRAY).all())
-
-
 def _opening_candidates(
     segs: Sequence[_Seg],
     geoms: Geoms,
@@ -1186,8 +1165,8 @@ def _opening_candidates(
     page: PageRaster | None = None,
 ) -> list[_Cand]:
     """Bước 4: mỗi hộp ô mở → tường đầu tiên trong ứng viên của `_attach_walls` mà hộp nằm dọc (`_runs_along`),
-    không có thì tường gần tâm nhất; không tường nào với tới, hay rơi vào tường đặc (`_walled_up`), cửa sổ
-    trên giấy trắng (`_drop_blank_windows`) → `openingUnattached`.
+    không có thì tường gần tâm nhất; không tường nào với tới, hay rơi vào tường đặc (`_walled_up`) →
+    `openingUnattached`.
 
     Cung: xem `_placement` — cửa ban công cong rộng hơn một dây 10° không bị kẹp về dây hay rơi `openingTooWide`.
     `page` (trang + mặt nạ tường) cho cửa một cánh đọc bản lề/phía cánh từ nét vẽ (`_read_swing`).
@@ -1210,22 +1189,7 @@ def _opening_candidates(
             cands.append(
                 cand if host != wall or wall in chains else _read_swing(cand, segs[wall], page, scaling, dropped)
             )
-    return _drop_blank_windows(cands, segs, page, scaling, dropped)
-
-
-def _drop_blank_windows(
-    cands: list[_Cand], segs: Sequence[_Seg], page: PageRaster | None, scaling: Scaling, dropped: Counter[str]
-) -> list[_Cand]:
-    """Bỏ cửa sổ trên giấy trắng (`_blank_window`) khi trang có vẽ nét kính ở cửa sổ khác.
-
-    Bản sơ đồ chừa khe trống cho mọi cửa (vector-apt) thì khe trống là cửa sổ thật: giữ hết.
-    """
-    windows = [cand for cand in cands if cand.kind == "window"]
-    blank = [cand for cand in windows if _blank_window(cand, segs[cand.wall], page, scaling)]
-    if len(blank) == len(windows):
-        return cands
-    dropped["openingUnattached"] += len(blank)
-    return [cand for cand in cands if cand not in blank]
+    return cands
 
 
 def _placement(

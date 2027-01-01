@@ -281,13 +281,20 @@ def test_close_envelope_gaps__no_guessed_door_into_loggia(usage: str, door: bool
 
 
 @pytest.mark.parametrize(
-    ("leaf", "others", "swings"), [(True, True, ["left"]), (False, True, []), (False, False, ["fixed"])]
+    ("usage", "leaf", "others", "swings"),
+    [
+        ("bedroom", True, True, ["left"]),
+        ("bedroom", False, True, []),
+        ("bedroom", False, False, ["fixed"]),
+        ("loggia", True, True, []),
+    ],
 )
 def test_close_envelope_gaps__guessed_door_needs_a_drawn_leaf(
-    leaf: bool, others: bool, swings: list[str], fake_clock: FakeClock
+    usage: str, leaf: bool, others: bool, swings: list[str], fake_clock: FakeClock
 ) -> None:
     """Khe 900 trên tường ngoài: trang vẽ cánh và cung mở → cửa đi; giấy trắng mà cửa khác có cánh (tt038, tt042) →
-    để hở, không đoán; trang không vẽ cánh ở cửa nào (vector-apt) → ô trống như cũ."""
+    để hở, không đoán; trang không vẽ cánh ở cửa nào (vector-apt) → ô trống như cũ; lô gia không
+    có cửa ra ngoài dù đọc được cánh."""
     shared: dict[str, Any] = {"level_id": LEVEL_ID, "scaling": Scaling(10.0, 10.0), "clock": fake_clock}
     gray = np.full((560, 760), 255, np.uint8)
     walls = [
@@ -305,7 +312,7 @@ def test_close_envelope_gaps__guessed_door_needs_a_drawn_leaf(
     )
     assert len(wall_set.bridges) == 1
     rooms = build_rooms(wall_set.walls, wall_set.bridges, (), dropped=Counter(), **shared)
-    rooms = tuple(room.model_copy(update={"usage": "bedroom"}) for room in rooms)
+    rooms = tuple(room.model_copy(update={"usage": usage}) for room in rooms)
     wall_set = replace(wall_set, leaves={"opn": (0.0, 1.0)} if others else {})
     result = close_envelope_gaps(wall_set, rooms, page=page, **shared)
     assert [opening.swing for opening in result.openings] == swings

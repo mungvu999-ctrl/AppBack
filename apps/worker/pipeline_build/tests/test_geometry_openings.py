@@ -991,6 +991,40 @@ def test_build_walls__opening_on_a_solid_wall_is_dropped(
     assert dropped["openingUnattached"] == 1 - kept
 
 
+@pytest.mark.parametrize(
+    ("label", "gray", "raw", "glazed", "kept"),
+    [
+        ("window", 255, None, True, 0),
+        ("window", 255, None, False, 1),
+        ("window", 200, None, True, 1),
+        ("window", 255, 200, True, 1),
+        ("door", 255, None, True, 1),
+    ],
+    ids=["giay-trang", "so-do-khong-ve-kinh", "net-kinh", "net-chi-o-raw", "cua-di"],
+)
+def test_build_walls__window_on_blank_paper_is_dropped(
+    label: DetectionLabel, gray: int, raw: int | None, glazed: bool, kept: int, fake_clock: FakeClock
+) -> None:
+    """Hộp cửa sổ mà khe trắng trơn (tt069) → bỏ và đếm; có một nét, kể cả chỉ ở trang gốc, là cửa đi, hay cả
+    trang không vẽ kính ở cửa sổ nào (vector-apt) thì giữ."""
+    page = _door_page(90, arc=False)
+    page.gray[~page.walls] = 255
+    whole = page.gray.copy()
+    page.gray[100, 130:220] = gray
+    whole[100, 130:220] = 255 if raw is None else raw
+    dropped: Counter[str] = Counter()
+    result = build_walls(
+        [wall_px(0, 100, 400, 100, thickness_px=10)],
+        [det(label, 130, 90, 220, 110), *([det("window", 270, 90, 350, 110)] if glazed else [])],
+        level_id=new_spatial_id("level", fake_clock),
+        scaling=Scaling(10.0, 10.0),
+        clock=fake_clock,
+        dropped=dropped,
+        page=PageRaster(gray=page.gray, walls=page.walls, raw=None if raw is None else whole),
+    )
+    assert (len(result.openings), dropped["openingUnattached"]) == (glazed + kept, 1 - kept)
+
+
 @pytest.mark.parametrize(("label", "kinds"), [("window", ["window"]), ("door", [])])
 def test_build_walls__only_a_window_may_be_painted_solid(
     label: DetectionLabel, kinds: list[str], fake_clock: FakeClock

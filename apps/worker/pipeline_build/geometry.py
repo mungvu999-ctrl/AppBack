@@ -1155,6 +1155,27 @@ def _walled_up(cand: _Cand, box: BoxPx, seg: _Seg, page: PageRaster | None, scal
     return bool((ink.mean(axis=1) >= _WALLED_INK).mean() >= _WALLED_SHARE)
 
 
+_PAPER_GRAY: Final = 230
+"""Điểm sáng từ mức này là giấy trắng. Trang chụp ngả xám không có điểm nào như vậy nên giữ mọi cửa sổ."""
+
+
+def _blank_window(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
+    """Khe của ô mở trắng trơn: không nét kính hay nét nào khác. Không có trang → `False`."""
+    if page is None:
+        return False
+    ux, uy = _unit(seg)
+    along = cand.offset_mm + np.linspace(0.1, 0.9, max(40, round(cand.width_mm / scaling.build)))[:, None] * (
+        cand.width_mm
+    )
+    half = seg.measured_mm / 2 + scaling.build
+    across = np.linspace(-half, half, math.ceil(2 * half / scaling.build) + 1)
+    cols = np.rint((seg.start.x + ux * along - uy * across) / scaling.build).astype(int)
+    rows = np.rint((seg.start.y + uy * along + ux * across) / scaling.build).astype(int)
+    strokes = page.gray if page.raw is None else np.minimum(page.gray, page.raw)  # nét kính xám chỉ còn ở `raw`
+    height, width = strokes.shape
+    return bool((strokes[rows.clip(0, height - 1), cols.clip(0, width - 1)] >= _PAPER_GRAY).all())
+
+
 def _opening_candidates(
     segs: Sequence[_Seg],
     geoms: Geoms,
@@ -1165,8 +1186,8 @@ def _opening_candidates(
     page: PageRaster | None = None,
 ) -> list[_Cand]:
     """Bước 4: mỗi hộp ô mở → tường đầu tiên trong ứng viên của `_attach_walls` mà hộp nằm dọc (`_runs_along`),
-    không có thì tường gần tâm nhất; không tường nào với tới, hay rơi vào tường đặc (`_walled_up`) →
-    `openingUnattached`.
+    không có thì tường gần tâm nhất; không tường nào với tới, hay rơi vào tường đặc (`_walled_up`), cửa sổ
+    trên giấy trắng (`_drop_blank_windows`) → `openingUnattached`.
 
     Cung: xem `_placement` — cửa ban công cong rộng hơn một dây 10° không bị kẹp về dây hay rơi `openingTooWide`.
     `page` (trang + mặt nạ tường) cho cửa một cánh đọc bản lề/phía cánh từ nét vẽ (`_read_swing`).
@@ -1189,7 +1210,22 @@ def _opening_candidates(
             cands.append(
                 cand if host != wall or wall in chains else _read_swing(cand, segs[wall], page, scaling, dropped)
             )
-    return cands
+    return _drop_blank_windows(cands, segs, page, scaling, dropped)
+
+
+def _drop_blank_windows(
+    cands: list[_Cand], segs: Sequence[_Seg], page: PageRaster | None, scaling: Scaling, dropped: Counter[str]
+) -> list[_Cand]:
+    """Bỏ cửa sổ trên giấy trắng (`_blank_window`) khi trang có vẽ nét kính ở cửa sổ khác.
+
+    Bản sơ đồ chừa khe trống cho mọi cửa (vector-apt) thì khe trống là cửa sổ thật: giữ hết.
+    """
+    windows = [cand for cand in cands if cand.kind == "window"]
+    blank = [cand for cand in windows if _blank_window(cand, segs[cand.wall], page, scaling)]
+    if len(blank) == len(windows):
+        return cands
+    dropped["openingUnattached"] += len(blank)
+    return [cand for cand in cands if cand not in blank]
 
 
 def _placement(
@@ -1536,6 +1572,18 @@ def _filled(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | Non
     return float(_ink_rows(ends, thickness_mm, page, scaling, tone=tone).mean()) > _GLAZING_SOLID
 
 
+def _doorless(
+    room: Room, ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling
+) -> bool:
+    """Khe 3b không có cửa để đoán: phòng thuộc `_NO_GUESSED_DOOR`, hay `page` có vẽ cánh cửa mà khe này không có.
+
+    Đo 100 căn thật: cả 4 cửa đoán trên khe không cánh đều sai (miệng ô kính lồi, tường đặc)."""
+    if page is None or room.usage in _NO_GUESSED_DOOR:
+        return room.usage in _NO_GUESSED_DOOR
+    a, b = ((end.x / scaling.build, end.y / scaling.build) for end in ends)
+    return _door_leaf(page, a, b, thickness_mm / 2, scaling.build) is None
+
+
 def _gap_target(
     label: str | None,
     room: Room,
@@ -1730,7 +1778,7 @@ def close_envelope_gaps(
       hơn `_HAIRLINE_HOST_MM`.
     - `bridges` dài hơn: tường mang cửa đi phủ cả khe (cánh đọc từ nét vẽ, ≥ 1,5 m không cánh → lùa, còn lại
       cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2'), hay để hở khi giấy
-      trắng suốt khe (`_drawn`): lối lên bậc giữa hai đoạn lan can hiên (can04 T1).
+      trắng suốt khe (`_drawn`) mà không đọc ra cánh (`_doorless`): lối lên bậc giữa hai đoạn lan can (can04 T1).
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
       tường: đoạn khép phòng của `build_rooms` qua giấy trắng giữa hai căn không được nối chúng (BENCH3D-20 B4).
     - `closers` có đầu chạm tường cụm phụ (`clusters.side_walls`, cách tim ≤ nửa bề dày + `TOUCH_SLACK_MM`) không
@@ -1787,7 +1835,8 @@ def close_envelope_gaps(
             continue
         if (box := _BOX_TARGETS.get(label or "")) and _opening_near(walls, openings, (start, end), box.domain_kind):
             continue
-        solid = label is None or (label == _BRIDGE and room.usage in _NO_GUESSED_DOOR)
+        reader = page if wall_set.leaves else None  # sơ đồ không vẽ cánh: khe trống là cửa (vector-apt)
+        solid = label is None or (label == _BRIDGE and _doorless(room, (start, end), thickness, reader, scaling))
         if span >= _ENVELOPE_DOOR_MIN_MM and solid and not _drawn((start, end), thickness, page, scaling):
             continue
         target, confidence = None, 0.0

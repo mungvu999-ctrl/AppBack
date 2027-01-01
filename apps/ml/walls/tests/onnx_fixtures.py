@@ -14,6 +14,7 @@ from onnx import ModelProto, NodeProto, TensorProto, helper, numpy_helper
 from apps.ml.walls.spec import LOGITS_STRIDE, SCALE_KEY, TILE_PX
 
 __all__ = [
+    "make_pair_segformer",
     "make_runtime_broken_segformer",
     "make_threshold_segformer",
     "make_two_input_segformer",
@@ -70,6 +71,30 @@ def make_threshold_segformer(stride: int = LOGITS_STRIDE, *, scale: str | None =
         return data
     model = ModelProto.FromString(data)
     helper.set_model_props(model, {SCALE_KEY: scale})
+    return bytes(model.SerializeToString())
+
+
+def make_pair_segformer(*, scale: str | None = None, switch_shape: Sequence[int] = ()) -> bytes:
+    """Model ghép: thêm vào `large` (bool), hai nhánh `If` cùng giá trị; `switch_shape` khác `[]` là sai hợp đồng."""
+    model = ModelProto.FromString(make_threshold_segformer(scale=scale))
+    shape = [1, 2, _LOGITS_PX, _LOGITS_PX]
+    model.graph.node[-1].output[0] = "logits"
+    branches = [
+        helper.make_graph(
+            [helper.make_node("Identity", ["logits"], [name])],
+            name,
+            [],
+            [helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)],
+        )
+        for name in ("large_page", "small_page")
+    ]
+    condition = helper.make_node("Reshape", ["large", "one"], ["condition"])
+    model.graph.initializer.append(numpy_helper.from_array(np.array([1], dtype=np.int64), "one"))
+    model.graph.node.append(condition)
+    model.graph.node.append(
+        helper.make_node("If", ["condition"], ["y"], then_branch=branches[0], else_branch=branches[1])
+    )
+    model.graph.input.append(helper.make_tensor_value_info("large", TensorProto.BOOL, list(switch_shape)))
     return bytes(model.SerializeToString())
 
 

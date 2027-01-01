@@ -13,6 +13,7 @@ from apps.ml.walls import segformer
 from apps.ml.walls.segformer import SegformerOnnxSegmenter
 from apps.ml.walls.spec import IMAGE_MEAN, IMAGE_STD, LOGITS_STRIDE, TILE_PX
 from apps.ml.walls.tests.onnx_fixtures import (
+    make_pair_segformer,
     make_runtime_broken_segformer,
     make_threshold_segformer,
     make_two_input_segformer,
@@ -176,6 +177,54 @@ def test_init__rejects_metadata_that_is_not_utf8() -> None:
     assert data.count(b"123456") == 1
     with pytest.raises(PermanentError) as excinfo:
         SegformerOnnxSegmenter(_session(data.replace(b"123456", b"\xff\xfe\xff\xfe\xff\xfe")))
+    assert excinfo.value.code == "MODEL_FORMAT_UNSUPPORTED"
+
+
+# Tường 44 px / 0,22 m = 200 px/m: chỉ trang từ cỡ học trở lên mới chạy nhánh trang lớn.
+@pytest.mark.parametrize(
+    ("scale", "thickness", "branches"),
+    [("145", 44, [False, True]), ("400", 44, [False]), ("145", 0, [False])],
+    ids=["large", "small", "blank"],
+)
+def test_segment__pair_picks_branch_by_page_scale(
+    monkeypatch: pytest.MonkeyPatch, scale: str, thickness: int, branches: list[bool]
+) -> None:
+    used: list[bool] = []
+    run = SegformerOnnxSegmenter._mask
+
+    def spy(self: SegformerOnnxSegmenter, image: NDArray[np.uint8], *, large: bool = True) -> NDArray[np.bool_]:
+        used.append(large)
+        return run(self, image, large=large)
+
+    monkeypatch.setattr(SegformerOnnxSegmenter, "_mask", spy)
+    pixels, truth = _wall_image(1200, 1600, thickness)
+    mask = SegformerOnnxSegmenter(_session(make_pair_segformer(scale=scale))).segment(pixels)
+    assert used == branches
+    assert mask.any() == truth.any()
+
+
+@pytest.mark.parametrize(("lost", "expect_large"), [(0.3, True), (0.4, False)])
+def test_segment__pair_falls_back_when_large_page_branch_loses_walls(
+    monkeypatch: pytest.MonkeyPatch, lost: float, expect_large: bool
+) -> None:
+    run = SegformerOnnxSegmenter._mask
+
+    def lossy(self: SegformerOnnxSegmenter, image: NDArray[np.uint8], *, large: bool = True) -> NDArray[np.bool_]:
+        mask = run(self, image, large=large)
+        if large:
+            mask[:, : round(image.shape[1] * lost)] = False
+        return mask
+
+    monkeypatch.setattr(SegformerOnnxSegmenter, "_mask", lossy)
+    pixels, _ = _wall_image(1200, 1600, 44)
+    mask = SegformerOnnxSegmenter(_session(make_pair_segformer(scale="145"))).segment(pixels)
+    assert mask[:, 5].any() != expect_large
+
+
+@pytest.mark.parametrize(("switch_shape", "scale"), [([], None), ([1], "100")], ids=["no-scale", "switch-not-scalar"])
+def test_init__rejects_bad_pair(switch_shape: list[int], scale: str | None) -> None:
+    with pytest.raises(PermanentError) as excinfo:
+        SegformerOnnxSegmenter(_session(make_pair_segformer(scale=scale, switch_shape=switch_shape)))
     assert excinfo.value.code == "MODEL_FORMAT_UNSUPPORTED"
 
 

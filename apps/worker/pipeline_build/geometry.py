@@ -1536,6 +1536,18 @@ def _filled(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | Non
     return float(_ink_rows(ends, thickness_mm, page, scaling, tone=tone).mean()) > _GLAZING_SOLID
 
 
+def _doorless(
+    room: Room, ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling
+) -> bool:
+    """Khe 3b không có cửa để đoán: phòng thuộc `_NO_GUESSED_DOOR`, hay `page` có vẽ cánh cửa mà khe này không có.
+
+    Đo 100 căn thật: cả 4 cửa đoán trên khe không cánh đều sai (miệng ô kính lồi, tường đặc)."""
+    if page is None or room.usage in _NO_GUESSED_DOOR:
+        return room.usage in _NO_GUESSED_DOOR
+    a, b = ((end.x / scaling.build, end.y / scaling.build) for end in ends)
+    return _door_leaf(page, a, b, thickness_mm / 2, scaling.build) is None
+
+
 def _gap_target(
     label: str | None,
     room: Room,
@@ -1730,7 +1742,7 @@ def close_envelope_gaps(
       hơn `_HAIRLINE_HOST_MM`.
     - `bridges` dài hơn: tường mang cửa đi phủ cả khe (cánh đọc từ nét vẽ, ≥ 1,5 m không cánh → lùa, còn lại
       cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2'), hay để hở khi giấy
-      trắng suốt khe (`_drawn`): lối lên bậc giữa hai đoạn lan can hiên (can04 T1).
+      trắng suốt khe (`_drawn`) mà không đọc ra cánh (`_doorless`): lối lên bậc giữa hai đoạn lan can (can04 T1).
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
       tường: đoạn khép phòng của `build_rooms` qua giấy trắng giữa hai căn không được nối chúng (BENCH3D-20 B4).
     - `closers` có đầu chạm tường cụm phụ (`clusters.side_walls`, cách tim ≤ nửa bề dày + `TOUCH_SLACK_MM`) không
@@ -1787,7 +1799,8 @@ def close_envelope_gaps(
             continue
         if (box := _BOX_TARGETS.get(label or "")) and _opening_near(walls, openings, (start, end), box.domain_kind):
             continue
-        solid = label is None or (label == _BRIDGE and room.usage in _NO_GUESSED_DOOR)
+        reader = page if wall_set.leaves else None  # sơ đồ không vẽ cánh: khe trống là cửa (vector-apt)
+        solid = label is None or (label == _BRIDGE and _doorless(room, (start, end), thickness, reader, scaling))
         if span >= _ENVELOPE_DOOR_MIN_MM and solid and not _drawn((start, end), thickness, page, scaling):
             continue
         target, confidence = None, 0.0

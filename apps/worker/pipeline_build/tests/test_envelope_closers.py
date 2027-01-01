@@ -24,6 +24,7 @@ from apps.worker.pipeline_build.ids import new_spatial_id
 from apps.worker.pipeline_build.residual import PageRaster
 from apps.worker.pipeline_build.rooms import build_rooms
 from apps.worker.pipeline_build.tests.test_geometry_openings import _box_with_top_gap, det
+from apps.worker.pipeline_build.tests.test_geometry_walls import wall_px
 from apps.worker.pipeline_build.tests.test_rooms import LEVEL_ID, _wall
 from packages.domain.spatial import Opening, Point, Room, Wall
 from packages.ml_contracts.artifacts import DetectionPx, PointPx
@@ -277,6 +278,45 @@ def test_close_envelope_gaps__no_guessed_door_into_loggia(usage: str, door: bool
     assert (gap.centreline.start, gap.centreline.end) == (Point(x=2000, y=0), Point(x=3600, y=0))
     assert [opening.swing for opening in result.openings] == (["sliding"] if door else [])
     assert bool(gap.opening_ids) is door
+
+
+@pytest.mark.parametrize(
+    ("usage", "leaf", "others", "swings"),
+    [
+        ("bedroom", True, True, ["left"]),
+        ("bedroom", False, True, []),
+        ("bedroom", False, False, ["fixed"]),
+        ("loggia", True, True, []),
+    ],
+)
+def test_close_envelope_gaps__guessed_door_needs_a_drawn_leaf(
+    usage: str, leaf: bool, others: bool, swings: list[str], fake_clock: FakeClock
+) -> None:
+    """Khe 900 trên tường ngoài: trang vẽ cánh và cung mở → cửa đi; giấy trắng mà cửa khác có cánh (tt038, tt042) →
+    để hở, không đoán; trang không vẽ cánh ở cửa nào (vector-apt) → ô trống như cũ; lô gia không
+    có cửa ra ngoài dù đọc được cánh."""
+    shared: dict[str, Any] = {"level_id": LEVEL_ID, "scaling": Scaling(10.0, 10.0), "clock": fake_clock}
+    gray = np.full((560, 760), 255, np.uint8)
+    walls = [
+        (x0 + 80, y0 + 80, x1 + 80, y1 + 80)
+        for x0, y0, x1, y1 in [(0, 0, 200, 0), (290, 0, 600, 0), (600, 0, 600, 400), (600, 400, 0, 400), (0, 400, 0, 0)]
+    ]
+    for x0, y0, x1, y1 in walls:
+        cv2.line(gray, (x0, y0), (x1, y1), 0, 11)
+    page = PageRaster(gray=gray, walls=gray < 128)
+    if leaf:
+        cv2.line(gray, (280, 80), (280, 170), 0, 2)
+        cv2.ellipse(gray, (280, 80), (90, 90), 0, 0, 90, 0, 2)
+    wall_set = build_walls(
+        [wall_px(*ends, thickness_px=11) for ends in walls], [], dropped=Counter(), page=page, **shared
+    )
+    assert len(wall_set.bridges) == 1
+    rooms = build_rooms(wall_set.walls, wall_set.bridges, (), dropped=Counter(), **shared)
+    rooms = tuple(room.model_copy(update={"usage": usage}) for room in rooms)
+    wall_set = replace(wall_set, leaves={"opn": (0.0, 1.0)} if others else {})
+    result = close_envelope_gaps(wall_set, rooms, page=page, **shared)
+    assert [opening.swing for opening in result.openings] == swings
+    assert len(result.walls) == len(wall_set.walls) + len(swings)
 
 
 @pytest.mark.parametrize(

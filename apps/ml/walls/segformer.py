@@ -5,6 +5,7 @@
 lát, phần phóng và cộng dồn đều là thao tác mảng numpy/`cv2`.
 """
 
+import logging
 from collections.abc import Callable
 from typing import Final, cast
 
@@ -29,6 +30,8 @@ from packages.messaging.tasks import PermanentError
 from packages.ml_contracts.ports import RgbImage
 
 __all__ = ["SegformerOnnxSegmenter", "stitch_mask"]
+
+_log: Final = logging.getLogger(__name__)
 
 _INPUT_SHAPE: Final = [1, 3, TILE_PX, TILE_PX]
 # Bước 4 (SegFormer gốc) hoặc 2 (decoder có nhánh chi tiết, docs/seg-kien-truc gói A); ghép lát phóng về TILE_PX
@@ -175,14 +178,16 @@ class SegformerOnnxSegmenter:
         Model ghép: nhánh trang nhỏ xem trước; trang dưới cỡ học, hay nhánh trang lớn làm mất tường (`_PAIR_KEPT_MIN`),
         thì dùng nó.
         """
-        if self._switch is not None and self._trained_px_per_m is not None:
-            small = self._mask(image, large=False)
-            if _page_px_per_m(small) < self._trained_px_per_m:
-                return small
+        if self._switch is None or self._trained_px_per_m is None:
+            return self._large_page_mask(image)
+        mask, branch = self._mask(image, large=False), "small"
+        page_px_per_m = _page_px_per_m(mask)
+        if page_px_per_m >= self._trained_px_per_m:
             large = self._large_page_mask(image)
-            kept = np.count_nonzero(small & large) >= _PAIR_KEPT_MIN * np.count_nonzero(small)
-            return large if kept else small
-        return self._large_page_mask(image)
+            if np.count_nonzero(mask & large) >= _PAIR_KEPT_MIN * np.count_nonzero(mask):
+                mask, branch = large, "large"
+        _log.info("wall_pair_branch", extra={"branch": branch, "page_px_per_m": round(page_px_per_m, 1)})
+        return mask
 
     def _large_page_mask(self, image: RgbImage) -> NDArray[np.bool_]:
         """Mặt nạ của model đơn, hay của nhánh trang lớn.

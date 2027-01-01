@@ -14,6 +14,7 @@ from onnx import ModelProto, NodeProto, TensorProto, helper, numpy_helper
 from apps.ml.walls.spec import LOGITS_STRIDE, SCALE_KEY, TILE_PX
 
 __all__ = [
+    "GRAY_WALL",
     "make_pair_segformer",
     "make_runtime_broken_segformer",
     "make_threshold_segformer",
@@ -24,6 +25,8 @@ __all__ = [
 
 _OPSET: Final = helper.make_opsetid("", 17)
 _LOGITS_PX: Final = TILE_PX // LOGITS_STRIDE
+GRAY_WALL: Final = 132
+"""Mức xám mà chỉ nhánh trang lớn của `make_pair_segformer` nhận là tường."""
 
 
 def _threshold_nodes(*, classes: int = 2, stride: int = LOGITS_STRIDE) -> list[NodeProto]:
@@ -75,18 +78,25 @@ def make_threshold_segformer(stride: int = LOGITS_STRIDE, *, scale: str | None =
 
 
 def make_pair_segformer(*, scale: str | None = None, switch_shape: Sequence[int] = ()) -> bytes:
-    """Model ghép: thêm vào `large` (bool), hai nhánh `If` cùng giá trị; `switch_shape` khác `[]` là sai hợp đồng."""
+    """Model ghép: thêm vào `large` (bool); `switch_shape` khác `[]` là sai hợp đồng.
+
+    Nhánh trang lớn dễ tính hơn: nhận cả nét xám (`GRAY_WALL`), nhánh kia chỉ nhận nét tối. Nhờ vậy mặt nạ cho biết
+    nhánh nào đã chạy.
+    """
     model = ModelProto.FromString(make_threshold_segformer(scale=scale))
     shape = [1, 2, _LOGITS_PX, _LOGITS_PX]
     model.graph.node[-1].output[0] = "logits"
     branches = [
         helper.make_graph(
-            [helper.make_node("Identity", ["logits"], [name])],
+            [helper.make_node("Add", ["logits", f"{name}_bias"], [name])],
             name,
             [],
             [helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)],
+            initializer=[
+                numpy_helper.from_array(np.array([-bias, bias], np.float32).reshape(1, 2, 1, 1), f"{name}_bias")
+            ],
         )
-        for name in ("large_page", "small_page")
+        for name, bias in (("large_page", 0.6), ("small_page", 0.0))
     ]
     condition = helper.make_node("Reshape", ["large", "one"], ["condition"])
     model.graph.initializer.append(numpy_helper.from_array(np.array([1], dtype=np.int64), "one"))

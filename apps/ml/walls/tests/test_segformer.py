@@ -13,6 +13,7 @@ from apps.ml.walls import segformer
 from apps.ml.walls.segformer import SegformerOnnxSegmenter
 from apps.ml.walls.spec import IMAGE_MEAN, IMAGE_STD, LOGITS_STRIDE, TILE_PX
 from apps.ml.walls.tests.onnx_fixtures import (
+    GRAY_WALL,
     make_pair_segformer,
     make_runtime_broken_segformer,
     make_threshold_segformer,
@@ -180,30 +181,32 @@ def test_init__rejects_metadata_that_is_not_utf8() -> None:
     assert excinfo.value.code == "MODEL_FORMAT_UNSUPPORTED"
 
 
-# Tường 44 px / 0,22 m = 200 px/m: chỉ trang từ cỡ học trở lên mới chạy nhánh trang lớn.
+# Tường 44 px / 0,22 m ≈ 195 px/m: cỡ học 185 → nhánh trang lớn, 205 → nhánh trang nhỏ, 100 → trang lớn và thu lại.
 @pytest.mark.parametrize(
-    ("scale", "thickness", "branches"),
-    [("145", 44, [False, True]), ("400", 44, [False]), ("145", 0, [False])],
-    ids=["large", "small", "blank"],
+    ("scale", "thickness", "large", "passes"),
+    [("185", 44, True, 2), ("205", 44, False, 1), ("100", 44, True, 3), ("185", 0, False, 1)],
+    ids=["large", "small", "large-shrunk", "blank"],
 )
 def test_segment__pair_picks_branch_by_page_scale(
-    monkeypatch: pytest.MonkeyPatch, scale: str, thickness: int, branches: list[bool]
+    seen_sizes: list[tuple[int, int]],
+    caplog: pytest.LogCaptureFixture,
+    scale: str,
+    thickness: int,
+    large: bool,
+    passes: int,
 ) -> None:
-    used: list[bool] = []
-    run = SegformerOnnxSegmenter._mask
-
-    def spy(self: SegformerOnnxSegmenter, image: NDArray[np.uint8], *, large: bool = True) -> NDArray[np.bool_]:
-        used.append(large)
-        return run(self, image, large=large)
-
-    monkeypatch.setattr(SegformerOnnxSegmenter, "_mask", spy)
     pixels, truth = _wall_image(1200, 1600, thickness)
-    mask = SegformerOnnxSegmenter(_session(make_pair_segformer(scale=scale))).segment(pixels)
-    assert used == branches
-    assert mask.any() == truth.any()
+    pixels[200:244] = GRAY_WALL
+    with caplog.at_level(logging.INFO, logger=segformer.__name__):
+        mask = SegformerOnnxSegmenter(_session(make_pair_segformer(scale=scale))).segment(pixels)
+    assert (mask[222].mean() > 0.9) == large
+    assert mask[222].any() == large
+    assert np.count_nonzero(mask & truth) >= 0.9 * np.count_nonzero(truth)
+    assert len(seen_sizes) == passes
+    assert [vars(record)["branch"] for record in caplog.records] == ["large" if large else "small"]
 
 
-@pytest.mark.parametrize(("lost", "expect_large"), [(0.3, True), (0.4, False)])
+@pytest.mark.parametrize(("lost", "expect_large"), [(0.32, True), (0.35, False)])
 def test_segment__pair_falls_back_when_large_page_branch_loses_walls(
     monkeypatch: pytest.MonkeyPatch, lost: float, expect_large: bool
 ) -> None:

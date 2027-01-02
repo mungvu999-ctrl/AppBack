@@ -36,7 +36,7 @@ _VALID_ENTRY = """
 [[ignore]]
 id = "GHSA-aaaa"
 reason = "khong the nang cap ngay, cho ban va"
-expires = 2027-01-01
+expires = 9999-12-31
 """
 
 

@@ -245,6 +245,10 @@ def test_export_onnx_runtime_error_is_format_unsupported(tmp_path: Path, monkeyp
             """Uỷ quyền cho phiên thật."""
             return self._real.get_outputs()
 
+        def get_modelmeta(self) -> object:
+            """Uỷ quyền cho phiên thật."""
+            return self._real.get_modelmeta()
+
         def run(self, *_args: object, **_kwargs: object) -> object:
             """Luôn ném lỗi `onnxruntime` thật để kiểm nhánh `ORT_ERRORS`."""
             raise Fail("lỗi onnxruntime giả lập cho test")

@@ -70,6 +70,9 @@ _DIAGONAL_PERPENDICULAR_COS: Final = math.cos(math.radians(90.0 - DIAGONAL_ALIGN
 _DIAGONAL_MIN_SIN2: Final = math.sin(math.radians(2 * DIAGONAL_ALIGN_DEG))
 """Tường lệch trục gần nhất > `DIAGONAL_ALIGN_DEG` khi `|sin 2θ| = |2·ux·uy|` vượt số này."""
 _MIN_DOUBLE_DOOR_MM: Final = 600
+_FAINT_ARC: Final = 0.7
+"""Cung mở phủ mực dưới mức này là mờ. Đo 100 căn, khe trống mà vẫn "đọc ra" một cánh: cánh giả 0,38-0,47, cửa thật
+0,91-1,0."""
 _MAX_SINGLE_LEAF_MM: Final = 1200
 """Cửa một cánh rộng hơn ngần này không có thật: đọc được cung mở mà rộng hơn → hai cánh (C3)."""
 _SLIDING_MIN_MM: Final = 1500
@@ -128,6 +131,11 @@ _WALL_TONE_MAX: Final = 128.0
 _OPENING_NEAR_MM: Final = 450
 """Ô mở cùng loại trên tường song song cách đường khe ≤ ngần này, khoảng chiếu giao khe: hộp đã thành ô mở.
 450: cửa sổ lùi sau bồn cây/đố cột, đoạn khép phòng chạy mặt ngoài cách tim tường 320-410 mm (CUA-01)."""
+_NICHE_DEPTH_MM: Final = 700
+"""Hốc sâu trung bình ≤ ngần này sau khe: ô cửa sổ lồi, tủ âm, hộp kỹ thuật; ban công, phòng thật sâu hơn."""
+_NICHE_SEAL_MM: Final = 60
+"""Hai đầu tường hở ≤ 120 mm vẫn tính là kín khi tìm hốc."""
+_NICHE_PROBE_MM: Final = 100
 _SURE_DOOR: Final = 0.8
 _SURE_DOOR_REACH_MM: Final = 250
 """Hộp cửa đi tin ≥ 0,8 (`_has_sure_door`), nới 250 mm để chạm đầu tường hai bên: mặt nạ tường hay dừng trước má."""
@@ -1075,13 +1083,14 @@ def _door_leaf(
     page: PageRaster, a: tuple[float, float], b: tuple[float, float], half_mm: float, scale: float
 ) -> Leaf | None:
     """`read_leaf` cho khe `a → b` (px); khe ≥ `_SLIDING_MIN_MM` mà chỉ thấy một cánh → `None`, khe rộng hơn
-    `_MAX_SINGLE_LEAF_MM` mà soi kỹ là lối thông (`is_passage`) cũng vậy: nét của cửa bên cạnh lọt vào mẫu.
+    `_MAX_SINGLE_LEAF_MM` hay cung mở mờ (`_FAINT_ARC`) mà soi kỹ là lối thông (`is_passage`) cũng vậy: nét của cửa
+    bên cạnh, mép tường vuông góc, chữ tên phòng lọt vào mẫu.
 
     Cánh đơn 1,5 m không có thật: bán kính quét rộng nên cạnh sofa, bàn ăn trong phòng đủ mực làm "cánh" (CUA-01).
     """
     leaf = read_leaf(page, a, b, half_mm / scale)
     width = math.dist(a, b) * scale
-    if leaf is None or leaf.kind != "single" or width <= _MAX_SINGLE_LEAF_MM:
+    if leaf is None or leaf.kind != "single" or (width <= _MAX_SINGLE_LEAF_MM and leaf.arc >= _FAINT_ARC):
         return leaf
     return None if width >= _SLIDING_MIN_MM or is_passage(page, a, b, half_mm / scale) else leaf
 
@@ -1128,13 +1137,13 @@ def _read_swing(cand: _Cand, seg: _Seg, page: PageRaster | None, scaling: Scalin
 def _walled_up(cand: _Cand, box: BoxPx, seg: _Seg, page: PageRaster | None, scaling: Scaling) -> bool:
     """Ô mở rơi trọn vào tường đặc: hộp lệch khỏi khe thật, hay hộp trên đồ đạc cạnh tường, bị gắn sang tường ấy.
 
-    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng. Chính `box` nằm trên mực đậm thì là cửa sổ tô
-    đặc, không phải hộp lệch: giữ (hộp lệch chỉ dính ≤ 13 % mực).
+    Đo 100 căn: 1.211 ô mở thật không cái nào phủ mực đậm ≥ 90 % bề rộng. Hộp cửa sổ mà chính nó nằm trên mực đậm là
+    cửa sổ tô đặc, không phải hộp lệch: giữ (hộp lệch chỉ dính ≤ 13 % mực). Cửa đi không ai tô đặc.
     """
     if page is None or page.solid is None:
         return False
     own = page.solid[round(box.y_min) : round(box.y_max) + 1, round(box.x_min) : round(box.x_max) + 1]
-    if own.size and float(own.mean()) >= 0.5:
+    if cand.kind == "window" and own.size and float(own.mean()) >= 0.5:
         return False
     ux, uy = _unit(seg)
     along = cand.offset_mm + np.linspace(0.1, 0.9, 40)[:, None] * cand.width_mm
@@ -1527,6 +1536,18 @@ def _filled(ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | Non
     return float(_ink_rows(ends, thickness_mm, page, scaling, tone=tone).mean()) > _GLAZING_SOLID
 
 
+def _doorless(
+    room: Room, ends: tuple[Point, Point], thickness_mm: int, page: PageRaster | None, scaling: Scaling
+) -> bool:
+    """Khe 3b không có cửa để đoán: phòng thuộc `_NO_GUESSED_DOOR`, hay `page` có vẽ cánh cửa mà khe này không có.
+
+    Đo 100 căn thật: cả 4 cửa đoán trên khe không cánh đều sai (miệng ô kính lồi, tường đặc)."""
+    if page is None or room.usage in _NO_GUESSED_DOOR:
+        return room.usage in _NO_GUESSED_DOOR
+    a, b = ((end.x / scaling.build, end.y / scaling.build) for end in ends)
+    return _door_leaf(page, a, b, thickness_mm / 2, scaling.build) is None
+
+
 def _gap_target(
     label: str | None,
     room: Room,
@@ -1612,6 +1633,26 @@ def _opening_near(walls: Sequence[Wall], openings: Sequence[Opening], gap: tuple
         across = abs(ends[0][0] * uy - ends[0][1] * ux)
         if across <= _OPENING_NEAR_MM and along[1] >= 0 and along[0] <= span:
             return True
+    return False
+
+
+def _niche_mouth(lines: Sequence[LineString], gap: tuple[Point, Point]) -> bool:
+    """Khe chỉ mở vào một hốc nông (`_NICHE_DEPTH_MM`) đã có tường kín quanh: miệng ô cửa sổ lồi, tủ âm.
+
+    Vỏ nhà đã khép ở đáy hốc nên miệng để hở, không dựng tường hay đoán cửa ngang qua phòng.
+    """
+    mouth = LineString([(point.x, point.y) for point in gap])
+    (x0, y0), (x1, y1) = mouth.coords
+    around = mouth.buffer(mouth.length + _NICHE_DEPTH_MM)
+    barrier = shapely.union_all([line.buffer(_NICHE_SEAL_MM) for line in lines if line.intersects(around)])
+    free = around.difference(barrier).difference(mouth.buffer(1))
+    middle = mouth.centroid
+    for side in (_NICHE_PROBE_MM / mouth.length, -_NICHE_PROBE_MM / mouth.length):
+        spot = shapely.Point(middle.x - (y1 - y0) * side, middle.y + (x1 - x0) * side)
+        for part in shapely.get_parts(free):
+            closed = part.contains(spot) and not part.intersects(around.exterior)
+            if closed and part.area <= _NICHE_DEPTH_MM * mouth.length:
+                return True
     return False
 
 
@@ -1701,7 +1742,7 @@ def close_envelope_gaps(
       hơn `_HAIRLINE_HOST_MM`.
     - `bridges` dài hơn: tường mang cửa đi phủ cả khe (cánh đọc từ nét vẽ, ≥ 1,5 m không cánh → lùa, còn lại
       cánh trái tin thấp), trừ phòng phía trong thuộc `_NO_GUESSED_DOOR` → tường đặc (R2'), hay để hở khi giấy
-      trắng suốt khe (`_drawn`): lối lên bậc giữa hai đoạn lan can hiên (can04 T1).
+      trắng suốt khe (`_drawn`) mà không đọc ra cánh (`_doorless`): lối lên bậc giữa hai đoạn lan can (can04 T1).
     - Khe nối hai vùng tách rời (`_point_regions`, như `_join_gaps`: hai căn cạnh nhau trên một tờ) không thành
       tường: đoạn khép phòng của `build_rooms` qua giấy trắng giữa hai căn không được nối chúng (BENCH3D-20 B4).
     - `closers` có đầu chạm tường cụm phụ (`clusters.side_walls`, cách tim ≤ nửa bề dày + `TOUCH_SLACK_MM`) không
@@ -1739,7 +1780,7 @@ def close_envelope_gaps(
         if label == _BRIDGE:
             ux, uy = (end.x - start.x) / span, (end.y - start.y) / span
             inner = LineString(((start.x + ux, start.y + uy), (end.x - ux, end.y - uy)))
-            if not hosts or any(inner.intersects(line) for line in lines):
+            if not hosts or any(inner.intersects(line) for line in lines) or _niche_mouth(lines, (start, end)):
                 continue
         owners = hosts or [wall for wall in walls if start in (wall.centreline.start, wall.centreline.end)] or near
         if not owners or span == 0:
@@ -1758,7 +1799,8 @@ def close_envelope_gaps(
             continue
         if (box := _BOX_TARGETS.get(label or "")) and _opening_near(walls, openings, (start, end), box.domain_kind):
             continue
-        solid = label is None or (label == _BRIDGE and room.usage in _NO_GUESSED_DOOR)
+        reader = page if wall_set.leaves else None  # sơ đồ không vẽ cánh: khe trống là cửa (vector-apt)
+        solid = label is None or (label == _BRIDGE and _doorless(room, (start, end), thickness, reader, scaling))
         if span >= _ENVELOPE_DOOR_MIN_MM and solid and not _drawn((start, end), thickness, page, scaling):
             continue
         target, confidence = None, 0.0

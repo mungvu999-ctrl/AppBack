@@ -60,7 +60,9 @@ def _at(cells: NDArray[np.int32], x: float, y: float) -> int:
     return int(cells[row, col]) if 0 <= row < cells.shape[0] and 0 <= col < cells.shape[1] else 0
 
 
-def _indoors(cells: NDArray[np.int32], rooms: frozenset[int], start: _XY, end: _XY, reach: float) -> bool:
+def _indoors(
+    cells: NDArray[np.int32], rooms: frozenset[int], start: Sequence[float], end: Sequence[float], reach: float
+) -> bool:
     """Quá nửa đoạn viền có phòng có tên ngay bên kia nét: đó là cửa lùa hay vách mà mô hình không thấy (tt021)."""
     length = math.dist(start, end)
     side = (end[1] - start[1]) / length * reach, (start[0] - end[0]) / length * reach  # ra ngoài: viền đi ngược chiều

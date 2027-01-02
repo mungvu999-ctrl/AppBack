@@ -602,7 +602,8 @@ def _plan_frame(walls: Sequence[WallPx], mm_per_px: float) -> Box | None:
     ends = [[[w.start.x, w.start.y], [w.end.x, w.end.y]] for w in walls]
     lines = np.asarray(shapely.linestrings(np.asarray(ends) * mm_per_px), dtype=object)
     groups = wall_clusters(lines, [w.thickness_px * mm_per_px for w in walls])
-    boxes: list[Box] = [tuple(shapely.total_bounds(lines[group]).tolist()) for group in groups]
+    bounds = (shapely.total_bounds(lines[group]).tolist() for group in groups)
+    boxes: list[Box] = [(x0, y0, x1, y1) for x0, y0, x1, y1 in bounds]
     lengths = [float(shapely.length(lines[group]).sum()) for group in groups]
     region, _ = grow_region(boxes, range(len(groups)), max(range(len(groups)), key=lengths.__getitem__))
     x0, y0, x1, y1 = region

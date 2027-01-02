@@ -9,11 +9,13 @@ from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
-from onnx import NodeProto, TensorProto, helper, numpy_helper
+from onnx import ModelProto, NodeProto, TensorProto, helper, numpy_helper
 
-from apps.ml.walls.spec import LOGITS_STRIDE, TILE_PX
+from apps.ml.walls.spec import LOGITS_STRIDE, SCALE_KEY, TILE_PX
 
 __all__ = [
+    "GRAY_WALL",
+    "make_pair_segformer",
     "make_runtime_broken_segformer",
     "make_threshold_segformer",
     "make_two_input_segformer",
@@ -23,6 +25,8 @@ __all__ = [
 
 _OPSET: Final = helper.make_opsetid("", 17)
 _LOGITS_PX: Final = TILE_PX // LOGITS_STRIDE
+GRAY_WALL: Final = 132
+"""Mức xám mà chỉ nhánh trang lớn của `make_pair_segformer` nhận là tường."""
 
 
 def _threshold_nodes(*, classes: int = 2, stride: int = LOGITS_STRIDE) -> list[NodeProto]:
@@ -57,12 +61,51 @@ def _model(
     return bytes(model.SerializeToString())
 
 
-def make_threshold_segformer(stride: int = LOGITS_STRIDE) -> bytes:
-    """Đúng hợp đồng: vào `[1,3,1024,1024]`, ra `[1,2,256,256]` (bước 4) hay `[1,2,512,512]` (bước 2)."""
+def make_threshold_segformer(stride: int = LOGITS_STRIDE, *, scale: str | None = None) -> bytes:
+    """Đúng hợp đồng: vào `[1,3,1024,1024]`, ra `[1,2,256,256]` (bước 4) hay `[1,2,512,512]` (bước 2).
+
+    `scale` ghi thẳng vào metadata `SCALE_KEY` (cỡ học px/m), kể cả giá trị hỏng.
+    """
     side = TILE_PX // stride
-    return _model(
+    data = _model(
         _threshold_nodes(stride=stride), input_shape=[1, 3, TILE_PX, TILE_PX], output_shape=[1, 2, side, side]
     )
+    if scale is None:
+        return data
+    model = ModelProto.FromString(data)
+    helper.set_model_props(model, {SCALE_KEY: scale})
+    return bytes(model.SerializeToString())
+
+
+def make_pair_segformer(*, scale: str | None = None, switch_shape: Sequence[int] = ()) -> bytes:
+    """Model ghép: thêm vào `large` (bool); `switch_shape` khác `[]` là sai hợp đồng.
+
+    Nhánh trang lớn dễ tính hơn: nhận cả nét xám (`GRAY_WALL`), nhánh kia chỉ nhận nét tối. Nhờ vậy mặt nạ cho biết
+    nhánh nào đã chạy.
+    """
+    model = ModelProto.FromString(make_threshold_segformer(scale=scale))
+    shape = [1, 2, _LOGITS_PX, _LOGITS_PX]
+    model.graph.node[-1].output[0] = "logits"
+    branches = [
+        helper.make_graph(
+            [helper.make_node("Add", ["logits", f"{name}_bias"], [name])],
+            name,
+            [],
+            [helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)],
+            initializer=[
+                numpy_helper.from_array(np.array([-bias, bias], np.float32).reshape(1, 2, 1, 1), f"{name}_bias")
+            ],
+        )
+        for name, bias in (("large_page", 0.6), ("small_page", 0.0))
+    ]
+    condition = helper.make_node("Reshape", ["large", "one"], ["condition"])
+    model.graph.initializer.append(numpy_helper.from_array(np.array([1], dtype=np.int64), "one"))
+    model.graph.node.append(condition)
+    model.graph.node.append(
+        helper.make_node("If", ["condition"], ["y"], then_branch=branches[0], else_branch=branches[1])
+    )
+    model.graph.input.append(helper.make_tensor_value_info("large", TensorProto.BOOL, list(switch_shape)))
+    return bytes(model.SerializeToString())
 
 
 def make_wrong_output_segformer() -> bytes:

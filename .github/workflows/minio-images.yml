@@ -5,6 +5,8 @@ name: MinIO images
 # bản sao nguyên ảnh quay.io cũ, đẩy tay một lần (không dựng lại được bằng đúng byte cũ).
 # Chạy khi Dockerfile hoặc tệp này đổi, hoặc bấm tay. Nhánh khác chỉ dựng thử: thẻ này dev, CI và prod dùng chung nên
 # chỉ `main` được đẩy, mỗi lúc một lượt.
+# Nâng phiên bản: PR 1 đổi Dockerfile và `IMAGE` dưới đây, đợi `main` đẩy ảnh; PR 2 mới đổi thẻ trong `deploy/compose/*.yml`
+# (gộp chung một PR thì CI kéo thẻ chưa có và đỏ).
 on:
   push:
     paths:

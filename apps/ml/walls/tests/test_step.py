@@ -229,6 +229,22 @@ def test_segment_page_without_vectors_uses_the_mask(monkeypatch: pytest.MonkeyPa
     assert walls_of(output)
 
 
+@pytest.mark.parametrize(("used", "filled"), [("onnx", True), ("classic", False)])
+def test_segment_page_fills_solid_walls_only_for_the_trained_model(
+    monkeypatch: pytest.MonkeyPatch, used: str, filled: bool
+) -> None:
+    """Mô hình để thủng tường tô đen: nhánh `onnx` ghi mặt nạ đã lấp, nhánh khác giữ nguyên mặt nạ."""
+    solid = frame_mask()
+    holed = solid.copy()
+    holed[:, FRAME_SIDE // 2 - 5 : FRAME_SIDE // 2 + 5] = False
+    page = np.where(solid[..., None], np.uint8(0), np.uint8(255)).repeat(3, axis=2)
+    monkeypatch.setattr(step_module, "_mask_of", lambda *_args, **_kwargs: (holed, used))
+    output = segment_page(page, classic_ref(), backend="onnx", session=None)
+    mask = decode_mask(output.artifacts["walls.png"], width_px=FRAME_SIDE, height_px=FRAME_SIDE)
+    assert not np.array_equal(holed, solid)
+    assert np.array_equal(mask, solid if filled else holed)
+
+
 def test_segment_page_caps_vector_walls_too(monkeypatch: pytest.MonkeyPatch) -> None:
     """Trần `MAX_WALLS` áp cho cả tường từ nét PDF: giữ dài nhất, đếm `cap`."""
     use_segmenter(monkeypatch, frame_mask())

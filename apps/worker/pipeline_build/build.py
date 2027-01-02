@@ -43,6 +43,7 @@ from apps.worker.pipeline_build.room_areas import grid_axes, without_axes
 from apps.worker.pipeline_build.rooms import build_furniture, build_rooms
 from apps.worker.pipeline_build.swing import settle_reversed
 from apps.worker.pipeline_build.wall_runs import merge_wall_runs, open_twin_walls
+from apps.worker.pipeline_build.window_walls import through_windows
 from packages.core.clock import Clock
 from packages.core.pipeline import PipelineCode
 from packages.domain.rules_ai import apply_post_rules
@@ -1116,8 +1117,9 @@ def build_layer(
     size = (width_px, height_px)
     base: Counter[str] = Counter()
     whole = _filtered_walls(walls.walls, size, base)
-    walls_px, arc_of = explode_arcs(whole)
     detections = _filtered_boxes(objects.detections, MAX_DETECTIONS, size, base, "detections")
+    whole, page = through_windows(whole, detections, page)
+    walls_px, arc_of = explode_arcs(whole)
     texts = _filtered_boxes(text.items, MAX_TEXTS, size, base, "texts")
     scale, basis, samples, rejected, axes = _resolved_scale(whole, texts, fallback_mm_per_px, base)
     checks: dict[str, dict[str, float]] = {}
